@@ -16,6 +16,7 @@ static struct hakios_board test_board = {
 	    .coordinates = { 800, 1280 }, .firmware = "display.bin" },
 };
 static unsigned mapped, writes, bad, events, last_type, last_finger, last_x, last_y;
+static unsigned fingers, most_fingers;
 static uint32_t registers[6][4];
 
 vm_offset_t
@@ -49,6 +50,24 @@ hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 	last_finger = finger;
 	last_x = x;
 	last_y = y;
+	if (type == HAKIOS_TOUCH_DOWN) fingers++;
+	if (type == HAKIOS_TOUCH_UP) fingers--;
+	if (most_fingers < fingers) most_fingers = fingers;
+}
+
+static void
+points(uint8_t *packet, unsigned first, unsigned count)
+{
+	memset(packet, 0xff, REPORT_LENGTH);
+	packet[0] = 0x90;
+	packet[1] = count;
+	for (unsigned i = 0; i < count; i++) {
+		uint8_t *p = packet + 2 + 6 * i;
+		p[0] = 0x80;
+		p[1] = 10 + i;
+		p[2] = (first + i) << 4;
+		p[3] = 20;
+	}
 }
 
 const uint8_t *
@@ -65,7 +84,8 @@ int
 main(int argc, char **argv)
 {
 	if (argc != 2) {
-		puts("tiles overlap missing bad_frequency bad_geometry bounds pins report multi lost invalid firmware crc");
+		puts("tiles overlap missing bad_frequency bad_geometry bounds pins report multi lost invalid firmware crc "
+		    "stale malformed terminator replace");
 		return 0;
 	}
 	struct hakios_board b = test_board;
@@ -117,6 +137,56 @@ main(int argc, char **argv)
 			unsigned before = writes;
 			hakios_ft8756_quiesce();
 			EXPECT(writes == before && !begin_transfer());
+		} else if (TEST("stale")) {
+			uint8_t packet[REPORT_LENGTH], empty[REPORT_LENGTH];
+			memset(empty, 0xff, sizeof(empty));
+			points(packet, 0, 5);
+			EXPECT(report_decode(packet) && fingers == 5);
+			for (unsigned i = 1; i < MAX_MISSED_REPORTS; i++) EXPECT(report_decode(empty));
+			EXPECT(events == 5 && fingers == 5);
+			EXPECT(report_decode(packet) && !missed && events == 5);
+			for (unsigned i = 1; i < MAX_MISSED_REPORTS; i++) EXPECT(report_decode(i % 2 ? NULL : empty));
+			EXPECT(events == 5 && fingers == 5);
+			EXPECT(report_decode(empty) && contacts_up == 5 && !fingers);
+			EXPECT(report_decode(NULL) && events == 10);
+			EXPECT(report_decode(packet) && fingers == 5 && !missed && contacts_down == 10);
+			packet[1] = 0;
+			for (unsigned i = 0; i < 5; i++) packet[2 + 6 * i] = 0x40;
+			EXPECT(report_decode(packet) && !fingers && events == 20 && !missed);
+		} else if (TEST("malformed")) {
+			uint8_t packet[REPORT_LENGTH];
+			points(packet, 9, 1);
+			EXPECT(report_decode(packet) && fingers == 1);
+			points(packet, 0, 5);
+			packet[1] = 0;
+			EXPECT(report_decode(packet) && reports_bad == 1);
+			packet[1] = 4;
+			EXPECT(report_decode(packet) && reports_bad == 2);
+			packet[1] = 6;
+			EXPECT(report_decode(packet) && reports_bad == 3);
+			packet[1] = 5;
+			packet[4 + 6 * 4] = 0;
+			EXPECT(report_decode(packet) && reports_bad == 4);
+			packet[4 + 6 * 4] = 0x40;
+			packet[2 + 6 * 4] = 0xc0;
+			EXPECT(report_decode(packet) && reports_bad == 5);
+			EXPECT(events == 1 && contact[9].down && peak_contacts == 1);
+			memset(packet + 1, 0xef, 3);
+			EXPECT(!report_decode(packet) && !fingers && contacts_up == 1);
+		} else if (TEST("terminator")) {
+			uint8_t packet[REPORT_LENGTH];
+			points(packet, 0, 6);
+			packet[1] = 1;
+			packet[10] = 0xff;
+			EXPECT(report_decode(packet) && events == 1 && last_finger == 0 && !reports_bad);
+		} else if (TEST("replace")) {
+			uint8_t packet[REPORT_LENGTH];
+			points(packet, 4, 4);
+			EXPECT(report_decode(packet) && fingers == 4);
+			points(packet, 0, 4);
+			EXPECT(report_decode(packet) && fingers == 4 && contacts_up == 4 && most_fingers == 4);
+			points(packet, 0, MAX_POINTS);
+			EXPECT(report_decode(packet) && fingers == MAX_POINTS && !reports_bad);
 		} else {
 			uint8_t packet[REPORT_LENGTH];
 			memset(packet, 0xff, sizeof(packet));
@@ -135,12 +205,11 @@ main(int argc, char **argv)
 					packet[10] = 0x34;
 					packet[1] = 2;
 					EXPECT(report_decode(packet) && events == 2 && last_finger == 3 && peak_contacts == 2);
-					release_contacts();
+					release_missing(NULL);
 					EXPECT(events == 4 && contacts_up == 2);
 				} else if (TEST("lost")) {
 					memset(packet, 0xef, 3);
 					EXPECT(!report_decode(packet));
-					release_contacts();
 					EXPECT(events == 2 && last_type == HAKIOS_TOUCH_UP);
 				} else {
 					packet[2] = 0x80; packet[3] = 0;

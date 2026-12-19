@@ -449,82 +449,93 @@ chip_ready(void)
 #define SCREEN_WIDTH            (wiring->coordinates[0])
 #define SCREEN_HEIGHT           (wiring->coordinates[1])
 #define EVENT_UP                1
+#define MAX_MISSED_REPORTS      8
 
-static struct {
+struct ft8756_contact {
 	bool down;
 	uint32_t x, y;
-} contact[MAX_POINTS];
+};
 
+static struct ft8756_contact contact[MAX_POINTS];
 static uint64_t reports_read, reports_bad, contacts_down, contacts_up, contacts_move;
-static unsigned peak_contacts;
+static unsigned peak_contacts, missed;
 
-/* false: the chip has lost its firmware (reads ef ef ef) */
+/* Drop departed contacts before adding their replacements. The input
+ * queue counts fingers at each event, including during a change of IDs. */
+static void
+release_missing(const struct ft8756_contact *next)
+{
+	for (unsigned id = 0; id < MAX_POINTS; id++) {
+		if (contact[id].down && (!next || !next[id].down)) {
+			contact[id].down = false;
+			contacts_up++;
+			hakios_touch_post(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y);
+		}
+	}
+}
+
+/* NULL: the SPI read failed. False: the chip has lost its firmware. */
 static bool
 report_decode(const uint8_t *r)
 {
-	bool seen[MAX_POINTS] = { false };
+	struct ft8756_contact next[MAX_POINTS] = { 0 };
+	unsigned slots = 0, seen = 0, active = 0;
 
-	if (r[0] == 0xef && r[1] == 0xef && r[2] == 0xef) {
+	if (!r) goto invalid;
+	if (r[1] == 0xef && r[2] == 0xef && (r[0] == 0xef || r[3] == 0xef)) {
+		missed = 0;
+		release_missing(NULL);
 		return false;
 	}
 	if ((r[0] & 0xf0) != 0x90 || (r[1] & 0x0f) > MAX_POINTS) {
-		if (reports_bad++ < 5) {
-			printf("ft8756: a report starting %02x %02x\n", r[0], r[1]);
-		}
-		return true;
+		goto invalid;
 	}
-	reports_read++;
-	unsigned active = 0;
+	/* As in the Gram driver, the first unused slot terminates the
+	 * list. Bytes beyond it may be left over from an older scan. */
 	for (unsigned i = 0; i < MAX_POINTS; i++) {
 		const uint8_t *p = r + 2 + 6 * i;
 		unsigned event = p[0] >> 6, id = p[2] >> 4;
 		uint32_t x = (uint32_t)(p[0] & 0x0f) << 8 | p[1], y = (uint32_t)(p[2] & 0x0f) << 8 | p[3];
 
-		if (id >= MAX_POINTS) {
-			continue;               /* an unused slot (id 0xf) */
-		}
-		if (event == EVENT_UP || event == 3 || seen[id]) {
-			continue;               /* lifted: not seen, released below */
-		}
-		if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) {
-			continue;
-		}
-		x = x * 65535 / (SCREEN_WIDTH - 1);
-		y = y * 65535 / (SCREEN_HEIGHT - 1);
-		seen[id] = true;
+		if (id >= MAX_POINTS) break;
+		if (event == 3 || (seen & (1u << id))) goto invalid;
+		seen |= 1u << id;
+		slots++;
+		if (event == EVENT_UP) continue;
+		if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) goto invalid;
+		next[id].down = true;
+		next[id].x = x * 65535 / (SCREEN_WIDTH - 1);
+		next[id].y = y * 65535 / (SCREEN_HEIGHT - 1);
 		active++;
+	}
+	/* UP records may still occupy slots when the count is zero. */
+	if (active > (r[1] & 0x0f) || (r[1] & 0x0f) > slots) goto invalid;
+	missed = 0;
+	reports_read++;
+	release_missing(next);
+	for (unsigned id = 0; id < MAX_POINTS; id++) {
+		if (!next[id].down) continue;
+		uint32_t x = next[id].x, y = next[id].y;
 		if (!contact[id].down) {
-			contact[id].down = true;
 			contacts_down++;
 			hakios_touch_post(HAKIOS_TOUCH_DOWN, id, x, y);
 		} else if (contact[id].x != x || contact[id].y != y) {
 			contacts_move++;
 			hakios_touch_post(HAKIOS_TOUCH_MOVE, id, x, y);
 		}
-		contact[id].x = x;
-		contact[id].y = y;
+		contact[id] = next[id];
 	}
 	if (active > peak_contacts) peak_contacts = active;
-	for (unsigned id = 0; id < MAX_POINTS; id++) {
-		if (contact[id].down && !seen[id]) {
-			contact[id].down = false;
-			contacts_up++;
-			hakios_touch_post(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y);
-		}
-	}
 	return true;
-}
 
-static void
-release_contacts(void)
-{
-	for (unsigned i = 0; i < MAX_POINTS; i++) {
-		if (contact[i].down) {
-			hakios_touch_post(HAKIOS_TOUCH_UP, i, contact[i].x, contact[i].y);
-			contact[i].down = false;
-			contacts_up++;
-		}
+invalid:
+	/* A CRC-valid but malformed response (often ff ff) must not
+	 * restart the grace period and keep stale fingers down forever. */
+	if (reports_bad++ < 5 && r) {
+		printf("ft8756: a report starting %02x %02x\n", r[0], r[1]);
 	}
+	if (missed < MAX_MISSED_REPORTS && ++missed == MAX_MISSED_REPORTS) release_missing(NULL);
+	return true;
 }
 
 static void
@@ -557,7 +568,6 @@ static void
 touch_thread(__unused void *arg, __unused wait_result_t result)
 {
 	uint32_t code, constants;
-	unsigned missed = 0;
 
 	firmware = hakios_image_file("fw", wiring->firmware, &firmware_length, NULL);
 	if (!fw_layout(firmware, firmware_length, &code, &constants)) {
@@ -585,23 +595,15 @@ touch_thread(__unused void *arg, __unused wait_result_t result)
 		if (interrupt_pending() || active || !(tick % 100)) {
 			uint8_t packet[REPORT_LENGTH];
 
-			if (!fts_read(0x01, packet, sizeof(packet))) {
-				reports_bad++;
-				if (++missed == 8) release_contacts();
-			} else {
-				missed = 0;
-				if (!report_decode(packet)) {
-					release_contacts();
-					if (!chip_ready()) break;
-				}
-			}
+			bool read_ok = fts_read(0x01, packet, sizeof(packet));
+			if (!report_decode(read_ok ? packet : NULL) && !chip_ready()) break;
 		}
 		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		sleep_ms(4);
 	}
 done:
 	if (!exiting()) {
-		release_contacts();
+		release_missing(NULL);
 		restore_pins();
 	}
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
