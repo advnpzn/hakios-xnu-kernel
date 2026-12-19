@@ -20,6 +20,7 @@ extern void thread_set_thread_name(thread_t thread, const char *name);
 extern void IOSleep(unsigned int milliseconds);
 extern void loader_log_putc(char c);
 extern void loader_return(void);
+extern void loader_request_return(const char *banner);
 extern dev_t mdevlookup(int devid);
 extern int mdevgetkernelrange(dev_t dev, vm_offset_t *base, uint64_t *size);
 

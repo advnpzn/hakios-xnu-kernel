@@ -18,7 +18,6 @@ extern char log_text[];
 
 /* what the driver calls on the way out */
 static volatile unsigned returned, gpu_stopped;
-void loader_return(void) { returned++; }
 void hakios_adreno_stop(void) { gpu_stopped++; }
 /* (what the queue calls of other drivers: the governor's hint as the interface moves, and kern.hakios.restart_phone's
  * modem stop and PSCI reset -- none of which is under test here) */
@@ -54,6 +53,8 @@ LCK_MTX_DECLARE(hakios_rsc_lock, 0);       /* (board/soc.c's, which this test do
 #include "board/input.c"
 #undef printf
 #pragma GCC diagnostic pop
+
+void loader_request_return(const char *banner) { said("%s", banner); returned++; }
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -169,7 +170,7 @@ written_samples(void)
 	    "and let go: the last of the types, written");
 }
 
-/* five of a driver's fingers held for a second and a half end the run: the GPU first, then back to the loader */
+/* The gesture requests the same ordered shutdown as a host stop. */
 static void
 five_fingers_end_the_run(void)
 {
@@ -179,7 +180,7 @@ five_fingers_end_the_run(void)
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 100 * f, 100);
 	}
 	EVENTUALLY(returned == 1, 3000, "the run ends: %u", returned);
-	CHECK(gpu_stopped == 1, "with the GPU given back first");
+	CHECK(!gpu_stopped && logged("5 fingers held on the screen for 1500 ms"), "the loader owns teardown");
 }
 
 /* ... not if one lifts before the time is up, nor with four */

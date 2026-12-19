@@ -45,6 +45,7 @@ extern void gic_v3_irq_cpu_shutdown(void);
 
 void loader_log_putc(char c);
 void loader_return(void);
+void loader_request_return(const char *banner);
 void hakios_watchdog_expired(void);
 extern void hakios_adreno_quiesce(void);
 extern void hakios_adreno_stop(void);
@@ -732,8 +733,8 @@ hk_stack_snapshot_call(__unused thread_call_param_t p0, __unused thread_call_par
 	hk_stack_snapshot();
 }
 
-/* Run teardown at most once if the diagnostic timeout, a host request and
- * the userspace watchdog coincide. Panic returns stay independent. */
+/* Run teardown at most once if the timeout, touch gesture, host request
+ * and userspace watchdog coincide. Panic returns stay independent. */
 static void
 loader_timed_return(const char *banner, bool diagnostic)
 {
@@ -797,9 +798,15 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 }
 
 void
+loader_request_return(const char *banner)
+{
+	loader_timed_return(banner, false);
+}
+
+void
 hakios_watchdog_expired(void)
 {
-	loader_timed_return("\n--- watchdogd missed check-in ---\n", false);
+	loader_request_return("\n--- watchdogd missed check-in ---\n");
 }
 
 __startup_func
@@ -836,7 +843,7 @@ loader_stop_poll(__unused thread_call_param_t p0, __unused thread_call_param_t p
 	uint64_t deadline;
 
 	if (loader_live.stop) {
-		loader_timed_return("\n--- the host asked for the end of the run: back to the loader ---\n", false);
+		loader_request_return("\n--- the host asked for the end of the run: back to the loader ---\n");
 		return;
 	}
 	clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
