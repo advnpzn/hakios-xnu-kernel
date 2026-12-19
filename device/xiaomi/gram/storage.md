@@ -183,7 +183,7 @@ under `/private/preboot/Cryptexes`. It compares the sizes and CRCs of
 `launchd`, `dyld`, SpringBoard, the main shared cache header file and
 `SystemVersion.plist` with the source. It mounts Data, creates missing
 directories and links from `var.skel` and requests exec of the original
-`/sbin/launchd`. The boot image has a 240-second diagnostic limit.
+`/sbin/launchd`. The boot image has a 360-second diagnostic limit.
 The exec request alone cannot establish a working launchd, SpringBoard
 or graphics path. Look for process activity and a visible UI on the panel.
 See the [observations for the tested revision](README.md#boot-from-ufs-on-2026-12-19)

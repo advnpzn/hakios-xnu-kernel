@@ -238,11 +238,12 @@ with `Unable to find AMFI` and XNU panicked, because its boot arguments
 lacked `launchd_unsecure_cache=1`. With that boot argument in the
 `darwin` stage, `launchd_cache_loader` took the cache unsecurely,
 SpringBoard (PID 31) and backboardd (PID 65) started, and no panic
-occurred during the 240-second window before the timed return to OEM
+occurred during a 240-second window before the timed return to OEM
 fastboot. A SpringBoard UI was not captured: `systrace=1` kept the
-verbose console on the framebuffer and SpringBoard started late in the
-window. The recovery build remains the installed image. UI and Metal
-performance remain unmeasured.
+verbose console on the framebuffer and slowed the boot. The stage now
+limits the trace to SpringBoard with `systrace_name=SpringBoard` and
+allows 360 seconds. The recovery build remains the installed image. UI
+and Metal performance remain unmeasured.
 
 ### Console and input
 

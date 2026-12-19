@@ -68,7 +68,7 @@ class Gram(unittest.TestCase):
                 if stage == 'storage':
                     seconds = 30
                 if stage in configure.DISK_STAGES:
-                    seconds = 240 if stage == 'darwin' else 45
+                    seconds = 360 if stage == 'darwin' else 45
                     self.assertIn('-DRAM_STORAGE_DATA=3145728', flags)
                     self.assertTrue({'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1'} <= set(args))
                 else:
