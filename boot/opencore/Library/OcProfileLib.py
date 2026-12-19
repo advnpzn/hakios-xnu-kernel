@@ -194,14 +194,12 @@ def profile(dump: Path) -> dict:
             if hit:
                 p['blocks'][key] = [r[0] for r in hit[1][:2]]
         p['model_tree'] = root.string('model')
-        soc_node = root.find('/soc')
         spans = [(a, s) for path, rs in regs.items() if path.startswith('/soc/') and path.count('/') == 2
                  for a, s in rs if 0 < a < 0x40000000 and s]
         if spans:
             lo = min(a for a, _ in spans) & ~0xFFFFF
             hi = (max(a + s for a, s in spans) + 0xFFFFF) & ~0xFFFFF
             p['io_span'] = [max(lo, 0x100000), min(hi, 0x40000000)]
-        del soc_node
     cmdline = (dump / 'proc/cmdline').read_text() if (dump / 'proc/cmdline').is_file() else ''
     match = re.search(r'msm_drm\.dsi_display0=([^\s:]+)', cmdline)
     if match:

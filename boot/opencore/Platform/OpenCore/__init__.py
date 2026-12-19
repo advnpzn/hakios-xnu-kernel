@@ -5,4 +5,6 @@
   OpenCoreBoot.py    pack, boot, run, log: the folder as one boot image, started from RAM
   OpenCoreShell.py   shell, exec, qemu: the phone's shell from this computer
 """
-from Library import __version__  # noqa: F401
+from Library import __version__
+
+__all__ = ['__version__']
