@@ -498,6 +498,20 @@ class Gram(unittest.TestCase):
 
 
 class Catalog(unittest.TestCase):
+    def test_framework_plugins(self):
+        for directory, label in [('Frameworks', 'framework'), ('PrivateFrameworks', 'private framework')]:
+            parent = '/System/Library/' + directory
+            tree = {
+                '': [(16, 'd', 'System')],
+                '/System': [(17, 'd', 'Library')],
+                '/System/Library': [(19, 'd', directory)],
+                parent: [(20, 'd', 'Solo.appex'), (32, 'd', 'Service.framework')],
+                parent + '/Service.framework': [(33, 'd', 'PlugIns')],
+                parent + '/Service.framework/PlugIns': [(40, 'd', 'Plugin.appex')],
+                parent + '/Service.framework/PlugIns/Plugin.appex': [(45, '-', 'Info.plist')],
+            }
+            self.assertEqual(catalog.describe(tree.__getitem__, 40), label + ' 1/1, plug-in 1/1')
+
     def test_staged_alias_order_and_duplicates(self):
         tree = {
             '': [(16, 'd', 'Applications'), (55, 'd', 'private')],

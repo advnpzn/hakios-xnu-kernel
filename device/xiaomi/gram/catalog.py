@@ -15,6 +15,8 @@ DIRECTORIES = {
     '/System/Library/AppPlaceholders': ('placeholder', '.app'),
     '/System/Library/ExtensionKit/Extensions': ('ExtensionKit', '.appex'),
     '/System/Library/CoreServices': ('core app', '.app'),
+    '/System/Library/Frameworks': ('framework', '.framework'),
+    '/System/Library/PrivateFrameworks': ('private framework', '.framework'),
 }
 
 
