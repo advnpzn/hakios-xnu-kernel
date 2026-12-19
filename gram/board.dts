@@ -6,7 +6,17 @@
 	name = "gram";
 	description = "POCO M2 Pro (gram, Huaxing FT8756)";
 	soc = "sm7125";
-	features = "buttons-pmic", "backlight-wled5", "battery-pm6150";
+	features = "buttons-pmic", "backlight-wled5", "battery-pm6150", "touch-ft8756";
+
+	// SPI pads in MISO, MOSI, clock, CS order. Reset is shared with the display.
+	touch-spi {
+		pins = <53 54 55 56>;
+		interrupt = <9>;
+		reset = <8>;
+		coordinates = <1080 2400>;
+		max-frequency = <8000000>;
+		firmware = "ft8756.bin";
+	};
 
 	// PM6150. The ADC5 user peripheral is separate from the charger.
 	battery {

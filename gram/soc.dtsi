@@ -23,7 +23,19 @@
 		intf1 = <0x0ae6b800>;
 	};
 
-	// No linear pins block. Atoll uses three TLMM tiles.
+	// pinctrl-atoll.c at 803b5586. Entries 0..118 index west, north, south (1..3).
+	tiled-pins {
+		bases = <0x03500000 0x03900000 0x03d00000>;
+		gpio-tiles = <3 3 3 3 2 2 2 2 2 2 2 2 3 3 3 3
+		            3 3 3 3 3 2 2 3 3 3 3 3 3 2 3 2
+		            2 2 3 3 3 3 3 3 3 3 2 2 2 2 2 2
+		            2 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2
+		            2 2 2 2 2 1 2 2 2 1 1 1 1 1 1 1
+		            1 1 1 1 1 1 2 2 2 2 2 2 2 2 3 1
+		            1 1 1 1 1 2 2 2 1 2 2 1 3 3 2 2
+		            2 2 2 1 1 1 1>;
+	};
+
 	spmi {
 		core = <0x0c440000>;
 		cnfg = <0x0c40a000>;

@@ -52,3 +52,17 @@ The `battery-pm6150` driver in `gram-ios27` reads the gauge with `battery=1`
 and can temporarily select the 100 kΩ thermistor with `battery=2`.
 No part of this package changes charger settings. This adds five matching
 values in the live tree comparison. The channel is verified separately.
+
+## Touch wiring
+
+The [Atoll pin controller](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/blob/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/pinctrl/qcom/pinctrl-atoll.c)
+maps GPIOs 0–118 across west, north and south. The live SPI mux group
+lists 53–56. The FT8756 client uses MISO, MOSI, clock and chip select in
+that order. The interrupt is GPIO 9. GPIO 8 is shared with display reset
+and must stay untouched. The wiring, sensor size and SPI limit bring the
+live tree comparison to 41 matches, zero conflicts and 23 values outside
+the comparison. Confirm the active panel even when these values agree.
+
+Use the `touch-ft8756` driver in the matching `gram-ios27` branch. The
+controller needs the matching local `ft8756.bin` in the RAM disk. No
+firmware is part of this package.
