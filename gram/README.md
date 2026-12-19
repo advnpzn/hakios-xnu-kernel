@@ -55,6 +55,15 @@ come from the stock tree. Its ADC5 user channel was measured at 168,
 owned by system 0. The phone starts with the battery ID channel selected.
 The `battery-pm6150` driver in `gram-ios27` reads the gauge with `battery=1`
 and can temporarily select the 100 kΩ thermistor with `battery=2`.
+
+The cooling profile uses the ATOLL-AB Gram overlay (SoC 0x1bb, board
+0x60022 revision 1) and the normal profile in the Gram India MIUI
+V14.0.5.0.SJPINXM vendor image. The CPU and GPU TSENS trips request
+passive cooling. They do not specify the chip's maximum junction
+temperature. The NVM and quiet thermistors measure board temperatures.
+The battery has a separate ADC input and charge profile. Temperatures in
+`thermal` are in tenths of a degree Celsius, with CPU groups in Silver,
+Gold order. Use the matching kernel branch for the optional ADC fields.
 No part of this package changes charger settings. This adds five matching
 values in the live tree comparison. The channel is verified separately.
 

@@ -57,6 +57,21 @@
 	// Minimum frequencies observed on the 6 + 2 CPU topology, in MHz.
 	thermal {
 		floor-mhz = <300 652>;
+		// Stock ATOLL-AB Gram overlay and V14.0.5.0.SJPINXM normal profile.
+		// ADC5 NVM input, secondary ADC PPID, quiet and LCD inputs.
+		thermistors = <0x52 0x431 0x4d 0x4f>;
+		// Temperatures are tenths C. Cluster order is Silver, Gold.
+		nvm-trip = <530 500>;
+		nvm-clear = <510 480>;
+		nvm-limit-khz = <1324800 1555200>;
+		// CPU and GPU masks on TSENS0, passive trips and CPU hysteresis.
+		die-masks = <0x1e7e 0x6000>;
+		die-trip = <1100 950>;
+		cpu-hysteresis = <100>;
+		// Board high-temperature state, release and hotplug request.
+		quiet-trip = <600 570 610>;
+		// Cell temperature interval shared by the full-current JEITA bands.
+		cell-band = <151 450>;
 	};
 
 	// WLED routing, when known, comes from the handoff on the selected panel.
