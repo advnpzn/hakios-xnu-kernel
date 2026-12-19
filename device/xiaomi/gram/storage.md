@@ -143,12 +143,28 @@ the one written in the first run.
 
 ## Original restore files
 
-The `darwin` stage is a compatibility test using a locally unpacked
+The `darwin` and `darwin_metal` stages use a locally unpacked
 iPhone12,1 27.2 (24B119) restore tree. It uses the source `DeviceTree.bin`,
 `BuildManifest.plist`, `var.skel`, `rootfs/`, `cryptex/os/` and `cryptex/app/`.
 It does not change Apple executables, shared caches or system services.
 Lossless filesystem compression keeps all three volumes within the
 read-only area on the reference phone.
+
+Keep `iPhone12,1_27.2_24B119_Restore.ipsw` in `$DARWIN_FW`. The builder
+reads its manifest and static trust cache and checks the cache's SHA-384
+digest against the 24B119 pin. It verifies each page of `launchd.plist`
+and `extensions.plist` against the corresponding CodeDirectory. Use the
+original `rootfs/System/Library/xpc/` directory. For an already installed
+System with an edited job list, supply an intact copy of that directory at
+`$DARWIN_FW/signed-xpc/`. Both lists, both detached signatures and
+`foreground_user_endpoints.plist` must come from this restore.
+
+The private bootstrap binds this directory read-only over `/System/Library/xpc`.
+Apple's loader checks the signature and queries the static cache through
+`AppleMobileFileIntegrity`. Only the two verified CDHashes are compiled
+into this kernel. Other builds clear that generated header. This provides
+job-cache verification only. The port still uses HakiOS's development
+MAC policy for executables.
 
 ```sh
 export DARWIN_FW=/path/to/ios27
@@ -178,17 +194,27 @@ fastboot -s "$SERIAL" -S 256M flash userdata "$PRIVATE/restore.sparse"
 fastboot -s "$SERIAL" boot "$DARWIN/storage.img"
 ```
 
+For an already provisioned phone, rebuild only the boot image after a
+kernel or bootstrap change. The Metal stage also requires the local
+[Adreno firmware](README.md#adreno-618), the iOS SDK and the A618 Mesa
+compiler build dependencies.
+
+```sh
+make bootimage DEVICE=gram GRAM_STAGE=darwin_metal
+DARWIN=out/target/product/gram/darwin_metal/boot
+(cd "$DARWIN" && sha256sum -c SHA256SUMS)
+fastboot -s "$SERIAL" boot "$DARWIN/storage.img"
+```
+
 After switching to System, the bootstrap mounts the OS and App cryptexes
 under `/private/preboot/Cryptexes`. It compares the sizes and CRCs of
-`launchd`, `dyld`, SpringBoard, the main shared cache header file and
-`SystemVersion.plist` with the source. It mounts Data, creates missing
-directories and links from `var.skel` and requests exec of the original
-`/sbin/launchd`. The boot image has a 360-second diagnostic limit.
+`launchd`, `dyld`, SpringBoard, the main shared cache header file,
+both trampoline libraries and `SystemVersion.plist` with the source. The
+Metal build also checks the plug-in executable, Info.plist and QuartzCore
+shader library. It mounts Data, creates missing directories and links
+from `var.skel` and requests exec of the original
+`/sbin/launchd`. Both stages run with `systrace=0` and a 360-second limit.
 The exec request alone cannot establish a working launchd, SpringBoard
 or graphics path. Look for process activity and a visible UI on the panel.
 See the [observations for the tested revision](README.md#boot-from-ufs-on-2026-12-19)
-before using this mode. The first firmware test panicked in
-`launchd_cache_loader` with `Unable to find AMFI`; the stage now passes
-`launchd_unsecure_cache=1`, and a temporary boot reached SpringBoard and
-backboardd without a panic during its 240-second window. Keep the
-known-good recovery boot image available.
+before using this mode. Keep the known-good recovery boot image available.

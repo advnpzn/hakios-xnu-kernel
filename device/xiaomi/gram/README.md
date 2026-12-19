@@ -103,6 +103,7 @@ Keep `boot.img` and `run.bin` from the same `<stage>/boot/` directory.
 | `storage` | Seven cores, battery telemetry and read-only volume inspection for 30 seconds |
 | `disk` | Private storage package, UFS root, writable Data and persistence check |
 | `darwin` | Local 27.2 restore files, UFS system and cryptex mounts, launchd handoff |
+| `darwin_metal` | Same volumes with an authenticated Adreno 618 firmware load, GPU queue and native Metal plug-in |
 | `probe` | Read the PMIC keys and WLED5 route without changing brightness |
 | `touch` | Start the FT8756, sample the thermistor and show the first input records |
 | `touch_live` | The same touch test with a 50-second window for manual contact tests |
@@ -168,6 +169,20 @@ contents and reports through `kern.a618_gpu`. This path does not expose a
 command queue to apps. The [Arcturus encoder](../../../graphics/arcturus/README.md)
 generates the fixed triangle fixtures.
 
+For Metal on the actual phone, follow the [restore steps](storage.md#original-restore-files)
+with `GRAM_STAGE=darwin_metal`. This selection uses the A618 system driver.
+It publishes `HakiosGPU` only after a guarded RGBA8 readback and queue fence.
+PID 1 binds the arm64e bundle read-only at
+`/System/Library/Extensions/HakiosMetal.bundle` and enables discovery before
+starting launchd. The device plug-in is built with `IOKIT_ONLY=1`. The
+builder checks for the A618 compiler and rejects the test backend.
+
+The GPU shares system RAM. The IOVA window describes addresses available
+for mappings. It does not reserve that much RAM on startup. Live allocations,
+cached buffers, command rings and surfaces contribute to actual memory use.
+`maxBufferLength` is a per-buffer limit. Use `currentAllocatedSize` to follow
+a client's active allocations. Hardware tile memory is separate.
+
 ### MPSS, QMI LOC and WCN3990
 
 The signed modem and calibration files exceed the ordinary payload
@@ -229,21 +244,13 @@ of APFS Data at `/private/var` and verified a 64 KiB record across reboots.
 The fourth generation was read back after a firmware update and a kernel
 panic. The [storage guide](storage.md) covers the installation and limits.
 
-A separate temporary `darwin` boot mounted the local 27.2 (24B119)
-System, OS and App containers from UFS. The original `launchd` ran as
-PID 1. The log shows 26 named boot tasks starting and 5,237 completed
-UEFI writes, 32,538,624 bytes read back and zero refusals. The first
-attempt at about 94 seconds had `launchd_cache_loader` (PID 24) exit
-with `Unable to find AMFI` and XNU panicked, because its boot arguments
-lacked `launchd_unsecure_cache=1`. With that boot argument in the
-`darwin` stage, `launchd_cache_loader` took the cache unsecurely,
-SpringBoard (PID 31) and backboardd (PID 65) started, and no panic
-occurred during a 240-second window before the timed return to OEM
-fastboot. A SpringBoard UI was not captured: `systrace=1` kept the
-verbose console on the framebuffer and slowed the boot. The stage now
-limits the trace to SpringBoard with `systrace_name=SpringBoard` and
-allows 360 seconds. The recovery build remains the installed image. UI
-and Metal performance remain unmeasured.
+On a temporary `darwin_metal` boot at `37fc4d5c`, the original 24B119
+`launchd` ran as PID 1 from UFS. Its cache loader verified the signed job
+cache and sent it to launchd. The GPU wrote all 512 expected pixels with
+both fences complete and no guard errors. `backboardd` selected Adreno 618,
+created a Metal command queue and started compiling render pipelines.
+This first run returned to the OEM bootloader after repeated `watchdogd`
+crashes looking for the primary PMU. The recovery image stayed installed.
 
 ### Console and input
 
