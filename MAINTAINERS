@@ -404,6 +404,8 @@ D:	Documentation/writing-a-driver.md
 
 SECURITY AND CRYPTOGRAPHY
 F:	security/
+F:	drivers/iokit/MiniXPCTrust.cpp
+F:	tools/xpc_trust.py
 F:	crypto/
 F:	components/sep/
 F:	drivers/iokit/MiniAppleKeyStore.cpp

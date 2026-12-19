@@ -13,6 +13,9 @@
 #
 # The repository itself is not touched.
 set -uo pipefail
+# The exercise imports its own fixtures. A local port can legitimately use
+# the same example framebuffer address as the invented test phone.
+unset HAKIOS_DEVICES
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
 W=$(mktemp -d)
