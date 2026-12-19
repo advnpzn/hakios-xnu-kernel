@@ -559,6 +559,28 @@ gov_set(struct gov_group *g, uint32_t row)
 	}
 }
 
+/* Atoll names this clock separately. Its OSM rows have the same source
+ * and multiplier fields but no CPU membership requirement. Inspect only
+ * the firmware's request here. A row number does not measure the clock. */
+static void
+osm_l3_survey(uint32_t address)
+{
+	if (!address || (address & 0xfff) || layout != &cpufreq_hw_layouts[HAKIOS_CPUFREQ_OSM]) return;
+	vm_offset_t base = ml_io_map(address, 0x1000);
+	if (!base || !(rd(base + layout->enable) & 1)) return;
+	char counts[CPUFREQ_HW_ROWS + 1];
+	uint32_t high = 0, top = table_top(base, &high, counts);
+	uint32_t want = rd(base + layout->perf_state);
+	if (want > top || !high) {
+		tell("cpufreq: OSM L3 invalid row %u, highest %u\n", want, top);
+		return;
+	}
+	for (uint32_t i = 0; i <= top; i++) {
+		tell("cpufreq: OSM L3 row %u kHz %u%s\n", i, cpufreq_hw_khz(rd(base + cpufreq_hw_row(layout, i))),
+		    i == want ? " requested" : "");
+	}
+}
+
 /* the groups the kernel has every core of: their tables, and the governor on (cpufreq=1 has raised them) */
 static void
 gov_start(void)
@@ -630,6 +652,10 @@ gov_start(void)
 		gov_on = true;
 		tell("cpufreq: group %u (cores %#x) by its load: %u rows, %u to %u MHz; %u MHz at least while the interface moves\n", d,
 		    g->cores, g->rows, g->khz[g->floor] / 1000, g->khz[g->top] / 1000, g->khz[g->hint_row] / 1000);
+	}
+	if (gov_adaptive && gov_on) {
+		if (gov_measure) osm_l3_survey(board->cpufreq.osm_l3);
+		hakios_membench();
 	}
 }
 

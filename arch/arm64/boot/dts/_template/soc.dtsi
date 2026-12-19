@@ -206,6 +206,7 @@
 		                                // from one to the next unless domains says otherwise
 		domains = <0x18591000 0x18592000 0x18593000>; // optional: each "freq-domainN", where they are not one
 		                                // size apart (an SM8150's are not); the first is epss
+		osm-l3 = <0>;                   // OSM only: separate "osm_l3_base", at least 4 KiB. Omit or 0 if absent.
 		domain-cores = <4 3 1>;         // how many cores each group has, in the cores' order (the cpu@ nodes'
 		                                // qcom,freq-domain); one to four groups, together platform { } cores
 	};

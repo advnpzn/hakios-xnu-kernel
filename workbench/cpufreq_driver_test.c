@@ -500,6 +500,13 @@ adaptive_osm(void)
 	gov_adaptive = true;
 	gov_start();
 	CHECK(gov_on && !epss.writes[0] && !epss.writes[1], "no startup boost");
+	CHECK(benchmarks == 1, "adaptive mode also dispatches the optional memory benchmark");
+	/* Exercise the read-only L3 path on a spare set of OSM test registers. */
+	epss.base[2] = 0x18321000;
+	table(2, sizeof(silver), silver);
+	epss.wanted[2] = 2;
+	osm_l3_survey(epss.base[2]);
+	CHECK(logged("OSM L3 row 2 kHz 768000 requested") && !epss.writes[2], "L3 row read without voting");
 	CHECK(gov[0].cores == 0x7c && gov[1].cores == 3, "cluster membership");
 	CHECK(gov[0].khz[gov[0].top] == 1804800 && gov[1].khz[gov[1].top] == 2323200, "OSM tops");
 	busy[2] = 100;

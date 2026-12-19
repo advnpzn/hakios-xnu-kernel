@@ -469,6 +469,7 @@ struct hakios_board {
 		uint32_t epss, epss_domain_size;        /* the first group's block of registers, and its size: the step to the
 		                                         * next group's as well, unless domains says otherwise */
 		uint32_t domains[HAKIOS_CPU_GROUPS];    /* each group's block, where they are not one step apart; 0: by the step */
+		uint32_t osm_l3;                        /* separate OSM L3 clock block for diagnostics, 0 when absent */
 		uint8_t domain_cores[HAKIOS_CPU_GROUPS]; /* how many cores each group has, in the cores' order; 0: no more */
 		uint8_t block;                          /* the registers' layout: HAKIOS_CPUFREQ_* (board/cpufreq_hw.h) */
 	} cpufreq;

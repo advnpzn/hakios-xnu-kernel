@@ -47,6 +47,9 @@ Use `cpufreq_table=1` to log the frequency rows. Compare the requests in
 `tl: h` with `tl: osm` for actual average kHz between OSM counter samples.
 For a short boost, `tl: osm_top` also reports the longest measured
 interval at the top request during each ten-second reporting period.
+On boards with an `osm-l3` register block the survey also reads the
+L3 frequency table and labels the row requested by firmware. This
+reading alone cannot establish the actual cache clock.
 
 `a618_dvfs=1` on the Metal target uses this ceiling for the GPU as well.
 The GMU starts at 267 MHz. An outstanding fence or at least 50% busy time

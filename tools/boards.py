@@ -120,7 +120,7 @@ SOC_SCHEMA = {
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
-                'domains': ([int], False), 'domain_cores': ([int], True)},
+                'domains': ([int], False), 'domain_cores': ([int], True), 'osm_l3': (int, False)},
 }
 # a camera sensor's supply: a regulator of the sensors' PMIC at a set point (a PM8008's LDO1 to LDO7: it has no more), or one
 # that a pin of the SoC switches
@@ -1091,6 +1091,14 @@ def load(problems=None):
             elif domains is not None and domains[0] != cpufreq.get('epss'):
                 problems.add(rel, f'soc.dtsi [cpufreq]: domains begins at {domains[0]:#x}, epss is {cpufreq["epss"]:#x}: '
                                   f'the same, the first group\'s block')
+            l3 = cpufreq.get('osm_l3')
+            if isinstance(l3, int) and l3:
+                if block != 'osm' or l3 <= 0 or l3 > 0xfffff000 or l3 % 0x1000:
+                    problems.add(rel, 'soc.dtsi [cpufreq]: osm_l3 requires an OSM block and a 4 KiB aligned base')
+                elif isinstance(size, int) and isinstance(cpufreq.get('epss'), int):
+                    bases = domains or [cpufreq['epss'] + i * size for i in range(len(groups))]
+                    if any(base < l3 + 0x1000 and l3 < base + size for base in bases):
+                        problems.add(rel, 'soc.dtsi [cpufreq]: osm_l3 overlaps a CPU domain')
         thermal = data.get('thermal')
         if thermal is not None:
             profile = set(BOARD_SCHEMA['thermal']) - {'floor_mhz'}
@@ -1251,6 +1259,8 @@ def table_text(socs, boards):
                     f'\t\t\t.domain_cores = {{ {groups} }},']
             if cpufreq.get('domains'):
                 out.append('\t\t\t.domains = { ' + ', '.join(f'{a:#010x}' for a in cpufreq['domains']) + ' },')
+            if cpufreq.get('osm_l3'):
+                out.append(f'\t\t\t.osm_l3 = {cpufreq["osm_l3"]:#010x},')
             if cpufreq.get('block', 'epss') != 'epss':
                 out.append(f'\t\t\t.block = HAKIOS_CPUFREQ_{cpufreq["block"].upper()},')
             out.append('\t\t},')

@@ -118,6 +118,7 @@ def cpufreq_block(node, compatible):
     blocks = reg_ranges(node)
     if not blocks:
         return None
+    l3 = None
     if 'qcom,clk-cpu-osm-atoll' in compatible:
         # Atoll's CPU clock also exposes L3. Select only its two named CPU
         # resources, in cluster order, before deciding the size and spacing.
@@ -125,6 +126,8 @@ def cpufreq_block(node, compatible):
         wanted = ('osm_pwrcl_base', 'osm_perfcl_base')
         if len(names) != len(blocks) or any(names.count(name) != 1 for name in wanted):
             return None
+        if names.count('osm_l3_base') == 1:
+            l3 = blocks[names.index('osm_l3_base')]
         blocks = [blocks[names.index(name)] for name in wanted]
         if any(not base or not size for base, size in blocks) or blocks[0][0] == blocks[1][0]:
             return None
@@ -134,6 +137,9 @@ def cpufreq_block(node, compatible):
         entry = {'block': 'osm', **entry}
     if any(base != bases[0] + i * size for i, base in enumerate(bases)):
         entry['domains'] = bases
+    if l3 and l3[0] and not l3[0] % 0x1000 and l3[1] >= 0x1000 and all(
+            base + span <= l3[0] or base >= l3[0] + 0x1000 for base, span in blocks):
+        entry['osm_l3'] = l3[0]
     return entry
 
 

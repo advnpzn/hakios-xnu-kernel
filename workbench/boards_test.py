@@ -429,6 +429,11 @@ class Check(Sandbox):
                       self.problems())
         self.soc('\t\tepss-domain-size = <0x800>;\n', '\t\tepss-domain-size = <0x1400>;\n')
         self.assertEqual(self.problems(), '')
+        self.soc('block = "osm";', 'block = "osm";\n\t\tosm-l3 = <0x18591000>;')
+        self.assertIn('osm-l3 overlaps a CPU domain', self.problems())
+        self.soc('osm-l3 = <0x18591000>;', 'osm-l3 = <0x18590000>;')
+        self.assertEqual(self.problems(), '')
+        self.soc('\t\tosm-l3 = <0x18590000>;\n', '')
         self.soc('\t\tepss-domain-size = <0x1400>;\n', '\t\tepss-domain-size = <0x1400>;\n\t\tdomains = <0x18591000 0x18593800>;\n')
         self.assertIn('domains gives each group\'s block: 3 addresses, none 0 (it has 2)', self.problems())
         self.soc('domains = <0x18591000 0x18593800>;', 'domains = <0x18590000 0x18593800 0x18595800>;')
@@ -855,8 +860,9 @@ class Generate(Sandbox):
     def test_the_table_carries_the_osm_layout(self):
         self.soc('\t\tepss = <0x18591000>;\n\t\tepss-domain-size = <0x1000>;\n',
                  '\t\tblock = "osm";\n\t\tepss = <0x18591000>;\n\t\tepss-domain-size = <0x1400>;\n'
-                 '\t\tdomains = <0x18591000 0x18593800 0x18595800>;\n')
+                 '\t\tdomains = <0x18591000 0x18593800 0x18595800>;\n\t\tosm-l3 = <0x18590000>;\n')
         text = boards.table_text(*boards.load())
+        self.assertIn('.osm_l3 = 0x18590000,', text)
         self.assertIn('.domains = { 0x18591000, 0x18593800, 0x18595800 },', text)
         self.assertIn('.block = HAKIOS_CPUFREQ_OSM,', text)
 
@@ -1603,7 +1609,7 @@ class DeviceTree(Sandbox):
             'reg-names = "mdp_phys"; qcom,sde-intf-off = <0x6b000 0x6b800>; '
             'qcom,sde-intf-type = "dp", "dsi"; }; }; };')
         self.assertEqual(soc['cpufreq'], {'block': 'osm', 'epss': 0x18323000, 'epss_domain_size': 0x1400,
-                                          'domains': [0x18323000, 0x18325800]})
+                                          'domains': [0x18323000, 0x18325800], 'osm_l3': 0x18321000})
         self.assertEqual(soc['display']['intf1'], 0xae6b800)
 
     def test_atoll_uses_named_domains_even_if_l3_is_smaller_or_last(self):
