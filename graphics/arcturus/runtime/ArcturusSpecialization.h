@@ -9,6 +9,15 @@
  */
 static unsigned hm_data_type_bytes(MTLDataType type);
 static void hm_constant_bits(arcturus_engine_constant *c, const void *value, unsigned bytes);
+static unsigned hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out, unsigned max);
+
+/* The stage cache hashes the sequence of constants. NSDictionary has no
+ * stable iteration order across launches, whereas the AIR indices are fixed. */
+static int hm_constant_order(const void *a, const void *b)
+{
+	const arcturus_engine_constant *x = a, *y = b;
+	return (x->index > y->index) - (x->index < y->index);
+}
 
 @interface _MTLDevice (ArcturusLibraries)
 - (id)newLibraryWithURL:(NSURL *)url error:(NSError **)error;
@@ -45,6 +54,7 @@ static void hm_constant_bits(arcturus_engine_constant *c, const void *value, uns
 }
 - (instancetype)initWithFunction:(id)function descriptor:(MTLFunctionDescriptor *)desc constants:(NSData *)constants;
 - (NSData *)arcturusConstants;
+- (NSString *)arcturusBaseName;
 @end
 
 @implementation ArcturusSpecializedFunction
@@ -61,11 +71,29 @@ static void hm_constant_bits(arcturus_engine_constant *c, const void *value, uns
 - (NSString *)name { return _specializedName ?: [(id<MTLFunction>)_original name]; }
 - (MTLFunctionType)functionType { return [(id<MTLFunction>)_original functionType]; }
 - (NSData *)arcturusConstants { return _constants; }
+- (NSString *)arcturusBaseName { return [(id<MTLFunction>)_original name]; }
 - (NSData *)bitcodeData
 {
 	return ((NSData *(*)(id, SEL))objc_msgSend)(_original, _cmd);
 }
 @end
+
+#ifdef HM_A618_PROFILE
+/* The opt-in hardware check records only the window server's pipeline
+ * inputs. Keep the boot log bounded and never dump a library's bytes. */
+static void hm_profile_stage(unsigned job, const char *stage, id f, const arcturus_engine_constant *values, unsigned n)
+{
+	if (!f) return;
+	NSString *base = [f isKindOfClass:[ArcturusSpecializedFunction class]] ? [f arcturusBaseName] : [f name];
+	NSMutableString *s = [NSMutableString string];
+	for (unsigned i = 0; i < n; ++i) {
+		[s appendFormat:@" %u=%llx", values[i].index, (unsigned long long)values[i].bits];
+		for (unsigned j = 0; j < 3; ++j) if (values[i].more[j])
+			[s appendFormat:@"+%u=%llx", j + 1, (unsigned long long)values[i].more[j]];
+	}
+	hm_print("link %u %s %s (%s) %u%s\n", job, stage, base.UTF8String, [[f name] UTF8String], n, s.UTF8String);
+}
+#endif
 
 @interface ArcturusLibrary : ArcturusLibraryObject
 @end
@@ -78,12 +106,34 @@ static void hm_constant_bits(arcturus_engine_constant *c, const void *value, uns
 	if (!f) return nil;
 	id values = desc.constantValues;
 	SEL valueSel = sel_getUid("constantValueWithFunctionConstant:");
+	SEL scriptSel = sel_getUid("newConstantScriptForFunction:name:specializedName:errorMessage:");
 	NSDictionary *declarations = f.functionConstantsDictionary;
 	arcturus_engine_constant entries[64] = { 0 };
 	unsigned count = 0;
 	id fn = nil;
-	if ([f respondsToSelector:sel_getUid("bitcodeData")] && [values respondsToSelector:valueSel] &&
-	    declarations.count && declarations.count <= 64) {
+	if (![f respondsToSelector:sel_getUid("bitcodeData")]) goto done;
+	/* Use Metal's own local serialization when available. The script can
+	 * contain values omitted by functionConstantsDictionary. A diagnostic
+	 * or an unrecognized record must go back to the framework. */
+	if ([values respondsToSelector:scriptSel]) {
+		id message = nil;
+		dispatch_data_t script = ((dispatch_data_t (*)(id, SEL, id, id, id, id *))objc_msgSend)(
+		    values, scriptSel, f, desc.name, desc.specializedName, &message);
+		if (script) {
+			const void *bytes = NULL;
+			size_t size = 0;
+			dispatch_data_t map = dispatch_data_create_map(script, &bytes, &size);
+			if (map) {
+				count = hm_script_constants(bytes, size, entries, 64);
+				dispatch_release(map);
+			}
+			dispatch_release(script);
+			if (!count || message) goto done;
+			HM_ONCE("local AIRC: %s, %u values from %lu declarations\n", desc.name.UTF8String,
+			    count, (unsigned long)declarations.count);
+		} else if (message) goto done;
+	}
+	if (!count && [values respondsToSelector:valueSel] && declarations.count && declarations.count <= 64) {
 		for (NSString *name in declarations) {
 			MTLFunctionConstant *c = declarations[name];
 			const void *value = ((const void *(*)(id, SEL, id))objc_msgSend)(values, valueSel, c);
@@ -96,11 +146,15 @@ static void hm_constant_bits(arcturus_engine_constant *c, const void *value, uns
 			entries[count].index = (unsigned)c.index;
 			hm_constant_bits(&entries[count++], value, width);
 		}
-		if (count) {
-			NSData *data = [NSData dataWithBytes:entries length:count * sizeof(*entries)];
-			fn = [[ArcturusSpecializedFunction alloc] initWithFunction:f descriptor:desc constants:data];
-			HM_ONCE("local AIR specialization: %s with %u constants\n", desc.name.UTF8String, count);
-		}
+	}
+	if (count) {
+		qsort(entries, count, sizeof(*entries), hm_constant_order);
+		for (unsigned i = 1; i < count; i++)
+			if (entries[i - 1].index == entries[i].index) goto done;
+		NSData *data = [NSData dataWithBytes:entries length:count * sizeof(*entries)];
+		fn = [[ArcturusSpecializedFunction alloc] initWithFunction:f descriptor:desc constants:data];
+		HM_ONCE("local AIR specialization: %s as %s with %u constants\n", desc.name.UTF8String,
+		    desc.specializedName.UTF8String ?: "(original)", count);
 	}
 done:
 	if (!fn) {

@@ -3436,6 +3436,12 @@ hm_shared_cache_parent(const char *dir)
 		static dispatch_once_t pruned;
 
 		dispatch_once(&pruned, ^{
+#ifdef HM_A618_PROFILE
+			Dl_info image = { 0 };
+			dladdr((const void *)&hm_print, &image);
+			hm_print("shader cache %08x uid %u dir %s image %p\n", arcturus_engine_cache_generation(),
+			    (unsigned)geteuid(), getenv("ARCTURUS_ENGINE_CACHE") ?: "(none)", image.dli_fbase);
+#endif
 			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 				const unsigned gone = arcturus_engine_cache_prune();
 
@@ -4031,10 +4037,10 @@ static BOOL hm_tracing(void);
 static unsigned
 hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out, unsigned max)
 {
-#define HM_FITS(o, n) ((uint64_t)(o) + (n) <= size)
+#define HM_FITS(o, n) ((uint64_t)(o) <= size && (uint64_t)(n) <= size - (uint64_t)(o))
 	uint32_t root, sub, vec, n, count = 0;
 
-	if (size < 8 || memcmp(b + 4, "AIRC", 4) != 0) {
+	if (!b || size < 8 || size > UINT32_MAX || memcmp(b + 4, "AIRC", 4) != 0) {
 		return 0;
 	}
 	/* field K of the table at T: its absolute position, or 0 when absent */
@@ -4050,7 +4056,7 @@ hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out
 		memcpy(&vlen, b + vt, 2);
 		if (4 + 2 * k + 2 > vlen || !HM_FITS(vt + 4 + 2 * k, 2)) return 0;
 		memcpy(&off, b + vt + 4 + 2 * k, 2);
-		return off != 0 ? t + off : 0;
+		return off != 0 && HM_FITS(t + off, 1) ? t + off : 0;
 	};
 	/* the forward offset stored at position P, followed */
 	uint64_t (^follow)(uint64_t) = ^uint64_t(uint64_t p) {
@@ -4068,19 +4074,20 @@ hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out
 		return 0;
 	}
 	memcpy(&n, b + vec, 4);
-	for (uint32_t e = 0; e < n && count < max && HM_FITS(vec + 4 + 4 * e, 4); e++) {
+	if (n > max || !HM_FITS((uint64_t)vec + 4, (uint64_t)n * 4)) return 0;
+	for (uint32_t e = 0; e < n; e++) {
 		uint64_t et = follow(vec + 4 + 4 * e), fi, ft, fv;
 		uint16_t index = 0;
 		unsigned bytes;
 
-		if (et == 0) break;
+		if (et == 0) return 0;
 		fi = field(et, 0);
 		ft = field(et, 1);
 		fv = follow(field(et, 2));
-		if (ft == 0 || fv == 0) continue;
-		if (fi != 0 && HM_FITS(fi, 2)) memcpy(&index, b + fi, 2);
+		if (ft == 0 || fv == 0 || (fi != 0 && !HM_FITS(fi, 2))) return 0;
+		if (fi != 0) memcpy(&index, b + fi, 2);
 		bytes = hm_data_type_bytes((MTLDataType)b[ft]);
-		if (bytes == 0 || !HM_FITS(fv, bytes)) continue;
+		if (bytes == 0 || !HM_FITS(fv, bytes)) return 0;
 		out[count].index = index;
 		hm_constant_bits(&out[count], b + fv, bytes);
 		count++;
@@ -4110,6 +4117,7 @@ hm_function_constants(id function, arcturus_engine_constant *out, unsigned max)
 			const void *bytes = NULL;
 			size_t size = 0;
 			dispatch_data_t map = dispatch_data_create_map(script, &bytes, &size);
+			if (!map) return 0;
 			unsigned n = hm_script_constants(bytes, size, out, max);
 
 			dispatch_release(map);
@@ -4603,9 +4611,22 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 		}
 		/* for the pipeline's sample count: a fragment function that reads a multisample target (VectorKit's roads,
 		 * shores and hillshade blend with what is under them by fetching it) reads its own sample of it */
+#ifdef HM_A618_PROFILE
+		static unsigned jobs;
+		const unsigned job = hm_window_server() ? __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) : 0;
+		const BOOL sample = job && (job <= 128 || !(job & (job - 1)));
+		if (sample) {
+			hm_profile_stage(job, "vs", vs, vsConstants, vsCount);
+			hm_profile_stage(job, "fs", fs, fsConstants, fsCount);
+		}
+#endif
 		program = arcturus_engine_program_new_bitcode_samples([vsAir bytes], [vsAir length], vsConstants, vsCount,
 								   fsAir != nil ? [fsAir bytes] : NULL, fsAir != nil ? [fsAir length] : 0, fsConstants,
 								   fsCount, linked, linkedCount, format, (unsigned)hm_target_samples([descriptor rasterSampleCount]));
+#ifdef HM_A618_PROFILE
+		if (sample) hm_print("link %u %s target %u samples %u linked %u in %.1f ms\n", job, program ? "ok" : "failed",
+		    format, (unsigned)hm_target_samples([descriptor rasterSampleCount]), linkedCount, (hm_now() - linkBegan) * 1e3);
+#endif
 		if (program != NULL) {
 			hm_dump_function("vs", vs, "metal_dump=fn", vsConstants, vsCount);
 			if (fs != nil) hm_dump_function("fs", fs, "metal_dump=fn", fsConstants, fsCount);
@@ -10628,6 +10649,9 @@ hm_prewarm_start(void)
 	hm_prewarm_scan_dir(getenv("ARCTURUS_ENGINE_CACHE"), prefix, prefixLen, paths);
 
 	const uint32_t total = (uint32_t)[paths count];
+#ifdef HM_A618_PROFILE
+	hm_print("shader cache contains %u current files\n", total);
+#endif
 	if (total == 0) {
 		hm_print("cache warmup: 0 stages found in seed/cache paths\n");
 		hm_warmup_write_status(0, 0, 0, 0, "none");

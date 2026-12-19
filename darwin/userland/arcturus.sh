@@ -52,6 +52,7 @@ if [ "$native" = 1 ]; then
 		ENGINE_OUT="$ENGINE_OUT-native"
 		hardware=1
 		link+=(-DARCTURUS_ENGINE_IOKIT_ONLY=1)
+		if [ "$CHIP" = 618 ] && [ "${GRAM_METAL_CHECK:-0}" = 1 ]; then link+=(-DHM_A618_PROFILE=1); fi
 	fi
 	make -s -C "$M" -B MESA=1 IOKIT_ONLY=$hardware CHIP="$CHIP" IOS_ARCH=$IOS_ARCH XNUDEPS="$XNUDEPS" \
 		IOSOUT="${ENGINE_OUT#"$M"/}" "${ENGINE_OUT#"$M"/}/libarcturus-engine.a"

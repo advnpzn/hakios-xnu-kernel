@@ -30,29 +30,34 @@ static int check_variants(id<MTLDevice> device)
     id<GramLibrary> lib = (id)[device newLibraryWithURL:url error:&error];
     CHECK(lib && [lib respondsToSelector:@selector(newLocalFunction:)]);
     MTLFunctionDescriptor *desc = [MTLFunctionDescriptor functionDescriptor];
-    desc.name = @"VfxXgh";
+    desc.name = @"fixed_frag_lph_cpf";
     id<MTLFunction> base = [lib newFunctionWithName:desc.name];
     NSDictionary *declared = base.functionConstantsDictionary;
     LOG("QuartzCore has %lu functions, %s has %lu constants\n",
         lib.functionNames.count, desc.name.UTF8String, declared.count);
     CHECK(base && declared.count && declared.count <= 64);
-    id<GramVariant> variants[2] = { nil, nil };
-    for (unsigned value = 0; value < 2; ++value) {
+    id<GramVariant> variants[3] = { nil, nil, nil };
+    for (unsigned i = 0; i < 3; ++i) {
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-        uint64_t words[4] = { value, 0, 0, 0 };
-        for (MTLFunctionConstant *c in declared.allValues)
+        uint64_t words[4] = { i & 1, 0, 0, 0 };
+        NSArray *keys = declared.allValues;
+        if (i == 2) keys = keys.reverseObjectEnumerator.allObjects;
+        for (MTLFunctionConstant *c in keys)
             [values setConstantValue:words type:c.type atIndex:c.index];
+        desc.specializedName = [NSString stringWithFormat:@"Variant%u", i];
         desc.constantValues = values;
         [values release];
-        variants[value] = [lib newLocalFunction:desc];
-        CHECK(variants[value] && [variants[value] arcturusConstants].length);
+        variants[i] = [lib newLocalFunction:desc];
+        CHECK(variants[i] && [variants[i] arcturusConstants].length && [variants[i].name isEqual:desc.specializedName]);
     }
     CHECK(![[variants[0] arcturusConstants] isEqual:[variants[1] arcturusConstants]]);
+    CHECK([[variants[0] arcturusConstants] isEqual:[variants[2] arcturusConstants]]);
+    [variants[2] release];
     [variants[0] release];
     [variants[1] release];
     [base release];
     [lib release];
-    LOG("two independent QuartzCore function variants passed\n");
+    LOG("independent QuartzCore variants and stable constant ordering passed\n");
     return 0;
 }
 
