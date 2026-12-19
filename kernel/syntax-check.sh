@@ -79,8 +79,25 @@ fi
 fresh=()
 [ ! -f "$gen/kconfig.h" ] || fresh=(-include "$gen/kconfig.h")
 
+# kern/bits.h uses the type-generic counts on 64-bit bitmaps. Clang 18
+# (Ubuntu 24.04) has the 64-bit builtins but not their generic forms.
+cat > "$gen/counts.h" <<'EOF'
+#if !__has_builtin(__builtin_clzg)
+static inline int __builtin_clzg(unsigned long long v, int zero)
+{
+	return v ? __builtin_clzll(v) : zero;
+}
+#endif
+#if !__has_builtin(__builtin_ctzg)
+static inline int __builtin_ctzg(unsigned long long v, int zero)
+{
+	return v ? __builtin_ctzll(v) : zero;
+}
+#endif
+EOF
+
 export IPHONEOS_DEPLOYMENT_TARGET=16.5   # (the generic Darwin target, for this version of the SDK)
-flags=(--target=arm64-apple-darwin -fsyntax-only -ferror-limit=5 -nostdinc
+common_flags=(--target=arm64-apple-darwin -fsyntax-only -ferror-limit=5 -nostdinc
 	-isystem "$(clang -print-resource-dir)/include"
 	-include "$KERNEL_DIR/deps/hostinc/xnu_clang_compat.h" -mkernel
 	-DKERNEL -DKERNEL_PRIVATE -DXNU_KERNEL_PRIVATE -DBSD_KERNEL_PRIVATE -DPRIVATE -D__arm64__
@@ -92,8 +109,16 @@ flags=(--target=arm64-apple-darwin -fsyntax-only -ferror-limit=5 -nostdinc
 # once more for what it prints: a format that does not go with its arguments is an error in the real
 # build (-Werror=format), and the first pass, which silences every warning, cannot see it.
 compile() {
-	local language=(-std=gnu11)
+	local language=(-std=gnu11) flags=("${common_flags[@]}")
 	case "$1" in *.cpp) language=(-x c++ -std=gnu++20 -fno-exceptions -fno-rtti -fapple-kext) ;; esac
+	# As in osfmk/conf/Makefile.template, use the scheduler's private types.
+	# In particular, kern/ast.h must be osfmk's, ahead of bsd's wrapper.
+	case "$1" in
+	osfmk/*)
+		flags=(-DMACH_KERNEL_PRIVATE -DMACH_KERNEL -DCONFIG_SCHED_TIMESHARE_CORE -DCONFIG_CLUTCH
+			-I"$X/osfmk" -include "$gen/counts.h" "${flags[@]}")
+		;;
+	esac
 	if [ "$analyze" = 1 ]; then
 		# (what it finds in Apple's headers is not ours: only lines of the overlay's files are kept)
 		# (--why: the notes as well, which say how it got there, of the overlay's lines too)
