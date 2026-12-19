@@ -162,11 +162,15 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			wdt_pet();
 			last_pet = READ_SYSREG(CNTVCT_EL0);
 		}
-		/* Qualcomm's UEFI charger stack owns the PMIC/GLINK side; keep XNU's cache live. */
-		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
+		/* A board reading its QG in XNU still needs the clock samples, without calling the charger DXE. */
+		int poll_firmware = charger_enabled;
+#ifdef RAM_STORAGE_CLOCKS
+		poll_firmware |= ufs_ddr.proto != NULL;
+#endif
+		if (poll_firmware && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
 			/* (not while the kernel's own transfer list is in: Qualcomm's DXEs are not to touch the storage) */
 			watch_stage(WATCH_CHARGER, 0);
-			charger_poll();
+			if (charger_enabled) charger_poll();
 #ifdef RAM_STORAGE_CLOCKS
 			ufs_ddr_sample();
 #endif
