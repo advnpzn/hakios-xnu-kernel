@@ -249,8 +249,20 @@ For the first UI commit, combine `GRAM_MANUAL_BOOT=1`,
 `GRAM_WATCHDOG_TRACE=1` and `GRAM_USTACKS=SpringBoard`. This samples just
 the first thread every two seconds starting at 25 seconds.
 `ustacks-cpu` reports its last processor, priority, switches and cumulative
-accounted time. RELEASE can charge kernel time to the user counter. Add
-`GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
+time in microseconds. Compare samples with the same PID and thread ID.
+Subtract the change in `user_us` plus `system_us` from the change in
+`runnable_us` to estimate time queued for a CPU. Subtract the change in
+`runnable_us` from the elapsed time to estimate time blocked. Use several
+samples because the counters update at scheduler events. The stack label
+`(running)` includes runnable threads. Last CPU samples cannot establish
+residency. RELEASE can charge kernel time to the user counter.
+
+The seconds on `cputop` are the configured sampling delay. Check
+`cputop-window` for elapsed time between completed process scans and
+the latest scan duration. When a scan takes several seconds, processes
+may cover substantially different intervals in that report and the next.
+
+Add `GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
 `dprof` records, image addresses and symbols belong in the private log.
 The `cputop-arch` count is cumulative across the whole system.
 

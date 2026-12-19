@@ -265,6 +265,7 @@ ustacks_task(task_t task, struct proc *proc)
 	uint32_t slide = 0;
 	unsigned count = 0;
 	struct recount_times_mach first_times = { 0 };
+	uint64_t first_runnable = 0;
 	int first_cpu = -1, first_base = 0, first_priority = 0;
 	unsigned first_switches = 0;
 
@@ -293,6 +294,9 @@ ustacks_task(task_t task, struct proc *proc)
 			first_base = thread->base_pri;
 			first_priority = thread->sched_pri;
 			first_switches = thread->c_switch;
+			/* Same cumulative runnable counter as thread_read_times().
+			 * It includes time on CPU, updated at scheduler events. */
+			first_runnable = timer_grab(&thread->runnable_timer);
 			first_times = recount_thread_times(thread);
 		}
 		snap[count].state = thread->state;
@@ -351,13 +355,14 @@ ustacks_task(task_t task, struct proc *proc)
 	vm_map_switch_back(old_map);
 	vm_map_deallocate(map);
 	if (ustacks_threads == 1 && count == 1) {
-		uint64_t user, sys;
+		uint64_t runnable, user, sys;
+		absolutetime_to_nanoseconds(first_runnable, &runnable);
 		absolutetime_to_nanoseconds(first_times.rtm_user, &user);
 		absolutetime_to_nanoseconds(first_times.rtm_system, &sys);
 		snprintf(line, sizeof(line), "ustacks-cpu: %s[%d] tid 0x%llx at %llu last %d priority %d/%d "
-		    "switches %u user_us %llu system_us %llu\n", proc_name_address(proc), proc_pid(proc),
+		    "switches %u runnable_us %llu user_us %llu system_us %llu\n", proc_name_address(proc), proc_pid(proc),
 		    (unsigned long long)snap[0].tid, nanos / 1000, first_cpu, first_base, first_priority,
-		    first_switches, user / 1000, sys / 1000);
+		    first_switches, runnable / 1000, user / 1000, sys / 1000);
 		ustacks_say(line);
 	}
 }

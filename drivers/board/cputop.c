@@ -67,6 +67,7 @@ cputop_one(proc_t p, void *arg __unused)
 static void
 cputop_thread(void *arg __unused, wait_result_t w __unused)
 {
+	uint64_t previous = mach_absolute_time();
 	for (;;) {
 		uint64_t all = 0, ns;
 		uint32_t gone = 0;
@@ -76,7 +77,17 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 		delay_for_interval(cputop_seconds * 1000, NSEC_PER_MSEC);
 		cputop_now_count = 0;
 		cputop_new = 0;
+		uint64_t begin = mach_absolute_time();
 		proc_iterate(PROC_ALLPROCLIST, cputop_one, NULL, NULL, NULL);
+		/* Walking the live list can wait for process transitions. Mark
+		 * long scans explicitly: processes are sampled at different
+		 * points in this interval, not at a single common instant. */
+		uint64_t end = mach_absolute_time(), elapsed, scan;
+		absolutetime_to_nanoseconds(end - previous, &elapsed);
+		absolutetime_to_nanoseconds(end - begin, &scan);
+		previous = end;
+		hakios_tl("cputop-window: configured_s %u elapsed_us %llu scan_us %llu\n",
+		    cputop_seconds, elapsed / 1000, scan / 1000);
 		for (uint32_t i = 0; i < cputop_was_count; i++) {
 			uint32_t j;
 
