@@ -155,15 +155,29 @@
 	// RPMh: for the features "ddr-rpmh", "adsp" and "gpu-a660", and for the part drivers that ask it for a
 	// supply (the touch controllers', the speaker amplifier's, the cameras', Wi-Fi's).
 	rpmh {
+		cmd-db-pointer = <0x0c3f000c>; // the AOP locator on SM7125
 		cmd-db = <0x80860000>;          // the reserved-memory node with compatible "qcom,cmd-db": its address
 		cmd-db-size = <0x20000>;        // ... and size
 		rsc = <0x18220000>;             // the qcom,rpmh-rsc with qcom,drv-id = <2> (apps_rsc): its reg "drv-2"
 		tcs-offset = <0xd00>;           // qcom,tcs-offset of that node
 	};
 
-	// The Adreno's blocks, for the feature "gpu-a660". From the SoC's -gpu.dtsi (qcom,kgsl-3d0 and qcom,gmu,
+	// APCS mailbox and QMP from Atoll. WCN uses the C0/C1 stream pair.
+	apcs {
+		mailbox = <0x17c00000>;
+		aop = <0x0c300000>;
+		smem = <0x80900000>;
+		smem-size = <0x200000>;
+		wcn = <0x18800000>;
+		wcn-iova = <0xa0000000>;
+	};
+
+	// The Adreno's blocks, for "gpu-a660" or "gpu-a618". From the SoC's -gpu.dtsi (qcom,kgsl-3d0 and qcom,gmu,
 	// by their reg-names) and its main .dtsi. What differs between phones is the board's gpu { }.
 	adreno {
+		pdc-seq = <0x0b490000>;       // legacy GMU, gpu-a618
+		gem-noc = <0x09680000>;
+		intid = <332>;
 		gpu = <0x03d00000>;             // qcom,kgsl-3d0, reg "kgsl_3d0_reg_memory": the 3D core
 		gmu = <0x03d6a000>;             // qcom,gmu, reg "kgsl_gmu_reg"
 		gpucc = <0x03d90000>;           // the GPU's clock controller (qcom,CODENAME-gpucc)

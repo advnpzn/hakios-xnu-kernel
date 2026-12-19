@@ -37,6 +37,10 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `backlight-wled5` | `spmi { }`: `channels` | `backlight { }`: `type`, `wled-control`, `wled-sink`, `wled-channel`, `wled-strings` | `backlight=1 looks, backlight=2 sets brightness` |
 | `battery-pm6150` | `spmi { }`: `channels` | `battery { }`: `gauge`, `charger`, `usb`, `adc`, `adc-channel`, `thermistor` | `battery=1 reads QG, battery=2 also samples ADC5` |
 | `touch-ft8756` | `tiled-pins { }` | `touch-spi { }`: `pins`, `interrupt`, `reset`, `coordinates`, `max-frequency`, `firmware` | `touchscreen=1` |
+| `gpu-a618` | `adreno { }`: `pdc-seq`, `gem-noc`, `intid`; `clocks { }`; `rpmh { }`: `cmd-db-pointer` | `gpu-pas { }`: `memory`, `memory-size`, `speed-fuse`, `speed-bin` | `a618_draw=1 through 4, timed offscreen work` |
+| `modem-sm7125` | `apcs { }`; `rpmh { }`: `cmd-db-pointer` | `mpss-pas { }`: `memory`, `memory-size`, `segments`, `rmtfs-size` | `sm7125_radio=1 checks the layout, sm7125_radio=2 starts MPSS` |
+| `gnss-qmi-loc` | `apcs { }`; `rpmh { }`: `cmd-db-pointer` | `mpss-pas { }`: `memory`, `memory-size`, `segments`, `rmtfs-size` | `sm7125_radio=3 starts the satellite receiver` |
+| `wifi-wcn3990` | `apcs { }`: `wcn`, `wcn-iova`; `rpmh { }`: `cmd-db-pointer`; `smmu { }`: `wifi-stream` | `wcn3990 { }`: `msa`, `msa-size`, `supplies`, `millivolts`, `rf-clock` | `sm7125_radio=6 scans, sm7125_radio=8 joins a configured network` |
 
 DCS and software brightness use `backlight { }`. The PM6150L additionally needs `backlight-wled5`.
 The thermal floors (`thermal { }`), the PMIC clock (`rtc { }` with `spmi { }`) and an optional writable

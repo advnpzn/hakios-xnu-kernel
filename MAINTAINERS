@@ -173,6 +173,12 @@ D:	Documentation/boot-args.md
 
 GPU AND METAL
 F:	drivers/board/adreno.c
+F:	drivers/board/adreno_a618.c
+F:	drivers/board/a618_gpu_report.h
+F:	drivers/board/a618_blit.h
+F:	drivers/board/a618_render.h
+F:	drivers/board/a618_draw_data.h
+F:	drivers/board/a618_color_data.h
 F:	drivers/board/adreno_profile.h
 F:	drivers/board/gen8_regs.h
 F:	drivers/iokit/BoardGPU.cpp
@@ -276,6 +282,11 @@ K:	cpufreq-epss, ddr-rpmh; cpufreq=, ddr=, membench=, cpuload=, cputop=
 
 MODEM
 F:	drivers/board/mpss.c
+F:	drivers/board/sm7125_mpss.c
+F:	drivers/board/sm7125_preflight.h
+F:	drivers/board/sm7125_glink.h
+F:	drivers/board/sm7125_gnss.h
+F:	drivers/board/sm7125_fix.h
 F:	drivers/board/nas.c
 F:	drivers/board/cell.c
 F:	drivers/board/ipa.c
@@ -285,10 +296,11 @@ F:	include/board/loc.h
 F:	include/board/nas.h
 T:	workbench/cell_driver_test.c
 T:	workbench/mpss_driver_test.c
+T:	workbench/sm7125_test.c
 T:	workbench/nas_test.c
 T:	workbench/loc_xtra_test.c
 T:	workbench/qmi/run.sh
-K:	mpss=; modem=; gnss
+K:	mpss=; modem=; gnss; sm7125_radio=
 
 ORIENTATION AND SENSORS
 F:	drivers/board/imu.c
@@ -376,6 +388,7 @@ T:	workbench/qcom_pll_test.c
 D:	Documentation/writing-a-driver.md
 
 QUALCOMM'S SUPPLIES AND BUSES THROUGH RPMH
+F:	drivers/board/sm7125_rpmh.c
 F:	drivers/board/qcom_icc.h
 F:	drivers/board/qcom_vreg.h
 T:	workbench/qcom_icc_test.c
@@ -479,6 +492,8 @@ K:	touch-goodix, touch-ft3658u, touch-ft8756, touch-ft5x06; touchscreen=
 
 WI-FI AND THE NETWORK
 F:	drivers/board/wifi.c
+F:	drivers/board/wcn3990_station.c
+F:	drivers/board/wcn3990_station.h
 F:	drivers/board/wlfw.c
 F:	drivers/board/lx.c
 F:	drivers/board/sta.c
@@ -493,6 +508,7 @@ F:	kernel/lx/src/lx_80211.c
 F:	kernel/lx/src/lx_wpa.c
 F:	kernel/lx/src/lx_wpa.h
 T:	workbench/wifi_driver_test.c
+T:	workbench/sm7125_test.c
 T:	workbench/apple80211_test.c
 T:	workbench/station_test.c
 T:	workbench/lx_test.c

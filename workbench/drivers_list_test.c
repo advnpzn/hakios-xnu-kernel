@@ -18,6 +18,7 @@ STARTS(hakios_bt_uart_init)
 STARTS(hakios_bt_wcn6750_init) STARTS(hakios_hid_init)
 STARTS(hakios_scmi_perf_init)
 STARTS(hakios_input_init) STARTS(hakios_cpufreq_init) STARTS(hakios_virtio_input_init) STARTS(hakios_fts_init)
+STARTS(hakios_a618_init) STARTS(hakios_sm7125_radio_init)
 STARTS(hakios_ft8756_init) STARTS(hakios_ft5x06_init)
 STARTS(hakios_goodix_init) STARTS(hakios_prof_start) STARTS(hakios_buttons_init) STARTS(hakios_rtc_init) STARTS(hakios_battery_init)
 STARTS(hakios_ufs_init) STARTS(hakios_net_init) STARTS(hakios_adreno_init) STARTS(hakios_backlight_init)
@@ -76,6 +77,7 @@ all_once(const char *touch)
 	}
 	CHECK(times("hakios_fts_init ") == (strcmp(touch, "hakios_fts_init ") == 0), "the FT3658U's driver: %s", started);
 	CHECK(times("hakios_goodix_init ") == (strcmp(touch, "hakios_goodix_init ") == 0), "the Goodix driver: %s", started);
+	CHECK(!times("hakios_a618_init ") && !times("hakios_sm7125_radio_init "), "Atoll on unrelated board: %s", started);
 	CHECK(times("hakios_ft8756_init ") == (strcmp(touch, "hakios_ft8756_init ") == 0), "FT8756: %s", started);
 	CHECK(times("hakios_ft5x06_init ") == (strcmp(touch, "hakios_ft5x06_init ") == 0), "the FT5x06 family's driver: %s", started);
 	/* what the order is for */

@@ -12,6 +12,10 @@
 	// here, in the order of Documentation/porting.md. The kernel knows these:
 	// cpufreq-epss    CPU frequency through Qualcomm's EPSS (boot-arg cpufreq=1); needs cpufreq { } in the SoC file
 	// cpufreq-scmi    firmware CPU performance queries (scmi_perf=1); needs scmi-perf { } in the SoC file
+	// gpu-a618       legacy GMU and fixed offscreen work, needs gpu-pas
+	// modem-sm7125   signed modem using the mpss-pas reservation
+	// gnss-qmi-loc   standalone satellite receiver on modem-sm7125
+	// wifi-wcn3990   ICNSS, needs modem-sm7125 and wcn3990
 	// ddr-rpmh        memory bandwidth votes through RPMh (ddr=); needs rpmh { } in the SoC file
 	// battery-uefi    the battery as the firmware reports it to the loader (battery=1); needs uefi-charger in
 	// loader { }
@@ -31,6 +35,30 @@
 	features = <>;
 
 	// touch-ft8756 uses tiled-pins in the SoC file. Wiring order is MISO, MOSI, clock, CS.
+	// The signed GPU image and modem each have a fixed no-map region.
+	// gpu-pas {
+		// memory = <0x93b15000>;
+		// memory-size = <0x2000>;
+		// speed-fuse = <0x6004>;
+		// speed-bin = <159>;
+	// };
+
+	// mpss-pas {
+		// memory = <0x86000000>;
+		// memory-size = <0x08400000>;
+		// segments = <29>;
+		// rmtfs-size = <0x200000>;
+	// };
+
+	// ICNSS, in CX, XO, RFA, CH0, CH1 order. Both RF channels use their lower limit.
+	// wcn3990 {
+		// msa = <0x93900000>;
+		// msa-size = <0x200000>;
+		// supplies = "ldoa9", "ldoc1", "ldoc2", "ldoc10", "ldoc11";
+		// millivolts = <640 1800 1304 3000 3000>;
+		// rf-clock = "rfclka2";
+	// };
+
 	// touch-spi {
 		// pins = <0 1 2 3>;
 		// interrupt = <4>;

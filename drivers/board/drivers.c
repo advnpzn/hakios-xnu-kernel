@@ -113,7 +113,11 @@ hakios_drivers_init(void)
 		hakios_ufs_init();  /* the phone's storage, read only */
 	}
 	hakios_net_init();             /* en0, if something carries its frames */
-	if (CONFIG_ADRENO_A6XX) {
+	if (hakios_board_has(HAKIOS_HAS_GPU_A618)) {
+		if (CONFIG_ADRENO_A618) {
+			hakios_a618_init();
+		}
+	} else if (CONFIG_ADRENO_A6XX) {
 		hakios_adreno_init();  /* boot-arg adreno=N: the GPU */
 	}
 	if (CONFIG_BACKLIGHT) {
@@ -130,7 +134,11 @@ hakios_drivers_init(void)
 	if (CONFIG_AUDIO_DSP) {
 		hakios_adsp_init();  /* boot-arg adsp=1: the audio DSP; sound, the microphones and the battery's details follow it */
 	}
-	if (CONFIG_MODEM_SM7325) {
+	if (hakios_board_has(HAKIOS_HAS_MODEM_SM7125)) {
+		if (CONFIG_MODEM_SM7125) {
+			hakios_sm7125_radio_init();
+		}
+	} else if (CONFIG_MODEM_SM7325) {
 		hakios_mpss_init();  /* boot-arg modem=1: the modem started and linked (board feature "modem-sm7325") */
 	}
 

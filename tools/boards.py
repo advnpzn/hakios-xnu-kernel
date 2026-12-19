@@ -99,7 +99,10 @@ SOC_SCHEMA = {
     'thermal': {'tsens': ([int], True)},
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
-    'adreno': {'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
+    'apcs': {'mailbox': (int, True), 'aop': (int, True), 'smem': (int, True), 'smem_size': (int, True),
+             'wcn': (int, False), 'wcn_iova': (int, False)},
+    'adreno': {'pdc_seq': (int, False), 'gem_noc': (int, False), 'intid': (int, False),
+               'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
                'smmu': (int, True), 'pdc': (int, True), 'qfprom': (int, True), 'tsens': (int, False)},
     'pins': {'tlmm': (int, True)},
     'tiled_pins': {'bases': ([int], True), 'gpio_tiles': ([int], True)},
@@ -112,7 +115,8 @@ SOC_SCHEMA = {
               'lpi': (int, True), 'lpi_slew': (int, True), 'swr_tx_pins': ([int], True), 'swr_tx_slew': ([int], True)},
     'ipc': {'aoss': (int, True), 'ipcc': (int, True), 'smem': (int, True), 'smem_size': (int, True),
             'smem_lock': (int, True)},
-    'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True)},
+    'rpmh': {'cmd_db': (int, True), 'cmd_db_size': (int, True), 'rsc': (int, True), 'tcs_offset': (int, True),
+             'cmd_db_pointer': (int, False)},
     'scmi_perf': {'shmem': (int, True), 'mailbox': (int, True), 'doorbell': (int, True)},
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'block': (CPUFREQ_BLOCKS, False), 'epss': (int, True), 'epss_domain_size': (int, True),
@@ -168,6 +172,10 @@ BOARD_SCHEMA = {
     'rtc': {'peripheral': (int, True), 'name': (str, False)},
     'adsp': {'firmware': (str, True), 'memory': (int, True), 'memory_size': (int, True),
              'charge_counter_divisor': (int, False)},
+    'gpu_pas': {'memory': (int, True), 'memory_size': (int, True), 'speed_fuse': (int, True), 'speed_bin': (int, True)},
+    'mpss_pas': {'memory': (int, True), 'memory_size': (int, True), 'segments': (int, True), 'rmtfs_size': (int, True)},
+    'wcn3990': {'msa': (int, True), 'msa_size': (int, True), 'supplies': ([str], True),
+                'millivolts': ([int], True), 'rf_clock': (str, True)},
     'gpu': {'model': (str, True), 'chip_id': (int, True), 'firmware': (str, True), 'gmem_kb': (int, True),
             'primitive_fifo': (int, True), 'hang_cycles': (int, True), 'uche_cmdq_config': (int, False),
             'speed_fuse': (int, True), 'gaming_fuse': (int, True), 'highest_bank_bit': (int, True),
@@ -196,6 +204,10 @@ KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
 FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
                  'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',), 'backlight-wled5': ('spmi',), 'battery-pm6150': ('spmi',),
                  'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
+                 'gpu-a618': ('adreno', 'clocks', 'rpmh'),
+                 'modem-sm7125': ('apcs', 'rpmh'),
+                 'gnss-qmi-loc': ('apcs', 'rpmh'),
+                 'wifi-wcn3990': ('apcs', 'rpmh', 'smmu'),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'),
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
                  # for a part's supply, and give a device its addresses in the SMMU
@@ -207,7 +219,13 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass'),
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
-STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
+EXTRA_SOC_KEYS = {
+    'gpu-a618': {'adreno': ('pdc_seq', 'gem_noc', 'intid'), 'rpmh': ('cmd_db_pointer',)},
+    'modem-sm7125': {'rpmh': ('cmd_db_pointer',)},
+    'gnss-qmi-loc': {'rpmh': ('cmd_db_pointer',)},
+    'wifi-wcn3990': {'rpmh': ('cmd_db_pointer',), 'apcs': ('wcn', 'wcn_iova')},
+}
+STREAM_OF = {'wifi-wcn3990': 'wifi_stream', 'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
 WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'backlight-wled5', 'battery-pm6150')
 WLED_ROUTE = ('wled_control', 'wled_sink', 'wled_channel', 'wled_strings')
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
@@ -223,6 +241,10 @@ FEATURE_BOOTARGS = {
     'backlight-wled5': 'backlight=1 looks, backlight=2 sets brightness',
     'adsp': 'adsp=1',
     'display-scan': 'fb_scan=1, the default',
+    'gpu-a618': 'a618_draw=1 through 4, timed offscreen work',
+    'modem-sm7125': 'sm7125_radio=1 checks the layout, sm7125_radio=2 starts MPSS',
+    'gnss-qmi-loc': 'sm7125_radio=3 starts the satellite receiver',
+    'wifi-wcn3990': 'sm7125_radio=6 scans, sm7125_radio=8 joins a configured network',
     'gpu-a660': 'gpu=1',
     'virtio': 'virtio_net=1, virtio_input=1',
     'touch-goodix': 'touchscreen=1',
@@ -243,7 +265,9 @@ FEATURE_BOOTARGS = {
 # features that are a driver of one part as one phone has it wired, by the first word of their names
 PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem', 'backlight')
 # ... and of the board's own file
-FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
+FEATURE_NEEDS_OF_BOARD = {'modem-sm7125': 'mpss_pas', 'gnss-qmi-loc': 'mpss_pas',
+                          'wifi-wcn3990': 'wcn3990', 'gpu-a618': 'gpu_pas',
+                          'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-ft8756': 'touch_spi', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'backlight-wled5': 'backlight',
@@ -351,6 +375,11 @@ def feature_needs(feature, board, soc):
     for section in FEATURE_NEEDS.get(feature, ()):
         if section not in soc:
             needs.append(f'[{section}] in {soc_file}')
+    for part, keys in EXTRA_SOC_KEYS.get(feature, {}).items():
+        if isinstance(soc.get(part), dict):
+            for key in keys:
+                if key not in soc[part]:
+                    needs.append(f'{key} in [{part}] in {soc_file}')
     section = FEATURE_NEEDS_OF_BOARD.get(feature)
     if section and section not in board:
         needs.append(f'[{section}] in the board file')
@@ -386,6 +415,8 @@ def feature_requirements(feature):
     """What feature_needs() asks for, as data: ({section of the SoC file: [keys it names beyond the section]},
     {section of the board file: [its keys]}). A test holds the two to each other."""
     of_soc = {section: [] for section in FEATURE_NEEDS.get(feature, ())}
+    for part, keys in EXTRA_SOC_KEYS.get(feature, {}).items():
+        of_soc[part].extend(keys)
     if feature in WRITES_TO_PMIC:
         of_soc.setdefault('spmi', []).append('channels')
     if feature in STREAM_OF:
@@ -669,6 +700,49 @@ def load_soc(path, problems):
     return data
 
 
+def check_pas(rel, board, soc, problems):
+    """Reject overlapping firmware carveouts and incomplete legacy GMU / APCS routing."""
+    features = set(board.get('features', ()))
+    if features & {'gnss-qmi-loc', 'wifi-wcn3990'} and 'modem-sm7125' not in features:
+        problems.add(rel, 'QMI LOC and WCN3990 depend on modem-sm7125')
+    if features & {'modem-sm7125', 'gpu-a618'} and 'battery-pm6150' not in features:
+        problems.add(rel, 'timed SM7125 startup requires battery-pm6150')
+    for first, second in (('gpu-a618', 'gpu-a660'), ('modem-sm7125', 'modem-sm7325'), ('wifi-wcn3990', 'wifi-wcn6750')):
+        if {first, second} <= features:
+            problems.add(rel, f'choose only one of {first} and {second}')
+    ranges = []
+    for part, section, key in ((board, 'gpu_pas', 'memory'), (board, 'mpss_pas', 'memory'),
+                               (board, 'wcn3990', 'msa'), (soc, 'apcs', 'smem'), (soc, 'rpmh', 'cmd_db')):
+        if not isinstance(part.get(section), dict):
+            continue
+        start, size = part[section].get(key), part[section].get(key + '_size')
+        if not isinstance(start, int) or not isinstance(size, int):
+            continue
+        if start < 0x80000000 or size <= 0 or (start | size) & 4095 or start + size > 1 << 32:
+            problems.add(rel, f'{section} must be a page-aligned reservation in low DRAM')
+        for lo, hi, other in ranges:
+            if start < hi and start + size > lo:
+                problems.add(rel, f'{section} overlaps {other}')
+        ranges.append((start, start + size, section))
+    if 'mpss_pas' in board:
+        m = board['mpss_pas']
+        if not 1 <= m['segments'] <= 64 or m['rmtfs_size'] != 0x200000 or m['memory_size'] > 256 << 20:
+            problems.add(rel, 'unsupported MPSS segments, image size or guarded RMTFS window')
+    if 'gpu_pas' in board:
+        g = board['gpu_pas']
+        if g['memory_size'] != 8192 or g['speed_fuse'] & 3 or g['speed_fuse'] >= 0x7000 or g['speed_bin'] > 255:
+            problems.add(rel, 'expected an 8 KiB PAS region and an aligned QFPROM word')
+    if 'wcn3990' in board:
+        w = board['wcn3990']
+        resources = w['supplies'] + [w['rf_clock']]
+        if len(resources) != 6 or len(set(resources)) != 6 or any(not re.fullmatch('[a-z0-9]{1,8}', s) for s in resources):
+            problems.add(rel, 'expected five distinct WCN3990 supplies and a clock')
+        mv = w['millivolts']
+        if w['msa_size'] != 0x200000 or len(mv) != 5 or mv[:3] != [640, 1800, 1304] or any(
+                v < 3000 or v > 3312 for v in mv[3:]):
+            problems.add(rel, 'unsupported WCN3990 MSA size or rail voltages')
+
+
 def load(problems=None):
     """Every board and its SoC, checked. Returns (socs, boards), both by the board's name; problems are collected
     or raised."""
@@ -707,6 +781,8 @@ def load(problems=None):
         boards[name] = data
         if not well_formed:
             continue
+        if data.keys() & {'gpu_pas', 'mpss_pas', 'wcn3990'} or set(data.get('features', ())) & EXTRA_SOC_KEYS.keys():
+            check_pas(rel, data, soc, problems)
         if 'battery' in data:
             bat = data['battery']
             where = f'{rel} [battery]'
@@ -1152,13 +1228,26 @@ def table_text(socs, boards):
                        f'.ee = {spmi.get("ee", 0)}'
                        + (f', .channel_map = {spmi["channel_map"]:#010x}' if spmi.get('channel_map') else '')
                        + (f', .bus = {spmi["bus"]}' if spmi.get('bus') else '') + ' },')
+        for source, section in ((soc, 'apcs'), (board, 'mpss_pas'), (board, 'gpu_pas')):
+            if section in source:
+                fields = ', '.join(f'.{key} = {value:#x}' for key, value in sorted(source[section].items()))
+                out.append(f'\t\t.{section} = {{ {fields} }},')
+        if 'wcn3990' in board:
+            wcn = board['wcn3990']
+            names = ', '.join(map(c_string, wcn['supplies']))
+            levels = ', '.join(map(str, wcn['millivolts']))
+            out += ['\t\t.wcn3990 = {',
+                    f'\t\t\t.msa = {wcn["msa"]:#x}, .msa_size = {wcn["msa_size"]:#x}, .rf_clock = {c_string(wcn["rf_clock"])},',
+                    f'\t\t\t.supplies = {{ {names} }}, .millivolts = {{ {levels} }},',
+                    '\t\t},']
         adreno = soc.get('adreno')
         if adreno:
+            extra = ''.join(f'\t\t\t.{key} = {adreno[key]:#x},\n' for key in ('pdc_seq', 'gem_noc', 'intid') if key in adreno)
             out += ['\t\t.adreno = {',
                     f'\t\t\t.gpu = {adreno["gpu"]:#010x}, .gmu = {adreno["gmu"]:#010x}, .gpucc = {adreno["gpucc"]:#010x},',
                     f'\t\t\t.cx_misc = {adreno["cx_misc"]:#010x}, .rscc = {adreno["rscc"]:#010x}, .smmu = {adreno["smmu"]:#010x},',
                     f'\t\t\t.pdc = {adreno["pdc"]:#010x}, .qfprom = {adreno["qfprom"]:#010x}, .tsens = {adreno.get("tsens", 0):#010x},',
-                    '\t\t},']
+                    extra + '\t\t},']
         if 'tiled_pins' in soc:
             tiled = soc['tiled_pins']
             bases = ', '.join(f'{base:#010x}' for base in tiled['bases'])
@@ -1206,7 +1295,8 @@ def table_text(socs, boards):
         rpmh = soc.get('rpmh')
         if rpmh:
             out.append(f'\t\t.rpmh = {{ .cmd_db = {rpmh["cmd_db"]:#010x}, .cmd_db_size = {rpmh["cmd_db_size"]:#x}, '
-                       f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x} }},')
+                       f'.rsc = {rpmh["rsc"]:#010x}, .tcs_offset = {rpmh["tcs_offset"]:#x}'
+                       + (f', .cmd_db_pointer = {rpmh["cmd_db_pointer"]:#010x}' if 'cmd_db_pointer' in rpmh else '') + ' },')
         keys = board.get('buttons')
         if keys:
             names = ''.join(f', .{key} = {c_string(keys[key])}' for key in ('pon_name', 'volume_up_name') if key in keys)
@@ -1807,7 +1897,7 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
         if light.get('type') == 'dcs' or clocks:
             soc_section(out, 'clocks', clocks, above, after, examples=examples,
                         keys=('gcc', 'gcc_disp_ahb_cbcr', 'dispcc', 'dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr'))
-        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'smmu', 'adreno', 'thermal', 'cpufreq'):
+        for part in ('display', 'pins', 'spmi', 'rpmh', 'ipc', 'apcs', 'smmu', 'adreno', 'thermal', 'cpufreq'):
             if part in soc:
                 soc_section(out, part, soc[part], above, after, examples=examples)
         if 'lpass' in soc:

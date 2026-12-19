@@ -458,6 +458,23 @@ hakios_battery_report(const struct hakios_battery_state *b)
 #if CONFIG_BATTERY_PM6150
 /* Publish only measurements. A QG sample by itself cannot tell the cell's
  * state of charge. Never invent a percentage or substitute a temperature. */
+static int battery_qg_tenths = -2730;
+
+bool
+hakios_battery_qg_ready(void)
+{
+	uint64_t max_age;
+	nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &max_age);
+	lck_mtx_lock(&battery_report_lock);
+	uint64_t fresh = __atomic_load_n(&battery_fresh_at, __ATOMIC_RELAXED);
+	bool ready = battery_local && !battery_source_dsp && battery_present && fresh &&
+	    mach_absolute_time() - fresh < max_age &&
+	    battery_voltage_mv >= 3550 && battery_voltage_mv < 4510 &&
+	    battery_qg_tenths >= 120 && battery_qg_tenths < 390;
+	lck_mtx_unlock(&battery_report_lock);
+	return ready;
+}
+
 static void
 battery_qg_poll(void)
 {
@@ -471,6 +488,7 @@ battery_qg_poll(void)
 	}
 	battery_voltage_mv = data.mv;
 	battery_current_ma = data.ma;
+	battery_qg_tenths = ok ? data.tenths : -2730;
 	battery_temperature_c = battery_plausible_c(data.tenths / 10);
 	battery_present = ok;
 	battery_charger_present = data.usb;
@@ -490,6 +508,12 @@ battery_qg_poll(void)
 	} else {
 		printf("qg: no stable voltage and current pair\n");
 	}
+}
+#else
+bool
+hakios_battery_qg_ready(void)
+{
+	return false;
 }
 #endif
 

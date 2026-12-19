@@ -319,6 +319,35 @@ class Sandbox(unittest.TestCase):
         self.board('\t\tfloor-mhz = <1000 1100 1100>;\n', '')
 
 
+class PasReservations(unittest.TestCase):
+    def test_dependencies(self):
+        for name in ('wifi-wcn3990', 'gnss-qmi-loc'):
+            problems = boards.Problems()
+            boards.check_pas('phone', {'features': [name]}, {}, problems)
+            self.assertIn('modem-sm7125', str(problems))
+        problems = boards.Problems()
+        boards.check_pas('phone', {'features': ['gpu-a618', 'gpu-a660']}, {}, problems)
+        self.assertIn('battery-pm6150', str(problems))
+        self.assertIn('choose only one', str(problems))
+
+    def test_reservations(self):
+        board = {'gpu_pas': dict(memory=0x90000000, memory_size=8192, speed_fuse=4, speed_bin=159),
+                 'mpss_pas': dict(memory=0x8e000000, memory_size=0x2000000, segments=3, rmtfs_size=0x200000)}
+        soc = {'apcs': dict(smem=0x90002000, smem_size=4096)}
+        problems = boards.Problems()
+        boards.check_pas('phone', board, soc, problems)
+        self.assertEqual(problems, [])
+        board['mpss_pas']['memory_size'] += 4096
+        soc['apcs']['smem'] -= 4096
+        boards.check_pas('phone', board, soc, problems)
+        self.assertEqual(str(problems).count('overlaps'), 2)
+        board['gpu_pas']['speed_fuse'] = 3
+        board['mpss_pas']['segments'] = 65
+        boards.check_pas('phone', board, soc, problems)
+        self.assertIn('QFPROM', str(problems))
+        self.assertIn('MPSS', str(problems))
+
+
 class Check(Sandbox):
     def test_tiled_spi_needs_a_known_distinct_pad_for_every_wire(self):
         self.board('"cpufreq-epss"', '"cpufreq-epss", "touch-ft8756"')

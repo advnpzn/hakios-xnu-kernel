@@ -489,6 +489,10 @@ start_with_stack(long *stack)
 			syscall6(SYS_sigsuspend, 0, 0, 0, 0, 0, 0);
 		}
 	}
+#if defined(CONSOLE_RADIO_STAGE) || defined(CONSOLE_A618)
+	extern void board_status(void);
+	board_status();
+#endif
 #ifdef CONSOLE_START_BENCH
 	/* An output-only console can still report the same tests as the interactive shell. */
 	char cpus[] = "sysctl hw.ncpu hw.activecpu";

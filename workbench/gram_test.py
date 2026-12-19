@@ -2,6 +2,7 @@
 """The gram product works with the standard board readers. No private package is needed."""
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ sys.path.insert(0, str(HERE))
 
 import build  # noqa: E402
 import configure  # noqa: E402
+import radio  # noqa: E402
 
 
 class Gram(unittest.TestCase):
@@ -52,11 +54,27 @@ class Gram(unittest.TestCase):
                 args = build.boot_line(self.board, stage).split()
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
                 count = {'bench2': 2, 'bench7': 7}.get(stage, 1)
+                if stage in configure.GPU_STAGES or stage in configure.RADIO_STAGES:
+                    count = 7
+                seconds = 50 if stage == 'touch_live' or stage in configure.GPU_STAGES else 14
+                flags = build.loader_flags(profile)
+                if stage in configure.RADIO_STAGES:
+                    level, seconds = configure.RADIO_STAGES[stage]
+                    self.assertIn(f'sm7125_radio={level}', args)
+                    self.assertIn(f'-DRAM_RADIO_STAGE={level}', flags)
+                    self.assertIn(f'-DRAM_RADIO_SECONDS={seconds}', flags)
+                else:
+                    self.assertNotIn('-DRAM_RADIO', flags)
+                    self.assertFalse(any(a.startswith('sm7125_radio=') for a in args))
+                if stage in configure.GPU_STAGES:
+                    self.assertIn(f'a618_draw={configure.GPU_STAGES[stage]}', args)
+                else:
+                    self.assertFalse(any(a.startswith('a618_draw=') for a in args))
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
                                  'ufs=0', 'cpufreq=0', 'wifi=0', 'gpu=0',
-                                 'loader_return_after=50' if stage == 'touch_live' else 'loader_return_after=14'} <= set(args))
+                                 f'loader_return_after={seconds}'} <= set(args))
                 self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
-                if stage in ('touch', 'touch_live', 'therm'):
+                if stage in configure.LOCAL_STAGES or stage == 'therm':
                     self.assertIn('battery=2', args)
                 if stage == 'light':
                     self.assertTrue({'buttons=0', 'backlight=2', 'bl_level=600'} <= set(args))
@@ -73,12 +91,63 @@ class Gram(unittest.TestCase):
 
     def test_local_firmware_is_excluded_from_shipping_artifacts(self):
         from types import SimpleNamespace
-        for stage in configure.TOUCH_STAGES:
+        for stage in configure.LOCAL_STAGES:
             with self.assertRaisesRegex(ValueError, 'local firmware'):
                 build.build(configure.select(stage), SimpleNamespace(headers_only=False, uefi=False, zip=True))
 
+    def test_radio_metadata_must_fit_the_selected_reservation(self):
+        meta = bytearray(148)
+        meta[:6] = b'\x7fELF\x01\x01'
+        struct.pack_into('<I', meta, 28, 52)
+        struct.pack_into('<HH', meta, 42, 32, 3)
+        layout = dict(memory=0x84000000, memory_size=8192, segments=2)
+        for i in range(2):
+            struct.pack_into('<8I', meta, 52 + 32 * i, 1, 0, 0, layout['memory'] + 4096 * i, 4, 4096, 0, 0)
+            (self.out / f'modem.b{i:02}').write_bytes(bytes(4))
+        (self.out / 'modem.mdt').write_bytes(meta)
+        radio.validate_modem(self.out, layout)
+        with self.assertRaises(ValueError):
+            radio.validate_modem(self.out, dict(layout, segments=3))
+        (self.out / 'modem.b01').write_bytes(bytes(3))
+        with self.assertRaises(ValueError):
+            radio.validate_modem(self.out, layout)
+        (self.out / 'modem.b01').write_bytes(bytes(4))
+        struct.pack_into('<I', meta, 52 + 32 + 12, layout['memory'])
+        (self.out / 'modem.mdt').write_bytes(meta)
+        with self.assertRaises(ValueError):
+            radio.validate_modem(self.out, layout)
+
+    def test_only_valid_temporary_inputs(self):
+        for ssid in ('', 'a' * 33, 'a\nb', 'a\0b'):
+            with self.assertRaises(ValueError):
+                radio.network_profile(ssid, 'example passphrase')
+        self.assertEqual(len(radio.network_profile('a' * 32, 'example passphrase')), 98)
+        for area in ('nan,1', '90,181', '0,0,0'):
+            with self.assertRaises(ValueError):
+                radio.area_hint(area)
+        self.assertEqual(radio.area_hint('1.234,-2.346'), struct.pack('<dd', 1.23, -2.35))
+
+    def test_a618_private_inputs(self):
+        for name in build.GPU_FILES:
+            (self.out / name).write_bytes(bytes(8))
+        meta = bytearray(148)
+        meta[:6] = b'\x7fELF\x01\x01'
+        struct.pack_into('<I', meta, 28, 52)
+        struct.pack_into('<HH', meta, 42, 32, 3)
+        struct.pack_into('<8I', meta, 116, 1, 0, 0, 0, 8, 4096, 0, 0)
+        (self.out / 'a615_zap.mdt').write_bytes(meta)
+        (self.out / 'a615_zap.b00').write_bytes(meta[:100])
+        (self.out / 'a615_zap.b01').write_bytes(meta[100:])
+        (self.out / 'a618_gmu.bin').write_bytes(bytes(32768))
+        (self.out / 'unrelated.img').write_bytes(bytes(8))
+        self.assertEqual(set(build.gpu_firmware(self.out, 8192)), set(build.GPU_FILES))
+        with self.assertRaises(ValueError):
+            build.gpu_firmware(self.out, 512)
+        (self.out / 'a615_zap.b01').write_bytes(bytes(4))
+        with self.assertRaises(ValueError):
+            build.gpu_firmware(self.out, 8192)
+
     def test_firmware_size_and_complement(self):
-        import struct
         data = bytearray(400)
         struct.pack_into('>HH4xHH', data, 0x100, 160, 0xffff - 160, 40, 0xffff - 40)
         build.touch_firmware(data)

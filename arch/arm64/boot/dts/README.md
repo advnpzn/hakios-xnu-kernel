@@ -22,6 +22,20 @@ denotes an unverified pin. Use `touch-spi { }` in the board file for
 FT8756 software SPI. Keep the panel reset out of the four bus pins.
 The controller reads `firmware` from the RAM disk's `fw` directory.
 
+For SM7125, describe the APCS mailbox, AOP, shared memory and Wi-Fi
+aperture in `apcs { }`. The SoC file also supplies the RPMh command
+database pointer, GPU PDC and interconnect registers, interrupt and Wi-Fi
+stream ID. Each package must confirm these against its own device tree.
+
+In the board file, `gpu-pas { }` describes the reserved ZAP image and
+the expected speed fuse. `mpss-pas { }` gives the signed modem span,
+loadable segment count and RMTFS size. `wcn3990 { }` identifies the MSA
+region, five rails in wiring order, their voltages and the RF clock.
+These reservations must be disjoint, page aligned and outside XNU's RAM.
+Both radio clients require `modem-sm7125`. The timed GPU and modem
+stages also require a working `battery-pm6150` source. Add each feature
+only after checking the wiring on the actual board.
+
 ## The format
 
 Both files are written as a device tree source is: the syntax of the phone's Android tree, the one a

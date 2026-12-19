@@ -40,6 +40,17 @@ APSL-2.0), which credits the original Darwin 16.5 phone driver. This port
 adds per-board wiring, the tiled GPIO map, input checks and pin restoration.
 Vendor controller firmware is supplied locally by the device owner.
 
+The SM7125 RAM diagnostics adapt earlier HakiOS work by Lopro and the
+teamdevds port (`2feb2c868b0c`, `101763ee`), including the A618 startup
+sequence, RPMh, MPSS, SMEM/GLINK, WCN3990 and its station protocol. The
+kernel sources follow the original APSL-2.0 terms. The changes for this
+board include data-driven reservations, timed startup, private RAM staging,
+QMI LOC integration and fixed offscreen work. The A618 changes in
+`graphics/arcturus` draw on the HakiOS Metal plug-in work in `59825a0b`,
+`f52b861e` and `0f45e256`. The fixed triangle arrays are generated from
+open fixtures with the MIT-licensed encoder. Vendor firmware, device
+calibration and network profiles are supplied privately by the owner.
+
 What other ports found about Darwin's own side -- what its daemons ask a driver and what they do with the answer --
 is credited where it is used, in the comment beside the code and in the commit: the OnePlus Nord 2 (MediaTek) port of
 iOS, `frxncyyy/ios-denniz`, branch `nord2-port-20261116` (its kernel pieces under APSL-2.0, its own credits in its

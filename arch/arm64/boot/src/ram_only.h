@@ -26,6 +26,49 @@ ram_reboot_word(const struct platform *platform, uint64_t base, uint32_t w, uint
 	       addr - platform->io_base <= platform->io_size - 4;
 }
 
+#ifdef RAM_RADIO_STAGE
+/* A separate, bounded APFS root for the signed modem. Restrict this to
+ * loaders built for a single timed radio stage. No append, patch or DSU. */
+#define RAM_RADIO_LIMIT (128ULL << 20)
+static int
+ram_radio_image(const uint8_t *root, uint64_t bytes)
+{
+	if (!root || bytes < 4096 || bytes > RAM_RADIO_LIMIT || (bytes & 4095)) return 0;
+	if (root[32] != 'N' || root[33] != 'X' || root[34] != 'S' || root[35] != 'B' ||
+	    root[36] || root[37] != 16 || root[38] || root[39]) return 0;
+	uint64_t blocks = 0;
+	for (unsigned i = 0; i < 8; i++) blocks |= (uint64_t)root[40 + i] << (i * 8);
+	return blocks == bytes / 4096;
+}
+
+static int
+ram_radio_args(const char *line)
+{
+	unsigned stage = 0, seconds = 0, root = 0, ufs = 0;
+	if (!line) return 0;
+	while (*line) {
+		while (*line == ' ') line++;
+		const char *end = line;
+		while (*end && *end != ' ') end++;
+#define ARG_IS(s) (starts_with(line, s) && (unsigned)(end - line) == sizeof(s) - 1)
+		if (starts_with(line, "sm7125_radio=")) {
+			if (!ARG_IS("sm7125_radio=" RAM_NAME(RAM_RADIO_STAGE)) || stage++) return 0;
+		} else if (starts_with(line, "loader_return_after=")) {
+			if (!ARG_IS("loader_return_after=" RAM_NAME(RAM_RADIO_SECONDS)) || seconds++) return 0;
+		} else if (starts_with(line, "rd=")) {
+			if (!ARG_IS("rd=md0") || root++) return 0;
+		} else if (starts_with(line, "ufs=")) {
+			if (!ARG_IS("ufs=0") || ufs++) return 0;
+		} else if (starts_with(line, "lowdma=") || starts_with(line, "lowdma_mb=") || starts_with(line, "a618_draw=")) {
+			return 0;
+		}
+#undef ARG_IS
+		line = end;
+	}
+	return stage && seconds && root && ufs;
+}
+#endif
+
 static int
 ram_command(const char *cmd, int busy)
 {
@@ -37,6 +80,9 @@ ram_command(const char *cmd, int busy)
 	if (busy) {
 		return 0;
 	}
+#ifdef RAM_RADIO_STAGE
+	if (str_eq(cmd, "oem ramdisk") || str_eq(cmd, "oem ramdisk none")) return 1;
+#endif
 	if (starts_with(cmd, "download:")) {
 		const char *p = cmd + 9;
 		for (unsigned n = 0; n < 8; n++, p++) {

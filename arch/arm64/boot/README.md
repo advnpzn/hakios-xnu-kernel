@@ -140,7 +140,19 @@ A bring-up build can define `LOADER_RAM_ONLY` in `LOADER_CFLAGS`. Supply
 `fastboot getvar selection`). The loader checks the board and geometry before
 `oem run`. A shared framebuffer cannot verify a retail model or a panel.
 
-In this mode a host stages the kernel and its inline root over USB. The
+By default in this mode a host stages the kernel and its inline root over USB. The
 loader keeps logs in memory, declines storage service requests and skips
 one-shot boot. The host can fetch a log or screenshot, stop a run and
 request the bootloader after the kernel returns. These restrictions apply to the loader alone. Use a trusted build with a RAM root and storage off.
+
+A dedicated RAM loader built with `RAM_RADIO_STAGE` and
+`RAM_RADIO_SECONDS` accepts one separate APFS root for the selected
+timed radio run. Use `oem ramdisk` before uploading the image, then
+upload the matching kernel. The loader checks the APFS header and size
+(up to 128 MiB), the stage, return time, `rd=md0`, `ufs=0` and the DMA
+allocation. It rejects append, patch, alternate root addresses and a
+combined GPU run. These checks cannot authenticate an image. Use only
+your own trusted build. After return, `oem ramdisk none` clears the
+resident root and a reboot is required before another radio run.
+See the [Gram product](../../../device/xiaomi/gram/README.md) for the
+separate host staging command and handling of private files.

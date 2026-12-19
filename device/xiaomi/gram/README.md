@@ -123,6 +123,97 @@ current indicates discharge. `-2730` means the thermistor is unavailable.
 The driver reads the battery without setting charging parameters. It has
 no calibrated percentage estimate for this cell.
 
+## Optional SM7125 stages
+
+Each stage has a separate loader selection and a bounded return time.
+The following stages request seven CPUs, TSENS and the PM6150 gauge and
+thermistor. Startup requires a fresh local battery reading of 3550–4509 mV
+and 12 °C to below 39 °C. UFS stays off. GPU and modem diagnostics cannot
+run together. The legacy `gpu=0` and `wifi=0` switches remain in place for
+other backends. The Gram stages select `a618_draw` or `sm7125_radio`.
+
+| `GRAM_STAGE` | Seconds | Scope |
+| --- | ---: | --- |
+| `gpu_tile` | 50 | Signed ZAP, GMU and a 32 × 16 offscreen RGBA8 tile |
+| `gpu_fill` | 50 | Tile and 120 fills at 1080 × 2400 |
+| `gpu_flat` | 50 | Fills and one flat 64 × 64 triangle |
+| `gpu_color` | 50 | Fills and two triangles with interpolated colors |
+| `radio_preflight` | 20 | Check reservations, SMEM headers, RPMh resources and modem segments before starting MPSS |
+| `modem` | 45 | Start the signed modem and serve RAM files over GLINK |
+| `gnss` | 300 | QMI LOC satellite reports, with Wi-Fi off |
+| `wlan_caps` | 55 | Query WCN3990 capabilities |
+| `wlan_firmware` | 55 | Load board data and inspect the copy engines |
+| `wifi_scan` | 75 | Passive channel scan |
+| `wifi_join` | 90 | Join a configured WPA2-Personal network with CCMP and request DHCP |
+| `wifi` | 120 | Also present `en0` and use XNU sockets to check gateway replies and DNS |
+
+### Adreno 618
+
+Supply `a618_gmu.bin`, `a630_sqe.fw`, `a615_zap.mdt` and `a615_zap.b00`
+through `a615_zap.b02` from this phone under `firmware/gram/adreno/`
+or `$GRAM_FIRMWARE/adreno/`. Use the matching local UEFI described above.
+
+```sh
+make bootimage DEVICE=gram GRAM_STAGE=gpu_color
+```
+
+Use the ordinary USB procedure with `gpu_color/boot` and selection
+`gram_huaxing_gpu_color`. Keep the inline APFS root and payload private.
+The kernel requests 267 MHz, uses a fixed offscreen target, checks its
+contents and reports through `kern.a618_gpu`. This path does not expose a
+command queue to apps. The [Arcturus encoder](../../../graphics/arcturus/README.md)
+generates the fixed triangle fixtures.
+
+### MPSS, QMI LOC and WCN3990
+
+The signed modem and calibration files exceed the ordinary payload
+budget. These stages use a separate APFS root, limited to 128 MiB.
+A Linux host needs Python 3, `mcopy` from mtools, fastboot and space in
+`/dev/shm` for extraction and image construction. Put the original
+`modem.img`, `modemst1.img`, `modemst2.img`, `fsg.img` and `fsc.img`
+from this exact phone in a private directory outside the checkout.
+Keep the original backups intact. The radio helper reads local files
+and stages a temporary copy in RAM. It never writes a phone partition.
+
+Build one stage per fresh boot. The following example assumes the
+identity, SKU, panel and Mu checks above have passed and `BACKUP` names
+the private directory. Run it from the repository root.
+
+```sh
+STAGE=gnss
+make bootimage DEVICE=gram GRAM_STAGE="$STAGE"
+OUT="out/target/product/gram/$STAGE/boot"
+(cd "$OUT" && sha256sum -c SHA256SUMS)
+fastboot -s "$SERIAL" getvar product          # gram
+fastboot -s "$SERIAL" boot "$OUT/boot.img"
+fastboot -s xnuloader getvar selection       # gram_huaxing_gnss
+python3 device/xiaomi/gram/radio.py "$STAGE" --backup "$BACKUP"
+fastboot -s xnuloader oem run
+fastboot -s xnuloader getvar result          # repeat until returned
+fastboot -s xnuloader oem log
+fastboot -s xnuloader get_staged "$OUT/radio.log"
+fastboot -s xnuloader oem ramdisk none
+fastboot -s xnuloader reboot bootloader
+```
+
+Here `radio.py` handles both uploads. Skip the ordinary `stage run.bin`
+step. The helper checks the product hashes, loader selection, display,
+modem layout and file sizes. Radio files are assembled in a temporary
+directory on tmpfs. Keep logs private and use a trusted host and USB
+connection. After a failed run, return to OEM fastboot before trying again.
+
+The GNSS helper sends host UTC. The optional `--area` prompt accepts
+latitude and longitude in decimal degrees and rounds them to two decimal
+places. A hint is never proof of a fix. Look for `satellite_fix 1` with
+satellites used. The console reports counts and omits coordinates.
+
+For `wifi_join` or `wifi` the helper prompts without echo for an SSID and
+passphrase. The temporary RAM root contains a derived key. Use only an
+authorized network. In `wifi` the console sends ICMP echo requests to
+the on-link gateway and asks it for `example.com` only when DHCP identifies
+that gateway as the DNS server. MPSS requests low power for the cellular
+radio. These stages do not provide LTE data, Apple80211 or Settings support.
+
 ## Evidence and limits
 
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
@@ -146,6 +237,25 @@ With the matching local firmware, the FT8756 run at `d92411da` registered
 and the console received input. One malformed report at startup failed
 the zero-error check. The subsequent change delays the first read and
 records peak contacts. It has not been retested on the phone.
+
+### Earlier lab runs on this handset
+
+These observations predate the migration to `gram-ios27`. The new
+packages have been built. The hardware runs have not been repeated.
+
+* **Wi-Fi** covered 38 channel visits and joined a WPA2-CCMP network.
+  DHCP, gateway echo replies and a DNS response were verified through
+  native XNU `en0`. Throughput, roaming and suspend remain unmeasured.
+* **GNSS** reassembled a 4,216-byte sky report from 4,096 and 120 byte
+  fragments. One indoor run tracked a GLONASS satellite in 109 of 287
+  reports. The final five-minute indoor run had no measured signal. No
+  satellite-derived fix was confirmed. The modem flagged an injected
+  estimate in a separate run, which was excluded.
+* **Adreno 618** used authenticated firmware and a 267 MHz request.
+  The tile, 120 full-size fills and both triangle cases passed pixel
+  checks. All 2,592,000 final fill pixels and 4,096 interpolated pixels
+  matched. These are offscreen results. They do not establish accelerated
+  display composition, Metal application support or UI frame rates.
 
 The CPU reported no address authentication feature. A successful console
 run establishes neither compatibility with the iOS 27.2 userland nor

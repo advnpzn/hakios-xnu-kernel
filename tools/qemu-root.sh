@@ -5,6 +5,9 @@
 # without dyld).
 #
 #   tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]
+#   --a618: print fixed offscreen draw results from the GPU driver.
+#   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
+#   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
 #   --local-fw: include a prepared local firmware directory in /fw. Keep this image private.
 #   --bench: run the built-in CPU and kernel benchmarks once at startup.
 #   Used on a phone when the serial console is output only. No emulator needed.
@@ -18,9 +21,17 @@ L=${XNU_CLANG_DIR:-$(dirname "$(command -v clang)")}
 flags=(-fno-stack-protector -Wall -Wextra)
 shift
 local_fw=
+program_only=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
+	--a618) flags+=(-DCONSOLE_A618) ;;
+	--radio)
+		shift
+		[[ "$1" =~ ^[1-8]$ ]] || { echo "invalid radio stage" >&2; exit 2; }
+		flags+=("-DCONSOLE_RADIO_STAGE=$1")
+		;;
+	--program-only) program_only=1 ;;
 	--input) flags+=(-DCONSOLE_START_INPUT) ;;
 	--local-fw)
 		shift
@@ -28,7 +39,7 @@ while [ "$#" -gt 0 ]; do
 		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
 			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
 		;;
-	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]" >&2; exit 2 ;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -49,6 +60,11 @@ printf '%s\n' "This root was made by tools/qemu-root.sh: an APFS image of nothin
 	"/sbin/launchd, which is tools/qemu-init/, and /dev, where the kernel mounts devfs." > "$W/root/etc/motd"
 python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/root/sbin/launchd" > /dev/null
 chmod 755 "$W/root/sbin/launchd"
+if [ "$program_only" = 1 ]; then
+	[ -z "$local_fw" ] || { echo "qemu-root: --program-only excludes --local-fw" >&2; exit 2; }
+	cp "$W/root/sbin/launchd" "$out"
+	exit 0
+fi
 if [ -n "$local_fw" ]; then
 	cp -R "$local_fw" "$W/root/fw"
 fi

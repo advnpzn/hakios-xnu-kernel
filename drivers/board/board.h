@@ -68,6 +68,10 @@ enum {
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
+	HAKIOS_HAS_GPU_A618 = 1u << 26,        /* legacy GMU with signed PAS firmware and a fixed offscreen target */
+	HAKIOS_HAS_MODEM_SM7125 = 1u << 27,    /* SMEM/GLINK and the signed MPSS, no cellular data service */
+	HAKIOS_HAS_GNSS_QMI_LOC = 1u << 28,    /* the modem's standalone QMI location service */
+	HAKIOS_HAS_WIFI_WCN3990 = 1u << 29,    /* WCN3990 hosted on MPSS */
 	HAKIOS_HAS_TOUCH_FT8756 = 1u << 25,   /* FocalTech FT8756 on software SPI */
 	HAKIOS_HAS_BATTERY_PM6150 = 1u << 24,  /* the local QG and optional ADC5 battery thermistor */
 	HAKIOS_HAS_BACKLIGHT_WLED5 = 1u << 23,  /* a PM6150L WLED5 driving an LCD, as backlight { } says */
@@ -170,7 +174,27 @@ struct hakios_board {
 		uint32_t gpu, gmu, gpucc, cx_misc, rscc, smmu, pdc;
 		uint32_t qfprom;                /* the fuses, where the speed and gaming bins are */
 		uint32_t tsens;                 /* the TSENS controller with the GPU's two sensors; 0: not read */
+		uint32_t pdc_seq, gem_noc, intid; /* A618 legacy GMU and graphics interrupt */
 	} adreno;
+
+	/* PAS reservations belong to the board's firmware layout. */
+	struct {
+		uint32_t memory, memory_size, speed_fuse, speed_bin;
+	} gpu_pas;
+	struct {
+		uint32_t memory, memory_size, segments, rmtfs_size;
+	} mpss_pas;
+
+	/* The APCS mailbox predates IPCC. Its SMEM and doorbell are shared by GLINK and SMP2P. */
+	struct {
+		uint32_t mailbox, aop, smem, smem_size, wcn, wcn_iova;
+	} apcs;
+	struct {
+		uint32_t msa, msa_size;
+		const char *supplies[5];
+		uint32_t millivolts[5];
+		const char *rf_clock;
+	} wcn3990;
 
 	/* the GPU (board: gpu { }) */
 	struct {
@@ -254,7 +278,7 @@ struct hakios_board {
 
 	/* RPMh (soc: rpmh { }): the command database the firmware left, and this system's sequencer */
 	struct {
-		uint32_t cmd_db, cmd_db_size;
+		uint32_t cmd_db, cmd_db_size, cmd_db_pointer;
 		uint32_t rsc, tcs_offset;       /* the application processor's "drv-2"; where its slot sets begin */
 	} rpmh;
 

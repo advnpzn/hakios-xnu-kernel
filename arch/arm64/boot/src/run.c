@@ -90,8 +90,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		return 0;
 	}
 #ifdef LOADER_RAM_ONLY
-	if (!pi.ramdisk_size || pi.resident_rd || pi.resident_size || pi.forced_base || pi.checkpoint) {
-		print("RAM diagnostics need an inline root and automatic memory placement\n");
+#ifdef RAM_RADIO_STAGE
+	if (pi.ramdisk_size || !win_base || win_size < RESIDENT_RD_OFFSET || resident_rd_size > win_size - RESIDENT_RD_OFFSET ||
+	    !ram_radio_image((const uint8_t *)(win_base + RESIDENT_RD_OFFSET), resident_rd_size) ||
+	    !ram_radio_args(pi.cmdline) || !low_dma || (low_dma & (PAGE_SIZE_MAX - 1))) {
+		print("radio stage needs the selected RAM root, DMA pool and timed kernel\n");
+		return 0;
+	}
+#else
+	if (!pi.ramdisk_size || resident_rd_size) {
+		print("RAM diagnostics need an inline root\n");
+		return 0;
+	}
+#endif
+	if (pi.resident_rd || pi.resident_size || pi.forced_base || pi.checkpoint) {
+		print("RAM diagnostics need automatic memory placement\n");
 		return 0;
 	}
 #endif

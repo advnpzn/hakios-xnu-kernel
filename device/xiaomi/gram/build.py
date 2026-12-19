@@ -22,7 +22,8 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
-from configure import BENCH_CPUS, NAME, PRODUCT, STAGES, TOUCH_STAGES, require, select, verify_mu  # noqa: E402
+from configure import (BENCH_CPUS, GPU_STAGES, LOCAL_STAGES, NAME, PRODUCT, RADIO_STAGES,  # noqa: E402
+                       STAGES, TOUCH_STAGES, require, select, verify_mu)
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
@@ -82,6 +83,14 @@ def read_package(profile, directory):
     require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150', 'touch-ft8756'} <= set(board['features']) and
             board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
             and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
+    if profile['stage'] in RADIO_STAGES:
+        level, _ = RADIO_STAGES[profile['stage']]
+        require('modem-sm7125' in board['features'] and
+                (level != 3 or 'gnss-qmi-loc' in board['features']) and
+                (level < 4 or 'wifi-wcn3990' in board['features']), 'install a matching SM7125 radio package')
+        profile['modem'] = board['mpss_pas']
+    if profile['stage'] in GPU_STAGES:
+        require('gpu-a618' in board['features'], 'install a matching A618 package')
     profile['features'] = board['features']
     profile['package'] = {name: image.sha256((directory / name).read_bytes()) for name in ('board.dts', 'soc.dtsi')}
     return board
@@ -96,7 +105,8 @@ def boot_line(board, stage='first'):
     require(set(boards.boot_arguments(board)) == required, 'unexpected RAM diagnostic defaults')
     for token in boards.boot_arguments(board, STAGES[stage]):
         args[defconfig.key(token)] = token
-    require(f'cpus={BENCH_CPUS.get(stage, 1)}' in args.values(), 'unexpected CPU count')
+    cpus = 7 if stage in GPU_STAGES or stage in RADIO_STAGES else BENCH_CPUS.get(stage, 1)
+    require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
 
 
@@ -108,13 +118,18 @@ def check_headers(profile, path):
             '.features = ' + (features or '0') + ',' in records[0], 'wrong generated board row')
     require((path / 'platforms.h').read_text().count('&platform_' + NAME + ',') == 1, 'wrong platform count')
     config = (path / 'kconfig.h').read_text()
-    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
+    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1',
+                    'ADRENO_A618 1', 'MODEM_SM7125 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
         require('#define CONFIG_' + setting + '\n' in config, f'expected CONFIG_{setting}')
 
 
 def loader_flags(profile):
     boot, display = PRODUCT['boot'], PRODUCT['display']
-    return ' '.join(('-Werror', '-DLOADER_RAM_ONLY=1', f'-DRAM_PLATFORM=platform_{NAME}',
+    extra = ()
+    if profile['stage'] in RADIO_STAGES:
+        stage, seconds = RADIO_STAGES[profile['stage']]
+        extra = (f'-DRAM_RADIO_STAGE={stage}', f'-DRAM_RADIO_SECONDS={seconds}')
+    return ' '.join((*extra, '-Werror', '-DLOADER_RAM_ONLY=1', f'-DRAM_PLATFORM=platform_{NAME}',
                      f'-DRAM_SELECTION={selection(profile)}', f'-DRAM_WIDTH={display["width"]}',
                      f'-DRAM_HEIGHT={display["height"]}', f'-DRAM_STRIDE={display["stride"]}',
                      f'-DPAYLOAD_BASE={boot["payload_base"]}ULL', f'-DPAYLOAD_MAX_SIZE={boot["payload_size"]}ULL'))
@@ -208,9 +223,37 @@ def touch_firmware(data):
             2 * (code + constants) <= len(data), 'invalid FT8756 firmware lengths')
 
 
+GPU_FILES = ('a618_gmu.bin', 'a630_sqe.fw', 'a615_zap.mdt', 'a615_zap.b00', 'a615_zap.b01', 'a615_zap.b02')
+
+
+def gpu_firmware(directory, size):
+    """Read only the six local GPU inputs. The device authenticates the ZAP through PAS."""
+    files = {}
+    for name in GPU_FILES:
+        path = directory / name
+        require(path.is_file() and 0 < path.stat().st_size <= 65536, f'missing or oversized {name}')
+        files[name] = path.read_bytes()
+    header = files['a615_zap.mdt']
+    require(header == files['a615_zap.b00'] + files['a615_zap.b01'] and
+            148 <= len(header) <= 16384 and header[:6] == b'\x7fELF\x01\x01' and
+            struct.unpack_from('<I', header, 28) == (52,) and
+            struct.unpack_from('<HH', header, 42) == (32, 3), 'invalid signed GPU metadata')
+    kind, _, _, _, length, memory, flags, _ = struct.unpack_from('<8I', header, 52 + 2 * 32)
+    require(kind == 1 and flags & 0x7000000 != 0x2000000 and
+            0 < length == len(files['a615_zap.b02']) <= memory <= size, 'invalid GPU segment')
+    require(len(files['a618_gmu.bin']) == 32768 and 4 < len(files['a630_sqe.fw']) <= 32768 and
+            len(files['a630_sqe.fw']) % 4 == 0, 'unexpected GMU or SQE size')
+    return files
+
+
 def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
     with tempfile.TemporaryDirectory() as tmp:
+        if profile['stage'] in GPU_STAGES:
+            directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'
+            for name, data in gpu_firmware(directory, board['gpu_pas']['memory_size']).items():
+                (Path(tmp) / name).write_bytes(data)
+            args += ['--a618', '--local-fw', tmp]
         if profile['stage'] in TOUCH_STAGES:
             name = board['touch_spi']['firmware']
             path = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / name
@@ -222,7 +265,7 @@ def console_root(env, dest, profile, board):
 
 
 def build(profile, options):
-    if profile['stage'] in TOUCH_STAGES and not options.headers_only:
+    if profile['stage'] in LOCAL_STAGES and not options.headers_only:
         require(options.uefi and not options.zip, 'local firmware requires make bootimage DEVICE=gram without --zip')
     base = options.out.resolve() / profile['stage']
     pkg = package_dir()
@@ -247,10 +290,19 @@ def build(profile, options):
     files = ['loader.efi', 'usb.bin']
     if not options.loader_only:
         kernel = build_kernel(profile, dest, env)
-        console_root(env, dest, profile, board)
-        payload(dest, 'run.bin', [('kernel', kernel), ('ramdisk', (dest / 'console.apfs').read_bytes()),
-                                  ('cmdline', cmdline.encode() + b'\0')])
-        files += ['kernel', 'console.apfs', 'run.bin']
+        entries = [('kernel', kernel)]
+        if profile['stage'] in RADIO_STAGES:
+            # Build the open program here. Assemble the owner's radio root in tmpfs
+            # immediately before USB staging, outside the product output directory.
+            run(env, 'tools/qemu-root.sh', dest / 'launchd', '--program-only',
+                '--radio', str(RADIO_STAGES[profile['stage']][0]), log=dest / 'root.log')
+            files.append('launchd')
+        else:
+            console_root(env, dest, profile, board)
+            entries.append(('ramdisk', (dest / 'console.apfs').read_bytes()))
+            files.append('console.apfs')
+        payload(dest, 'run.bin', [*entries, ('cmdline', cmdline.encode() + b'\0')])
+        files += ['kernel', 'run.bin']
     if firmware:
         fd, shim, dtb = firmware
         data = mkboot.pack(shim, fd, dtb, usb, board['uefi'])
@@ -281,6 +333,8 @@ def main():
             verify_mu(args.mu_dsc)
         require(not any(os.environ.get(k) for k in ('MODEL', 'PANEL')), 'select gram without MODEL or PANEL')
         profile = select(args.stage)
+        if args.stage in LOCAL_STAGES:
+            os.umask(0o077)
         args.out.mkdir(parents=True, exist_ok=True)
         with (args.out / '.build.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

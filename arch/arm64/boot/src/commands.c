@@ -11,6 +11,15 @@ fb_command(char *cmd)
 		fb_reply("FAIL", "RAM diagnostics only");
 		return;
 	}
+#ifdef RAM_RADIO_STAGE
+	/* A returned modem can still own its shared memory. Require a fresh
+	 * firmware boot before accepting another root or kernel. */
+	if ((str_eq(cmd, "oem run") || str_eq(cmd, "oem ramdisk") || starts_with(cmd, "download:")) &&
+	    !str_eq(last_result, "idle") && !starts_with(last_result, "not-started ")) {
+		fb_reply("FAIL", "reboot to the bootloader before another radio stage");
+		return;
+	}
+#endif
 	if (str_eq(cmd, "getvar:selection")) {
 		fb_reply("OKAY", RAM_NAME(RAM_SELECTION));
 		return;
@@ -51,6 +60,9 @@ fb_command(char *cmd)
 				    &before, &room) != NULL) {
 					room = 0;
 				}
+#ifdef RAM_RADIO_STAGE
+				if (download_to_ramdisk && room > RAM_RADIO_LIMIT) room = RAM_RADIO_LIMIT;
+#endif
 				format_into(size, sizeof(size), "0x%x", room < 0xffffffffULL ? room : 0xffffffffULL);
 				fb_reply("OKAY", size);
 			} else if (str_eq(var, "result")) {
@@ -181,6 +193,14 @@ fb_command(char *cmd)
 		} else if (starts_with(cmd, "oem ramdisk")) {
 			/* "oem ramdisk": the next download is a root image for the resident area; "oem ramdisk none" drops it */
 			struct payload_info pi;
+#ifdef RAM_RADIO_STAGE
+			/* Forget any previous host upload before selecting a new one. */
+			if (resident_rd_size && resident_rd_size <= RAM_RADIO_LIMIT && win_size >= RESIDENT_RD_OFFSET + resident_rd_size) {
+				memset((void *)(win_base + RESIDENT_RD_OFFSET), 0, resident_rd_size);
+			}
+			resident_rd_size = 0;
+			download_to_ramdisk = 0;
+#endif
 
 			if (starts_with(cmd, "oem ramdisk none")) {
 				resident_rd_size = 0;
@@ -196,7 +216,11 @@ fb_command(char *cmd)
 			 */
 			download_ramdisk_append = starts_with(cmd, "oem ramdisk append");
 			if (!download_ramdisk_append) {
+#ifdef RAM_RADIO_STAGE
+				memset(&pi, 0, sizeof(pi)); /* Never place the root at an address from a USB payload. */
+#else
 				parse_payload(&pi, 0);
+#endif
 				log_len = 0;
 			}
 			if ((!download_ramdisk_append && !choose_window(&pi)) || win_size <= RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE) {
@@ -222,6 +246,9 @@ fb_command(char *cmd)
 				fb_reply("FAIL", no_room);
 				return;
 			}
+#ifdef RAM_RADIO_STAGE
+			if (to_ramdisk && limit > RAM_RADIO_LIMIT) limit = RAM_RADIO_LIMIT;
+#endif
 			if (!number_given(&size_text, 16, &total) || *size_text != 0 || total == 0 || total > limit) {
 				fb_reply("FAIL", "bad size");       /* (nothing received: the resident image is as it was) */
 				return;
@@ -243,6 +270,13 @@ fb_command(char *cmd)
 				got += (uint64_t)r;
 				host_last_cmd = READ_SYSREG(CNTVCT_EL0);        /* (a host sending is a host there: the watchdog is petted) */
 			}
+#ifdef RAM_RADIO_STAGE
+			if (to_ramdisk && (got != total || !ram_radio_image(dest, total))) {
+				memset(dest, 0, got);
+				fb_reply("FAIL", "incomplete or invalid radio APFS root");
+				return;
+			}
+#endif
 			if (!to_ramdisk && (got != total || patch_data != NULL)) {
 				/* the payload's area holds no payload now -- part of one, or the patch's bytes: "oem run" says so */
 				((struct payload_header *)PAYLOAD_BASE)->magic = 0;
