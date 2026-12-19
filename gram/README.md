@@ -11,8 +11,13 @@ board ID was `<0x60022 1>`. Confirm the active panel is
   PSCI topology, TSENS, SPMI, display blocks and OSM domains. The first OSM
   range controls L3. The following ranges serve the six small and two big cores.
 * The [Qualcomm clock drivers](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/tree/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/clk/qcom)
-  supplied the GCC and DISPCC offsets. The frequency floors are reference
-  values. The diagnostic leaves clock votes alone.
+  supplied the GCC and DISPCC offsets. The
+  [Atoll OSM driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/gram-q-oss/drivers/clk/qcom/clk-cpu-osm.c)
+  describes the CPU clock registers. Both the device's original Android
+  policy and its hardware frequency tables report 300–1804.8 MHz on the
+  six small cores and 652.8–2323.2 MHz on the two large cores. The board
+  feature is named `cpufreq-epss` for both layouts. The SoC file selects
+  OSM and the default diagnostic leaves the firmware requests alone.
 * [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium/blob/36a4624648fcd13aff7ef1d50af835c12c75303a/Platforms/Xiaomi/miatollPkg/miatoll.dsc)
   assigns model 5 to this SKU. The port uses a 2 MiB descriptor at
   `0x9fd00000` and a 1080 × 2400 framebuffer at `0x9c000000` with a

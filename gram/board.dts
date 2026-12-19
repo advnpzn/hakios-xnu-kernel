@@ -6,7 +6,7 @@
 	name = "gram";
 	description = "POCO M2 Pro (gram, Huaxing FT8756)";
 	soc = "sm7125";
-	features = "buttons-pmic", "backlight-wled5", "battery-pm6150", "touch-ft8756",
+	features = "cpufreq-epss", "buttons-pmic", "backlight-wled5", "battery-pm6150", "touch-ft8756",
 	           "gpu-a618", "modem-sm7125", "gnss-qmi-loc", "wifi-wcn3990";
 
 	// The signed GPU image and modem each have a fixed no-map region.
@@ -53,8 +53,8 @@
 		thermistor = <0x4a>;
 	};
 
-	// Select the SoC's two TSENS blocks. The build requires both OSM
-	// frequency floors even in read-only mode. Do not change clock votes.
+	// TSENS and OSM. The default diagnostic keeps firmware clock votes.
+	// Minimum frequencies observed on the 6 + 2 CPU topology, in MHz.
 	thermal {
 		floor-mhz = <300 652>;
 	};
