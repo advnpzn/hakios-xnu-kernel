@@ -183,6 +183,14 @@ cached buffers, command rings and surfaces contribute to actual memory use.
 `maxBufferLength` is a per-buffer limit. Use `currentAllocatedSize` to follow
 a client's active allocations. Hardware tile memory is separate.
 
+For a one-shot check, add `GRAM_METAL_CHECK=1` to the `darwin_metal`
+build. A separate arm64e client asks iOS for the default device before
+launchd, measures a 4 MiB allocation and release, imports shared pages,
+copies and fills buffers, and reads back a 32 × 16 render target.
+Its alarm is 25 seconds. The normal boot omits this executable.
+`GRAM_USTACKS=backboardd` requests five stack samples starting at
+124 seconds. Stack samples and framebuffer captures stay private.
+
 ### MPSS, QMI LOC and WCN3990
 
 The signed modem and calibration files exceed the ordinary payload

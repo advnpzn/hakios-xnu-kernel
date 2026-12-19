@@ -216,6 +216,20 @@ class Gram(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.gpu_firmware(self.out, 8192)
 
+    def test_metal_hardware_check(self):
+        with patch.dict(os.environ, GRAM_USTACKS='backboardd'):
+            self.assertIn('ustacks=backboardd', build.boot_line(self.board, 'darwin_metal').split())
+            self.assertNotIn('ustacks=', build.boot_line(self.board, 'first'))
+        with patch.dict(os.environ, GRAM_USTACKS='backboardd extra'):
+            with self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
+        client = struct.pack('<4I', 0xfeedfacf, 0x0100000c, 0x80000002, 2) + \
+            b'_MTLCreateSystemDefaultDevice\0metal-hardware: '
+        self.assertEqual(metal.hardware_check(client), hashlib.sha256(client).hexdigest())
+        for extra in (b'FakeGpu', b'_arcturus_engine_open_fake', b'metal-model:'):
+            with self.assertRaises(ValueError):
+                metal.hardware_check(client + extra)
+
     def test_metal_requires_unmodified_extension_directory_and_air(self):
         ext = self.out / 'rootfs/System/Library/Extensions'
         ext.mkdir(parents=True)

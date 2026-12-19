@@ -83,5 +83,11 @@ fi
 	-I"$M/include" -I"$M/runtime" -o "$OBJ/ArcturusEngine" "$M/runtime/ArcturusEngineCA.m" "$M/runtime/ca_paths.c" "$ENGINE_OUT/libarcturus-engine.a" $MESA_LIBS -lc++
 if [ "$native" = 0 ]; then pac_strip "$OBJ/ArcturusEngine"; fi
 "$LDID" -S "$OBJ/ArcturusEngine"
+if [ "$native" = 1 ] && [ "$CHIP" = 618 ] && [ "${GRAM_METAL_CHECK:-0}" = 1 ]; then
+	# This client has no linked-in driver. Discovery goes through iOS Metal.
+	"${link[@]}" -Wall -Werror -framework Foundation -framework Metal -lobjc \
+		"$M/runtime/validation/metal_hardware.m" -o "$OBJ/metal_hardware"
+	"$LDID" -S "$OBJ/metal_hardware"
+fi
 if [ "$(uname -s)" = Darwin ]; then SIZE=$(stat -f %z "$OBJ/ArcturusEngine"); else SIZE=$(stat -c %s "$OBJ/ArcturusEngine"); fi
 echo "  ArcturusEngine: $(file -b "$OBJ/ArcturusEngine" | cut -c1-60), $SIZE bytes"

@@ -424,7 +424,7 @@ storage_boot(void)
 	/* QEMU uses the same kernel and md0 as the phone, with the three
 	 * read-only containers starting at block zero and ephemeral Data.
 	 * A real board never falls back to volatile storage on a UFS error. */
-	char board[64];
+	char board[64] = { 0 };
 	int virt = sysctl_string("hw.board.name", board, sizeof(board)) && same(board, "qemu-virt");
 #ifdef CONSOLE_METAL_PROBE
 	if (!virt) {
@@ -458,6 +458,12 @@ storage_boot(void)
 		for (long i = 0; i < 3; i++) {
 			if (console != i) syscall6(SYS_dup2, console, i, 0, 0, 0, 0);
 		}
+#ifdef CONSOLE_METAL_HARDWARE
+		if (!virt && same(board, "gram")) {
+			char *check[] = { "fork", PREBOOT "/sbin/metal_hardware", NULL };
+			command_fork(2, check);
+		}
+#endif
 #ifdef CONSOLE_METAL_PROBE
 		/* Dyld loads the actual product bundle in one process. The independent
 		 * packet interpreter has its own address space and no IOKit service. */

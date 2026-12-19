@@ -47,6 +47,9 @@ while [ "$#" -gt 0 ]; do
 			disk=--disk-metal
 		fi
 		if [ "$disk" = --disk-metal ]; then flags+=(-DCONSOLE_DISK_METAL); fi
+		if [ "$disk" = --disk-metal ] && [ "$metal_probe" = 0 ] && [ -f "$metadata/metal_hardware" ]; then
+			flags+=(-DCONSOLE_METAL_HARDWARE)
+		fi
 		;;
 	--disk-boot|--disk-system)
 		[ "$option_count" = 1 ] || { echo "disk mode must be used alone" >&2; exit 2; }
@@ -121,6 +124,8 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 		chmod 755 "$W/root/lib" "$bundle"
 		if [ "$metal_probe" = 1 ]; then
 			install -m 755 "$metadata"/{metal_probe,metal_model} "$W/root/sbin/"
+		elif [ -f "$metadata/metal_hardware" ]; then
+			install -m 755 "$metadata/metal_hardware" "$W/root/sbin/"
 		fi
 	fi
 	printf 'Private restore metadata for a storage boot, with the open bootstrap on md0.\n' > "$W/root/etc/motd"

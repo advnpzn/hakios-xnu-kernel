@@ -73,6 +73,16 @@ def check_bundle(binary, plist):
             'test GPU linked into the hardware plug-in')
 
 
+def hardware_check(binary):
+    """A normal arm64e Metal client. Keep the engine itself in the production bundle."""
+    require(32 < len(binary) < 256 << 10 and struct.unpack_from('<4I', binary) ==
+            (0xfeedfacf, 0x0100000c, 0x80000002, 2) and
+            b'_MTLCreateSystemDefaultDevice\0' in binary and b'metal-hardware: ' in binary and
+            all(s not in binary for s in (b'_arcturus_engine_', b'FakeGpu', b'metal-model:', b'qemu-virt')),
+            'unexpected Metal hardware check executable')
+    return hashlib.sha256(binary).hexdigest()
+
+
 def stage(directory, firmware, plist_path, shaders):
     binary, plist = (directory / 'ArcturusEngine').read_bytes(), plist_path.read_bytes()
     check_bundle(binary, plist)

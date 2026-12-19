@@ -131,6 +131,12 @@ def boot_line(board, stage='first'):
     args['systrace'] = 'systrace=0'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
+        sample = os.environ.get('GRAM_USTACKS', '')
+        if sample:
+            require(sample in ('backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator'),
+                    'unsupported Gram stack sample target')
+            args.update(ustacks='ustacks=' + sample, at='ustacks_at=124', interval='ustacks_ms=13000',
+                        snapshots='ustacks_count=5', threads='ustacks_tname=*')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
@@ -316,6 +322,9 @@ def console_root(env, dest, profile, board):
                     '--native-arm64e', log=dest / 'arcturus.log')
                 plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
                 profile['metal'] = metal.stage(Path(tmp), files, plist, shaders)
+                if env.get('GRAM_METAL_CHECK') == '1':
+                    probe = (Path(tmp) / 'metal_hardware').read_bytes()
+                    profile['metal']['hardware_check'] = metal.hardware_check(probe)
                 args += ['--disk-metal', tmp]
             else:
                 args += ['--disk-darwin', tmp]
