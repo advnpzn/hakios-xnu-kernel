@@ -232,13 +232,17 @@ panic. The [storage guide](storage.md) covers the installation and limits.
 A separate temporary `darwin` boot mounted the local 27.2 (24B119)
 System, OS and App containers from UFS. The original `launchd` ran as
 PID 1. The log shows 26 named boot tasks starting and 5,237 completed
-UEFI writes, 32,538,624 bytes read back and zero refusals. At about
-94 seconds `launchd_cache_loader` (PID 24) exited with `Unable to find
-AMFI` and XNU panicked. No SpringBoard or backboardd PID was observed.
-Three console boots of the identical kernel image recorded the AMFI
-stand-in loading as a MAC policy. The failure does not establish why
-the cache loader could not use it. The recovery build remains the
-installed image. UI and Metal performance remain unmeasured.
+UEFI writes, 32,538,624 bytes read back and zero refusals. The first
+attempt at about 94 seconds had `launchd_cache_loader` (PID 24) exit
+with `Unable to find AMFI` and XNU panicked, because its boot arguments
+lacked `launchd_unsecure_cache=1`. With that boot argument in the
+`darwin` stage, `launchd_cache_loader` took the cache unsecurely,
+SpringBoard (PID 31) and backboardd (PID 65) started, and no panic
+occurred during the 240-second window before the timed return to OEM
+fastboot. A SpringBoard UI was not captured: `systrace=1` kept the
+verbose console on the framebuffer and SpringBoard started late in the
+window. The recovery build remains the installed image. UI and Metal
+performance remain unmeasured.
 
 ### Console and input
 

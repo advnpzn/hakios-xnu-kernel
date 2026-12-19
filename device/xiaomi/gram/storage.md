@@ -187,5 +187,8 @@ directories and links from `var.skel` and requests exec of the original
 The exec request alone cannot establish a working launchd, SpringBoard
 or graphics path. Look for process activity and a visible UI on the panel.
 See the [observations for the tested revision](README.md#boot-from-ufs-on-2026-12-19)
-before using this mode. The original firmware test ended in a panic.
-Keep the known-good recovery boot image available.
+before using this mode. The first firmware test panicked in
+`launchd_cache_loader` with `Unable to find AMFI`; the stage now passes
+`launchd_unsecure_cache=1`, and a temporary boot reached SpringBoard and
+backboardd without a panic during its 240-second window. Keep the
+known-good recovery boot image available.
