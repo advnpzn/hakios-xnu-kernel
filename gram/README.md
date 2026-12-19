@@ -42,3 +42,13 @@ read levels 1702 → 1504 → 1702 during a temporary brightness change.
 The comparison now agrees on 31 values with no conflicts and 19 values
 outside the comparison. Reset routing was verified separately against
 the primary PON and IMEM and by returning to OEM fastboot.
+
+## Fuel gauge and battery temperature
+
+The PM6150 QG, charger, USB and ADC peripheral IDs and thermistor input
+come from the stock tree. Its ADC5 user channel was measured at 168,
+owned by system 0. The phone starts with the battery ID channel selected.
+The `battery-pm6150` driver in `gram-ios27` reads the gauge with `battery=1`
+and can temporarily select the 100 kΩ thermistor with `battery=2`.
+No part of this package changes charger settings. This adds five matching
+values in the live tree comparison. The channel is verified separately.

@@ -6,7 +6,17 @@
 	name = "gram";
 	description = "POCO M2 Pro (gram, Huaxing FT8756)";
 	soc = "sm7125";
-	features = "buttons-pmic", "backlight-wled5";
+	features = "buttons-pmic", "backlight-wled5", "battery-pm6150";
+
+	// PM6150. The ADC5 user peripheral is separate from the charger.
+	battery {
+		gauge = <0x048>;
+		charger = <0x010>;
+		usb = <0x013>;
+		adc = <0x031>;
+		adc-channel = <168>;
+		thermistor = <0x4a>;
+	};
 
 	// Select the SoC's two TSENS blocks. The build requires both OSM
 	// frequency floors even in read-only mode. Do not change clock votes.
