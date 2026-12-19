@@ -11,6 +11,8 @@
 #define SYS_fchmod 124
 #define SYS_mkdir 136
 #define SYS_sync 36
+#define SYS_unlink 10
+#define SYS_rmdir 137
 #define SYS_unmount 159
 #define SYS_mount 167
 #define O_NOFOLLOW 0x100
@@ -254,6 +256,22 @@ create_var_file(const char *path, const char *text, unsigned mode, unsigned uid,
 	return done;
 }
 
+static int
+replace_var_file(const char *path, const char *text, unsigned mode, unsigned uid, unsigned gid)
+{
+	long fd = syscall6(SYS_open, (long)path, O_WRONLY | O_CREAT | O_TRUNC, mode, 0, 0, 0);
+	long len = (long)length(text), wrote;
+	int done;
+
+	if (!ok(path, fd)) return 0;
+	wrote = syscall6(SYS_write, fd, (long)text, len, 0, 0, 0);
+	done = wrote == len &&
+	    ok("file owner", syscall6(SYS_fchown, fd, uid, gid, 0, 0, 0)) &&
+	    ok("file mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0));
+	syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+	return done;
+}
+
 static const char persona_plist[] =
 	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -315,20 +333,27 @@ seed_var(void)
 	    !ensure_dir("/private/var/root/Library/Preferences/ByHost", 0755, 0, 0) ||
 	    !create_var_file("/private/var/keybags/persona.kb", persona_plist, 0600, 0, 0) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist", purplebuddy_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !replace_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !replace_var_file("/private/var/mobile/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 501, 501) ||
+	    !replace_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 501, 501) ||
+	    !replace_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.springboard.plist", springboard_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.frontboard.plist", frontboard_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/root/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 0, 0) ||
-	    !create_var_file("/private/var/root/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 0, 0) ||
-	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 0, 0) ||
-	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 0, 0)) {
+	    !replace_var_file("/private/var/root/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 0, 0) ||
+	    !replace_var_file("/private/var/root/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 0, 0) ||
+	    !replace_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 0, 0) ||
+	    !replace_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 0, 0)) {
 		return 0;
+	}
+	long removed = syscall6(SYS_unlink, (long)"/private/var/datamigrator/migrate", 0, 0, 0, 0, 0);
+	if (removed != 0) {
+		removed = syscall6(SYS_rmdir, (long)"/private/var/datamigrator/migrate", 0, 0, 0, 0, 0);
 	}
 	syscall6(SYS_sync, 0, 0, 0, 0, 0, 0);
 	say("storage: seeded /private/var metadata\n");
+	if (removed == 0) {
+		say("storage: cleared data migration sentinel\n");
+	}
 	return 1;
 }
 
