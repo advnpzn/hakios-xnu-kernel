@@ -66,6 +66,13 @@ if [ ! -d "$SRC" ] || [ "$(cat "$SRC/.hakios-patches" 2>/dev/null)" != "$PATCHES
 	ln -s "$HERE/mesa/air" "$SRC/src/compiler/air"
 	echo "$PATCHES" > "$SRC/.hakios-patches"
 fi
+# Two worktrees can share XNUDEPS and the same set of Mesa patches. Ninja
+# would follow the first worktree's link, even when testing the second.
+# Invalidate the AIR objects on a switch, including to an older checkout.
+if [ -L "$SRC/src/compiler/air" ] && [ "$(readlink "$SRC/src/compiler/air")" != "$HERE/mesa/air" ]; then
+	rm -f build/src/compiler/air/*.p/*.o
+	ln -sfn "$HERE/mesa/air" "$SRC/src/compiler/air"
+fi
 if [ ! -x venv/bin/python3 ]; then
 	python3 -m venv venv
 	venv/bin/pip -q install mako pyyaml packaging
