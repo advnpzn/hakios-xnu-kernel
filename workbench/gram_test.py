@@ -74,6 +74,18 @@ class Gram(unittest.TestCase):
         self.assertEqual(env['HAKIOS_BOARD'], 'gram')
         self.assertEqual(env['HAKIOS_DEVICES'], str(self.out))
 
+    def test_metal_kernel_selection(self):
+        metal_profile = configure.select('darwin_metal')
+        with patch.dict(os.environ, KERNEL_CONFIG='RELEASE', GRAM_KERNEL_CONFIG='DEVELOPMENT'):
+            self.assertEqual(build.environment(metal_profile, self.out)['KERNEL_CONFIG'], 'DEVELOPMENT')
+        with patch.dict(os.environ, GRAM_KERNEL_CONFIG='RELEASE'):
+            self.assertEqual(build.environment(metal_profile, self.out)['KERNEL_CONFIG'], 'RELEASE')
+            with self.assertRaises(ValueError):
+                build.environment(self.phone, self.out)
+        for invalid in ('', 'release', 'DEBUG', '../RELEASE'):
+            with patch.dict(os.environ, GRAM_KERNEL_CONFIG=invalid), self.assertRaises(ValueError):
+                build.environment(metal_profile, self.out)
+
     def test_stages_are_explicit_and_isolated(self):
         selected = set()
         for stage in configure.STAGES:

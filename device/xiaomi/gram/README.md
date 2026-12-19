@@ -214,6 +214,12 @@ Its loader accepts only a 900-second timer. Keep the same battery and
 temperature monitoring throughout. Omit the variable and rebuild for
 subsequent boots. The normal loader rejects the longer interval.
 
+The Gram builder defaults to XNU's `DEVELOPMENT` configuration. Set
+`GRAM_KERNEL_CONFIG=RELEASE` on a private `darwin_metal` build to measure
+startup with the release kernel. The builder records this choice in the
+profile and checks the linked kernel's version string before packaging.
+Keep the same loader, monitoring, storage and GPU options for comparisons.
+
 For a supervised session with no elapsed time limit, build the private
 `darwin_metal` image with `GRAM_MANUAL_BOOT=1` and omit `GRAM_FIRST_BOOT`.
 This loader alone requires `loader_return_after=0`. Keep polling the loader

@@ -37,6 +37,13 @@ def selection(profile):
     return "{product}_{panel}_{stage}".format(**profile)
 
 
+def kernel_config(stage):
+    value = os.environ.get('GRAM_KERNEL_CONFIG', 'DEVELOPMENT')
+    require(value == 'DEVELOPMENT' or (stage == METAL_STAGE and value == 'RELEASE'),
+            'expected DEVELOPMENT or, for darwin_metal, RELEASE')
+    return value
+
+
 def environment(profile, packages):
     env = os.environ.copy()
     # The selected package, identity and memory layout are a unit. Never pick
@@ -48,7 +55,7 @@ def environment(profile, packages):
     tree = Path(env.get('XNU_SRC', ROOT.parent / 'xnu-gram')).resolve()
     deps = Path(env.get('XNUDEPS', str(tree) + '-deps')).resolve()
     env.update(HAKIOS_BOARD=NAME, HAKIOS_DEVICES=str(packages.resolve()),
-               KCONFIG_FRAGMENTS=FRAGMENTS, KERNEL_CONFIG='DEVELOPMENT', TOOLCHAIN='llvm',
+               KCONFIG_FRAGMENTS=FRAGMENTS, KERNEL_CONFIG=kernel_config(profile['stage']), TOOLCHAIN='llvm',
                XNU_SRC=str(tree), XNUDEPS=str(deps))
     if profile['stage'] == METAL_STAGE:
         env['KCONFIG_FRAGMENTS'] += ' ' + str(HERE / 'metal.config')
@@ -106,6 +113,7 @@ def read_package(profile, directory):
         require('gpu-a618' in board['features'], 'install a matching A618 package')
         require('gpu-a660' not in board['features'], 'conflicting GPU profiles')
     if profile['stage'] == METAL_STAGE:
+        profile['kernel_config'] = kernel_config(profile['stage'])
         # The GPU uses SMMU-translated pages, not the low DMA pool. The one
         # fixed reservation (signed ZAP) must stay outside the extra VM banks.
         pas = board['gpu_pas']
@@ -287,10 +295,12 @@ def build_kernel(profile, dest, env):
         require((deps / 'boards' / header).read_bytes() == expected, f'builds disagree on {header}')
         if header in ('board_table.h', 'kconfig.h'):
             require((tree / 'bsd/dev/board' / header).read_bytes() == expected, f'kernel did not use {header}')
-    kernel = tree / 'BUILD/obj/mach.development.bcm2837'
+    config = env['KERNEL_CONFIG']
+    kernel = tree / 'BUILD/obj' / f'mach.{config.lower()}.bcm2837'
     data = kernel.read_bytes()
     require(struct.unpack_from('<II', data) == (0xfeedfacf, 0x0100000c) and
             profile['description'].encode() + b'\0' in data, 'wrong ARM64 XNU kernel')
+    require(f'/{config}_ARM64_BCM2837'.encode() in data, 'wrong XNU kernel configuration')
     shutil.copyfile(kernel, dest / 'kernel')
     return data
 
