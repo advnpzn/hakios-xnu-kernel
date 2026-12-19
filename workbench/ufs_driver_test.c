@@ -16,6 +16,17 @@
 extern char log_text[];
 void loader_log_putc(char c);
 
+/* Context switches and submitting process of the caller under test. */
+static unsigned switch_samples, name_samples;
+static const char *caller = "SpringBoard";
+static uint64_t thread_c_switch(thread_t thread __unused) { return switch_samples++; }
+static void
+ufs_test_name(char *buf, int size)
+{
+	name_samples++;
+	snprintf(buf, (size_t)size, "%s", caller);
+}
+
 /* what the driver says, kept where logged() looks */
 static void
 ufs_test_printf(const char *format, ...)
@@ -38,7 +49,9 @@ ufs_test_printf(const char *format, ...)
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #define printf ufs_test_printf
 #include "board/board.c"
+#define proc_selfname ufs_test_name
 #include "board/ufs.c"
+#undef proc_selfname
 #undef printf                           /* (the driver's is its own: what the test prints is the test's) */
 #pragma GCC diagnostic pop
 
@@ -871,6 +884,54 @@ startup_reads(void)
 	 * does. Missing timestamps must not be reported as measured latency. */
 	CHECK(logged("ufs-mailbox: read matched 0 unmatched 896") &&
 	    logged("ufs-mailbox: read locks 896") && !ufs_mailbox[BLOCK_OP_WRITE].locks, "old loader: %s", log_text);
+	CHECK(!name_samples && switch_samples == 2 * asked_n, "unmatched replies do not enter a timing bucket");
+}
+
+static void
+mailbox_observation(void)
+{
+	struct loader_watch watch = { .magic = WATCH_MAGIC, .freq = 19200000 };
+	struct ufs_mailbox_stats *s = &ufs_mailbox[BLOCK_OP_READ];
+	ufs_watch = &watch;
+	ufs_startup_deadline = 100;
+	/* Spin/delay and switched/unchanged form four disjoint buckets.
+	 * The window includes requests started before its endpoint. */
+	ufs_observe_record(s, 192, 99, false, false);
+	caller = "SpringBoardX";
+	ufs_observe_record(s, 384, 99, false, true);
+	caller = "SpringBoard";
+	ufs_observe_record(s, 576, 100, true, false);
+	caller = "kernel_task";
+	ufs_observe_record(s, 768, 101, true, true);
+	ufs_observe_record(s, ufs_mailbox_record(s, 11, 0, 1, 20, 5), 99, false, true);
+	ufs_observe_record(&ufs_mailbox[BLOCK_OP_WRITE], 960, 101, true, true);
+	ufs_mailbox_report();
+	CHECK(logged("read all spin 1 spin_us 10 spin_switch 1 spin_switch_us 20 delay 1 delay_us 30 delay_switch 1 delay_switch_us 40"),
+	    "all four paths: %s", log_text);
+	CHECK(logged("read first100 spin 1 spin_us 10 spin_switch 1 spin_switch_us 20 delay 0 delay_us 0 delay_switch 0") &&
+	    logged("read SpringBoard spin 1 spin_us 10 spin_switch 0 spin_switch_us 0 delay 1 delay_us 30 delay_switch 0") &&
+	    logged("read SpringBoard100 spin 1 spin_us 10 spin_switch 0 spin_switch_us 0 delay 0 delay_us 0 delay_switch 0"),
+	    "exact caller and window: %s", log_text);
+	CHECK(logged("write all spin 0 spin_us 0 spin_switch 0 spin_switch_us 0 delay 0 delay_us 0 delay_switch 1 delay_switch_us 50"),
+	    "read/write kept separate: %s", log_text);
+	ufs_watch = NULL;
+}
+
+static void
+mailbox_caller(void)
+{
+	uint8_t data[4096];
+	size_t resid = 0;
+	loader("ufs_bench=2");
+	hakios_ufs_init();
+	/* The workbench counter is fake_core << 8. Match the request at that
+	 * very tick. A zero observation interval is still a valid sample. */
+	fake_core = 1;
+	page->answer.reserved = 256;
+	CHECK(fake_disk_read("ufs_darwin", 31, data, sizeof(data), &resid) == 0 && !resid, "read via loader");
+	const struct ufs_observation *p = ufs_mailbox[BLOCK_OP_READ].path[OBS_STARTUP_SB];
+	CHECK(name_samples == 1 && p[1].count + p[3].count == 1 && p[1].ticks + p[3].ticks == 0,
+	    "a switched SpringBoard request in the startup window");
 }
 
 static void
@@ -1159,6 +1220,7 @@ a_request_that_waits(void)
 	hakios_ufs_init();
 	CHECK(fake_disk_read("ufs_darwin", 31, data, sizeof(data), &resid) == 0 && resid == 0 && is_disk(DARWIN, 31 * 4096, data,
 	    sizeof(data)) && ufs_async == 0, "served at once, not queued");
+	CHECK(!switch_samples && !name_samples, "no scheduler or process lookup without ufs_bench=2");
 }
 
 int
@@ -1184,6 +1246,7 @@ main(int argc, char **argv)
 		{ "startup_reads", startup_reads, 1 },
 		{ "service_clock", service_clock, 1 },
 		{ "mailbox_timings", mailbox_timings, 1 },
+		{ "mailbox_observation", mailbox_observation, 1 }, { "mailbox_caller", mailbox_caller, 1 },
 	};
 
 	if (argc < 2) {
