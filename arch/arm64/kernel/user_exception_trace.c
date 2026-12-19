@@ -268,6 +268,8 @@ ustacks_task(task_t task, struct proc *proc)
 	uint64_t first_runnable = 0;
 	int first_cpu = -1, first_base = 0, first_priority = 0;
 	unsigned first_switches = 0;
+	uint32_t first_hint = 0;
+	uint64_t first_off_cpu = 0;
 
 	task_lock(task);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
@@ -286,6 +288,7 @@ ustacks_task(task_t task, struct proc *proc)
 			continue;
 		}
 		snap[count].tid = thread_tid(thread);
+		snap[count].state = thread->state;
 		/* With a single-thread sample, distinguish CPU time from waiting.
 		 * The processor is only the last placement, not residency. */
 		if (ustacks_threads == 1) {
@@ -298,8 +301,19 @@ ustacks_task(task_t task, struct proc *proc)
 			 * It includes time on CPU, updated at scheduler events. */
 			first_runnable = timer_grab(&thread->runnable_timer);
 			first_times = recount_thread_times(thread);
+			/* A Mach message trap can sleep in either direction. Use
+			 * scalar scheduler hints only. A live sample cannot safely
+			 * walk the wait queue as a stopped stackshot does. */
+			if ((snap[count].state & (TH_WAIT | TH_RUN)) == TH_WAIT) {
+				uint64_t last = thread_last_run_time(thread);
+				first_hint = thread_get_block_hint(thread);
+				uint64_t now = mach_absolute_time();
+				if (last && last < now && last == thread_last_run_time(thread) &&
+				    (thread->state & (TH_WAIT | TH_RUN)) == TH_WAIT && first_switches == thread->c_switch) {
+					first_off_cpu = now - last;
+				}
+			}
 		}
-		snap[count].state = thread->state;
 		snap[count].pc = get_saved_state_pc(state);
 		snap[count].lr = get_saved_state_lr(state);
 		snap[count].fp = get_saved_state_fp(state);
@@ -364,6 +378,16 @@ ustacks_task(task_t task, struct proc *proc)
 		    (unsigned long long)snap[0].tid, nanos / 1000, first_cpu, first_base, first_priority,
 		    first_switches, runnable / 1000, user / 1000, sys / 1000);
 		ustacks_say(line);
+		if (first_off_cpu) {
+			uint64_t off_cpu;
+			const char *kind = first_hint == kThreadWaitPortSend ? "port_send" :
+			    first_hint == kThreadWaitPortReceive ? "port_receive" : "other";
+			absolutetime_to_nanoseconds(first_off_cpu, &off_cpu);
+			snprintf(line, sizeof(line), "ustacks-wait: %s[%d] tid 0x%llx at %llu %s hint %u off_cpu_us %llu\n",
+			    proc_name_address(proc), proc_pid(proc), (unsigned long long)snap[0].tid,
+			    nanos / 1000, kind, first_hint, off_cpu / 1000);
+			ustacks_say(line);
+		}
 	}
 }
 

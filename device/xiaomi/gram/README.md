@@ -257,6 +257,14 @@ samples because the counters update at scheduler events. The stack label
 `(running)` includes runnable threads. Last CPU samples cannot establish
 residency. RELEASE can charge kernel time to the user counter.
 
+On a blocked single-thread sample, `ustacks-wait` reports the scheduler's
+wait hint and time since the last switch off CPU. `port_send` means the
+thread was waiting for space to send a Mach message. `port_receive` means
+it was waiting to receive one. The hint alone cannot identify the peer or
+prove a reply was expected. Other numeric hints are in XNU's
+`osfmk/kern/block_hint.h`. Compare the stack, switch count and `off_cpu_us`
+across samples. A transition or missing switch time can omit this line.
+
 The seconds on `cputop` are the configured sampling delay. Check
 `cputop-window` for elapsed time between completed process scans and
 the latest scan duration. When a scan takes several seconds, processes

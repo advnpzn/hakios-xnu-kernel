@@ -48,9 +48,16 @@ struct fake_thread {
 	int base_pri, sched_pri;
 	unsigned c_switch;
 	uint64_t runnable_timer;
+	uint32_t block_hint;
+	uint64_t last_run_time;
 	struct recount_times_mach times;
 };
+#define TH_WAIT                 0x01
 #define TH_RUN                  0x04
+#define kThreadWaitPortReceive  0x02
+#define kThreadWaitPortSend     0x04
+static uint32_t thread_get_block_hint(thread_t thread) { return thread->block_hint; }
+static uint64_t thread_last_run_time(thread_t thread) { return thread->last_run_time; }
 static struct fake_task the_task, kernel_task_itself;
 static struct fake_thread the_thread;
 static arm_saved_state_t the_state;
@@ -352,6 +359,41 @@ thread_accounting(void)
 }
 
 static void
+thread_wait(void)
+{
+	static struct fake_map map;
+	const char *receive = "ustacks-wait: crashy[321] tid 0x1 at 5000000 port_receive hint 2 off_cpu_us 500123\n";
+	thread_with(NULL);
+	the_task.map = &map;
+	the_task.threads.next = the_task.threads.prev = &the_thread.task_threads;
+	the_thread.task_threads.next = the_thread.task_threads.prev = &the_task.threads;
+	strlcpy(ustacks_tname, "*", sizeof(ustacks_tname));
+	the_thread.last_run_time = clock_now - 500123999;
+	the_thread.block_hint = kThreadWaitPortReceive;
+	the_thread.state = TH_WAIT;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(!lines("ustacks-wait:"), "default stack format: %s", console);
+	ustacks_threads = 1;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(strstr(console, receive) && logged(receive), "receive: %s", console);
+	clock_now += NSEC_PER_SEC;
+	the_thread.block_hint = kThreadWaitPortSend;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(strstr(console, "port_send hint 4 off_cpu_us 1500123\n"), "send: %s", console);
+	the_thread.block_hint = 10;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(strstr(console, "other hint 10 off_cpu_us 1500123\n"), "other wait: %s", console);
+	the_thread.state = TH_RUN | TH_WAIT;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	the_thread.state = TH_WAIT;
+	the_thread.last_run_time = 0;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	the_thread.last_run_time = clock_now + 1;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(lines("ustacks-wait:") == 3, "transitional state or invalid switch time: %s", console);
+}
+
+static void
 process_selection(void)
 {
 	strlcpy(ustacks_name, "lsd,backboardd,thermalmonitord", sizeof(ustacks_name));
@@ -369,6 +411,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
 		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
+		{ "thread_wait", thread_wait },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 
