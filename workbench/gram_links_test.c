@@ -13,7 +13,8 @@
 #define O_DIRECTORY 1
 enum { SYS_close, SYS_open, SYS_readlink, SYS_symlink, SYS_rename, SYS_unlink };
 
-#define EXTRACT "/home/build/project/ios27/rootfs"
+#define HOME "/home/"
+#define EXTRACT HOME "build/project/ios27/rootfs"
 #define LOCATION "/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"
 #define SWIFT "/System/Library/Frameworks/IdentityLookup.framework/IdentityLookup"
 #define TZ "/usr/share/zoneinfo"
@@ -24,7 +25,7 @@ static int aliases, replacements, pending, fail_rename;
 static int set(const char *name, const char *arg)
 {
 	static const char *paths[] = {
-		"/home", "/home/build", "/home/build/project", "/home/build/project/ios27", EXTRACT,
+		"/home", HOME "build", HOME "build/project", HOME "build/project/ios27", EXTRACT,
 		EXTRACT "/System=/System", "/usr/share/var", "/usr/share/var/db",
 		"/usr/share/var/db/timezone", "/usr/share/var/db/timezone/zoneinfo=" DB,
 	};
@@ -87,11 +88,11 @@ int main(void)
 	assert(!timezone_links() && pending && replacements == 1);
 	first = EXTRACT LOCATION;
 	assert(legacy_system_links() && aliases == 10);
-	first = "/home/test/../rootfs" LOCATION;
-	second = "/home/test/../rootfs" SWIFT;
+	first = HOME "test/../rootfs" LOCATION;
+	second = HOME "test/../rootfs" SWIFT;
 	assert(legacy_system_links() && aliases == 10);
-	first = "/home/a=b/rootfs" LOCATION;
-	second = "/home/a=b/rootfs" SWIFT;
+	first = HOME "a=b/rootfs" LOCATION;
+	second = HOME "a=b/rootfs" SWIFT;
 	assert(legacy_system_links() && aliases == 10);
 	puts("Gram restore links ok");
 	return 0;

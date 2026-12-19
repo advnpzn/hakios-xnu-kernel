@@ -317,6 +317,7 @@ F:	drivers/board/lsm6dso_core.h
 F:	drivers/board/bmi160_core.h
 F:	drivers/board/ssc.c
 F:	drivers/board/fastrpc.c
+F:	drivers/board/fastrpc_route.h
 F:	include/board/motion.h
 T:	workbench/imu_driver_test.c
 T:	workbench/orientation_test.c
@@ -330,6 +331,7 @@ K:	orient_; imu-lsm6dso; imu-bmi160; sensors=; orientation_hid=; motion_hid=; gy
 POCO M2 PRO DIAGNOSTICS AND UFS BOOT
 F:	device/xiaomi/gram/
 T:	workbench/gram_test.py
+T:	workbench/gram_links_test.c
 D:	device/xiaomi/gram/README.md
 D:	device/xiaomi/gram/storage.md
 
