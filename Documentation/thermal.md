@@ -61,6 +61,18 @@ can end between those samples.
 The samples are taken on governor ticks and split after half a second.
 This observation never requests a boost.
 
+With `GRAM_METAL_CHECK=1`, Gram additionally enables `a618_clock=1`.
+For up to 120 seconds a separate observer reads the command processor
+cycle counter against the GMU's 19.2 MHz crystal. The driver selects
+the masked busy event in reserved RBBM counter zero during startup.
+Each `adreno: A618 clock fence` line averages adjacent 1–12 ms windows
+within one outstanding fence and one acknowledged GMU request. Both
+ends must show hardware activity and at least 98% of the cycles in
+each window must be busy. `cycles * 19200 / xo` gives the measured kHz.
+Up to 24 intervals are reported. Short draws may escape sampling.
+These measurements describe the observed windows only. They cannot
+establish sustained throughput or shader utilization.
+
 ## Direct thermal control
 
 Once a second (`th_period_ms`), it reads every sensor of both TSENS controllers that has a reading. It never

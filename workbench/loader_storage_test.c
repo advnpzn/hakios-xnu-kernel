@@ -107,11 +107,14 @@ main(int argc, char **argv)
 			GOOD " metal_luma_boost=0", GOOD " metal_fps=draws", GOOD " metal_luma_boost=1 metal_luma_boost=1",
 			GOOD " metal_fps=draws,mainpass metal_fps=draws,mainpass",
 			GOOD " a618_dvfs=0", GOOD " a618_dvfs=2", GOOD " a618_dvfs=1 a618_dvfs=1",
+			GOOD " a618_dvfs=1 a618_clock=1", GOOD " metal_fps=draws,mainpass a618_clock=1",
+			GOOD " a618_dvfs=1 metal_fps=draws,mainpass a618_clock=2",
+			GOOD " a618_dvfs=1 metal_fps=draws,mainpass a618_clock=1 a618_clock=1",
 			GOOD " ufs_bench=1", GOOD " ufs_bench=2 ufs_bench=2", GOOD " ufs_bench=2x",
 			GOOD " systrace=1", GOOD " hakios_watchdog=0", GOOD " loader_return_after=500",
 #else
 			GOOD " metal=1", GOOD " metal=0 metal=0", GOOD " metal_luma_boost=1", GOOD " metal_fps=draws,mainpass",
-			GOOD " a618_dvfs=1",
+			GOOD " a618_dvfs=1", GOOD " a618_clock=1",
 			GOOD " ufs_bench=2",
 #endif
 			GOOD " arcturus=1", GOOD " arcturus_log=1", GOOD " metal_probe=1", GOOD " gpu_recover=1",
@@ -125,6 +128,7 @@ main(int argc, char **argv)
 		EXPECT(ram_storage_args(GOOD));
 #ifdef RAM_STORAGE_METAL
 		EXPECT(ram_storage_args(GOOD " a618_dvfs=1"));
+		EXPECT(ram_storage_args(GOOD " a618_dvfs=1 a618_clock=1 metal_fps=draws,mainpass"));
 		EXPECT(ram_storage_args(GOOD " a618_dvfs=1 ufs_bench=2"));
 #endif
 		EXPECT(ram_storage_args("-v  " GOOD "  cpus=7 "));

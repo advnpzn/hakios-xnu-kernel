@@ -202,6 +202,7 @@ def boot_line(board, stage='first'):
             args['apfs_writers'] = 'apfs_writers=1'
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'
+            args['a618_clock'] = 'a618_clock=1'
             args['metal_fps'] = 'metal_fps=draws,mainpass'
             args['bl_trace'] = 'bl_trace=1'
         sample = os.environ.get('GRAM_USTACKS', '')

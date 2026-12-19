@@ -57,6 +57,9 @@ extern kern_return_t thread_terminate(thread_t);
 static const uint32_t pause_ms = 50;
 static uint32_t a618_blit;
 static bool a618_system;
+#if CONFIG_ADRENO_A618_SYSTEM
+static uint32_t a618_clock_check;
+#endif
 static uint32_t gpu_top = 5;
 static uint32_t atoll_speeds_for(uint32_t bin);
 static uint32_t speed_bin;              /* which of the GPUs of this kind the fuses say this is (step 2) */
@@ -2051,6 +2054,11 @@ static struct block gpu = { "gpu", 0, 0x40000 };
 #define RBBM_INT_0_STATUS       GPU_WORD(0x0201)
 #define RBBM_STATUS             GPU_WORD(0x0210)
 #define RBBM_STATUS_BUSY        (1u << 23)      /* GPU_BUSY_IGN_AHB: linux a6xx_idle */
+/* Mesa registers/adreno/a6xx.xml and fd6_perfcntr.c. Slot zero is reserved for the kernel. */
+#define A618_CP_CYCLES          GPU_WORD(0x0400) /* PERF_CP_ALWAYS_COUNT, selector 0 */
+#define A618_RBBM_CYCLES        GPU_WORD(0x041c)
+#define A618_RBBM_SELECT        GPU_WORD(0x0507)
+#define A618_MASKED_BUSY        6u              /* PERF_RBBM_STATUS_MASKED */
 #define RBBM_PERFCTR_CNTL       GPU_WORD(0x0500)
 #define RBBM_PERFCTR_GPU_BUSY_MASKED GPU_WORD(0x050b)
 #define RBBM_NC_MODE_CNTL       GPU_WORD(0x0534)
@@ -2614,6 +2622,10 @@ step_core_start(void)
 	put(&gpu, "cp_ahb_cntl", CP_AHB_CNTL, 1);
 	put(&gpu, "rbbm_perfctr_cntl", RBBM_PERFCTR_CNTL, 1);
 	put(&gpu, "cp_perfctr_cp_sel_0", CP_PERFCTR_CP_SEL_0, 0);
+#if CONFIG_ADRENO_A618_SYSTEM
+	if (a618_system && a618_clock_check == 1)
+		put(&gpu, "rbbm_perfctr_rbbm_sel_0", A618_RBBM_SELECT, A618_MASKED_BUSY);
+#endif
 	put(&gpu, "rb_nc_mode_cntl", RB_NC_MODE_CNTL, 1u << 1);
 	put(&gpu, "tpl1_nc_mode_cntl", TPL1_NC_MODE_CNTL, 1u << 1);
 	put(&gpu, "sp_nc_mode_cntl", SP_NC_MODE_CNTL, 1u << 1);
@@ -2906,6 +2918,101 @@ extern uint32_t hakios_thermal_gpu_ceiling(void);
 static uint32_t a618_dvfs, a618_last_fence;
 static uint64_t a618_busy_ticks;
 
+/* Accessed under a618_clock_lock. A transition invalidates a window even
+ * when a second transition brings the request back to the original row. */
+static uint32_t a618_clock_epoch, a618_clock_row;
+
+struct a618_sample {
+	uint32_t fence, row, epoch, xo, cycles, busy;
+};
+
+/* The register reads bracket a single outstanding GPU submission. The
+ * independent GMU crystal counter bounds the skew of the CP/RBBM pair. */
+static bool
+a618_snapshot(struct a618_sample *s, uint32_t *idle)
+{
+	if (__atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE) != 2 ||
+	    !a618_clock_row || !a618_powered()) return false;
+	uint32_t sent = __atomic_load_n(&a618_last_fence, __ATOMIC_ACQUIRE);
+	volatile uint32_t *done = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
+	to_memory((vm_offset_t)done, sizeof(*done));
+	uint32_t retired = *done;
+	if (sent == retired) *idle = sent;
+	if ((int32_t)(sent - retired) <= 0 || !(rd(gpu.base + RBBM_STATUS) & RBBM_STATUS_BUSY) ||
+	    rd(gpu.base + A618_RBBM_SELECT) != A618_MASKED_BUSY || rd(gpu.base + CP_PERFCTR_CP_SEL_0)) return false;
+	uint32_t start = rd(gmu.base + GMU_ALWAYS_ON_COUNTER_L);
+	s->cycles = rd(gpu.base + A618_CP_CYCLES);
+	s->busy = rd(gpu.base + A618_RBBM_CYCLES);
+	uint32_t skew = rd(gmu.base + GMU_ALWAYS_ON_COUNTER_L) - start;
+	if (skew > 96 || !(rd(gpu.base + RBBM_STATUS) & RBBM_STATUS_BUSY)) return false;
+	to_memory((vm_offset_t)done, sizeof(*done));
+	if (*done != retired) return false;
+	s->fence = retired + 1;
+	s->xo = start + skew / 2;
+	s->row = a618_clock_row;
+	s->epoch = a618_clock_epoch;
+	return true;
+}
+
+/* Unsigned differences handle low-word wraps. Keep only 1..12 ms windows
+ * with at least 98% busy cycles. Allow 1% skew between counter reads. */
+static bool
+a618_busy_window(const struct a618_sample *a, const struct a618_sample *b)
+{
+	uint32_t ticks = b->xo - a->xo, cycles = b->cycles - a->cycles, busy = b->busy - a->busy;
+	return a->fence == b->fence && a->row == b->row && a->epoch == b->epoch &&
+	       ticks >= 19200 && ticks <= 12 * 19200 && cycles && cycles <= ticks * 64 &&
+	       busy >= cycles - cycles / 50 && busy <= cycles + cycles / 100;
+}
+
+static uint32_t
+a618_clock_khz(uint32_t cycles, uint32_t ticks)
+{
+	return ticks ? (uint32_t)(((uint64_t)cycles * 19200 + ticks / 2) / ticks) : 0;
+}
+
+/* No timestamp packets, locks on submission, or debug mux transactions.
+ * Report adjacent accepted windows together, after dropping the clock lock. */
+static void
+a618_clock_thread(void *arg, wait_result_t result)
+{
+	(void)arg; (void)result;
+	struct a618_sample first = {}, prev = {}, now = {};
+	unsigned reports = 0, windows = 0;
+	uint32_t idle = 0;
+	bool have = false;
+	uint64_t deadline;
+	clock_interval_to_deadline(120, NSEC_PER_SEC, &deadline);
+	while (reports < 24) {
+		sleep_ms(have ? 1 : 4);
+		int state = __atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE);
+		bool end = state < 1 || mach_absolute_time() >= deadline;
+		bool valid = false;
+		if (!end && state == 2 && __atomic_load_n(&a618_last_fence, __ATOMIC_ACQUIRE) != idle &&
+		    lck_mtx_try_lock(&a618_clock_lock)) {
+			valid = a618_snapshot(&now, &idle);
+			lck_mtx_unlock(&a618_clock_lock);
+		}
+		if (valid && have && a618_busy_window(&prev, &now) && windows < 32) {
+			if (!windows) first = prev;
+			windows++;
+		} else if (windows) {
+			uint32_t ticks = prev.xo - first.xo, cycles = prev.cycles - first.cycles;
+			uint32_t khz = a618_clock_khz(cycles, ticks);
+			hakios_say("adreno: A618 clock fence %u requested %u kHz measured %u kHz cycles %u busy %u xo %u windows %u\n",
+			    prev.fence, gpu_speeds[prev.row].khz, khz, cycles, prev.busy - first.busy, ticks, windows);
+			reports++;
+			windows = 0;
+		}
+		if (end) break;
+		have = valid;
+		prev = now;
+	}
+	hakios_say("adreno: A618 clock check finished, %u busy intervals\n", reports);
+	(void)thread_terminate(current_thread());
+	thread_block(THREAD_CONTINUE_NULL);
+}
+
 static void
 a618_submitted(uint32_t fence, uint64_t ticks)
 {
@@ -2965,6 +3072,14 @@ a618_govern(void)
 {
 	struct a618_load load = { .row = gpu_speed };
 	uint32_t reports = 0;
+	if (a618_clock_check == 1 && a618_dvfs == 1) {
+		thread_t thread;
+		a618_clock_row = gpu_speed;
+		if (kernel_thread_start(a618_clock_thread, NULL, &thread) == KERN_SUCCESS)
+			thread_deallocate(thread);
+		else
+			hakios_say("adreno: A618 clock observer unavailable\n");
+	}
 	while (a618_dvfs == 1) {
 		sleep_ms(load.row == gpu_speed ? 16 : 8);
 		int state = __atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE);
@@ -2987,6 +3102,8 @@ a618_govern(void)
 		uint32_t ceiling = hakios_thermal_gpu_ceiling();
 		uint32_t next = a618_target_row(&load, ns / 1000, pending, ticks, ceiling);
 		if (next != load.row) {
+			a618_clock_epoch++;
+			a618_clock_row = 0;
 			if (!a618_request_speed(next)) {
 				hakios_say("adreno: A618 DCVS failed for row %u, returning to idle\n", next);
 				(void)a618_request_speed(gpu_speed);
@@ -2994,6 +3111,7 @@ a618_govern(void)
 				break;
 			}
 			load.row = next;
+			a618_clock_row = next;
 			if (reports++ < 32) {
 				hakios_say("adreno: A618 DCVS fence %u pending %u ceiling %u/10 requested %u kHz\n",
 				    fence, pending, ceiling, gpu_speeds[next].khz);
@@ -3140,6 +3258,8 @@ hakios_a618_init(void)
 #if CONFIG_ADRENO_A618_SYSTEM
 	/* a618_dvfs=1 uses completed GPU work, outstanding fences and the OSM thermal ceiling for GMU speed requests. */
 	PE_parse_boot_argn("a618_dvfs", &a618_dvfs, sizeof(a618_dvfs));
+	/* a618_clock=1 samples the A618 GPU clock during busy intervals on the Metal target with dynamic frequencies. */
+	if (a618_dvfs == 1) PE_parse_boot_argn("a618_clock", &a618_clock_check, sizeof(a618_clock_check));
 #endif
 	PE_parse_boot_argn("ufs", &ufs, sizeof(ufs));
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));

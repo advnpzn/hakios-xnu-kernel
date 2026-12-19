@@ -191,7 +191,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce dvfs");
+		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce dvfs clocks");
 		return 0;
 	}
 #define CASE(s) (!strcmp(argv[1], (s)))
@@ -205,7 +205,51 @@ main(int argc, char **argv)
 	} else {
 		EXPECT(a618_blit_check() && a618_gpu_ready == 1);
 		EXPECT(blits == 4 && fences == 2 && a618_report.request_mhz == 267);
-		if (CASE("dvfs")) {
+		if (CASE("clocks")) {
+			struct a618_sample a, b;
+			uint32_t idle = 0;
+			uint32_t *retired = scratch + GPU_FENCE_AT / 4;
+			uint32_t *cp = reg(gpu.base + A618_CP_CYCLES), *busy = reg(gpu.base + A618_RBBM_CYCLES);
+			uint32_t *xo = reg(gmu.base + GMU_ALWAYS_ON_COUNTER_L);
+			*reg(gpu.base + A618_RBBM_SELECT) = A618_MASKED_BUSY;
+			*reg(gpu.base + RBBM_STATUS) = RBBM_STATUS_BUSY;
+			*retired = 17;
+			a618_submitted(18, 0);
+			a618_clock_row = gpu_speed;
+			EXPECT(!a618_snapshot(&a, &idle));
+			a618_metal_state = 2;
+			*cp = *busy = *xo = UINT32_MAX - 100;
+			EXPECT(a618_snapshot(&a, &idle) && a.fence == 18);
+			*cp += 750000; *busy += 747000; *xo += 19200;
+			EXPECT(a618_snapshot(&b, &idle) && a618_busy_window(&a, &b));
+			/* Measured cycles, independent of the requested 267 MHz. */
+			EXPECT(a618_clock_khz(b.cycles - a.cycles, b.xo - a.xo) == 750000);
+			EXPECT(a618_clock_khz(2136000, 153600) == 267000 && !a618_clock_khz(1, 0));
+			struct a618_sample bad = b;
+			bad.busy -= 100000;
+			EXPECT(!a618_busy_window(&a, &bad));
+			bad = b; bad.busy += 100000;
+			EXPECT(!a618_busy_window(&a, &bad));
+			bad = b; bad.epoch++;
+			EXPECT(!a618_busy_window(&a, &bad));
+			bad = b; bad.fence++;
+			EXPECT(!a618_busy_window(&a, &bad));
+			bad = b; bad.xo--;
+			EXPECT(!a618_busy_window(&a, &bad));
+			bad = b; bad.xo += 12 * 19200;
+			EXPECT(!a618_busy_window(&a, &bad));
+			*reg(gpu.base + A618_RBBM_SELECT) = 0;
+			EXPECT(!a618_snapshot(&b, &idle));
+			*reg(gpu.base + A618_RBBM_SELECT) = A618_MASKED_BUSY;
+			*reg(gpu.base + RBBM_STATUS) = 0;
+			EXPECT(!a618_snapshot(&b, &idle));
+			*reg(gpu.base + RBBM_STATUS) = RBBM_STATUS_BUSY;
+			*retired = 18;
+			EXPECT(!a618_snapshot(&b, &idle) && idle == 18);
+			*retired = 17;
+			a618_quiesce();
+			EXPECT(!a618_snapshot(&b, &idle));
+		} else if (CASE("dvfs")) {
 			a618_dvfs = 1;
 			gpu_top = atoll_speeds_for(speed_bin);
 			EXPECT(gpu_top == 7 && a618_publish() && published);

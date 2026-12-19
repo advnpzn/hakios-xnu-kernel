@@ -60,7 +60,7 @@ ram_storage_args(const char *line)
 	unsigned gpu = 0, metal = 0, adsp = 0, sound = 0, wifi = 0;
 #ifdef RAM_STORAGE_METAL
 	unsigned gauge = 0, thermal = 0, seconds = 0, watchdog = 0, driverkit = 0, trace = 0, clients = 0, strict = 0;
-	unsigned luma = 0, timing = 0, dvfs = 0, bench = 0;
+	unsigned luma = 0, timing = 0, dvfs = 0, bench = 0, clock_check = 0;
 #ifdef RAM_STORAGE_MANUAL
 	unsigned cooling = 0;
 #endif
@@ -94,6 +94,8 @@ ram_storage_args(const char *line)
 			if (luma++) return 0;
 		} else if (TOKEN_IS("a618_dvfs=1")) {
 			if (dvfs++) return 0;
+		} else if (TOKEN_IS("a618_clock=1")) {
+			if (clock_check++) return 0;
 		} else if (TOKEN_IS("ufs_bench=2")) {
 			if (bench++) return 0;
 		} else if (TOKEN_IS("metal_fps=draws,mainpass")) {
@@ -155,6 +157,7 @@ ram_storage_args(const char *line)
 	if (!gpu || !adsp || !sound || !wifi) return 0;
 #ifdef RAM_STORAGE_METAL
 	if (!metal || !clients || !strict || !gauge || !thermal || !seconds || !watchdog || !driverkit || !trace) return 0;
+	if (clock_check && (!dvfs || !timing)) return 0;
 #ifdef RAM_STORAGE_MANUAL
 	if (!cooling) return 0;
 #endif
