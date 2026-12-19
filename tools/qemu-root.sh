@@ -9,6 +9,8 @@
 #   --disk-boot: build a small root that switches to a read-only UFS system.
 #   --disk-system: build the separate on-disk root with the APFS data test.
 #   --disk-darwin DIR: bootstrap the three local, read-only firmware containers on UFS.
+#   --disk-metal DIR: the same, plus a private A618 firmware set and native Arcturus bundle.
+#   --disk-metal-probe DIR: a separate QEMU-only root with two isolated Darwin tests.
 #   --a618: print fixed offscreen draw results from the GPU driver.
 #   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
 #   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
@@ -26,17 +28,24 @@ flags=(-fno-stack-protector -Wall -Wextra)
 shift
 local_fw=
 program_only=0
+metal_probe=0
 disk=
 option_count=$#
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
-	--disk-darwin)
+	--disk-darwin|--disk-metal|--disk-metal-probe)
 		[ "$option_count" = 2 ] || { echo "disk mode takes a single local directory" >&2; exit 2; }
 		disk=$1
 		shift
 		metadata=$1
 		flags+=(-DCONSOLE_DISK_DARWIN)
+		if [ "$disk" = --disk-metal-probe ]; then
+			flags+=(-DCONSOLE_METAL_PROBE)
+			metal_probe=1
+			disk=--disk-metal
+		fi
+		if [ "$disk" = --disk-metal ]; then flags+=(-DCONSOLE_DISK_METAL); fi
 		;;
 	--disk-boot|--disk-system)
 		[ "$option_count" = 1 ] || { echo "disk mode must be used alone" >&2; exit 2; }
@@ -67,7 +76,7 @@ while [ "$#" -gt 0 ]; do
 		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
 			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
 		;;
-	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL | --disk-boot | --disk-system | --disk-darwin DIR]" >&2; exit 2 ;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL | --disk-boot | --disk-system | --disk-darwin DIR | --disk-metal DIR | --disk-metal-probe DIR]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -88,9 +97,26 @@ printf '%s\n' "This root was made by tools/qemu-root.sh: an APFS image of nothin
 	"/sbin/launchd, which is tools/qemu-init/, and /dev, where the kernel mounts devfs." > "$W/root/etc/motd"
 python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/root/sbin/launchd" > /dev/null
 chmod 755 "$W/root/sbin/launchd"
-if [ "$disk" = --disk-darwin ]; then
+if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 	mkdir -p "$W/root/flash" "$W/root/Cryptexes"/{App,OS,Supplemental}
+	# The old root becomes /private/preboot. Mobile clients need search
+	# permission to follow System's cryptex links through its directories.
+	chmod 755 "$W/root" "$W/root/flash" "$W/root/Cryptexes" "$W/root/Cryptexes"/{App,OS,Supplemental}
 	cp "$metadata"/{var.skel,stock-files,stock-apps} "$W/root/etc/"
+	if [ "$disk" = --disk-metal ]; then
+		bundle="$W/root/lib/ArcturusEngine.bundle"
+		mkdir -p "$W/root/fw" "$bundle"
+		for f in a618_gmu.bin a630_sqe.fw a615_zap.{mdt,b00,b01,b02}; do
+			test -f "$metadata/fw/$f" && test ! -L "$metadata/fw/$f" || exit 2
+			install -m 644 "$metadata/fw/$f" "$W/root/fw/$f"
+		done
+		install -m 755 "$metadata/ArcturusEngine" "$bundle/ArcturusEngine"
+		install -m 644 "$metadata/Info.plist" "$bundle/Info.plist"
+		chmod 755 "$W/root/lib" "$bundle"
+		if [ "$metal_probe" = 1 ]; then
+			install -m 755 "$metadata"/{metal_probe,metal_model} "$W/root/sbin/"
+		fi
+	fi
 	printf 'Private restore metadata for a storage boot, with the open bootstrap on md0.\n' > "$W/root/etc/motd"
 elif [ "$disk" = --disk-boot ] || [ "$disk" = --storage ]; then
 	mkdir -p "$W/root/flash"

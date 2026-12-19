@@ -181,8 +181,9 @@ choose_window(const struct payload_info *pi)
 	win_base = best_base;
 	win_size = best_size;
 #ifdef RAM_EXTRA_START
-	/* This storage profile uses UEFI for I/O and has no radio or GPU client
-	 * for the low DMA pool. Do not expose a claimed bank as a DMA pool. */
+	/* UEFI handles storage. The optional A618 uses SMMU mappings and a
+	 * separate PAS reservation. Neither uses the radio/audio DMA pool.
+	 * Do not expose a claimed bank as a DMA pool. */
 	claim_extra_ram(map_buf, sizeof(map_buf));
 	if (extra_bank_count) {
 		return 1;

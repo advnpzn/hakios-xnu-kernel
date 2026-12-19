@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import subprocess
@@ -32,42 +33,82 @@ OS_LIBRARIES = (*TRAMPOLINES, 'libLogRedirect.dylib', 'libMTLHud.dylib',
                 'libMetalMetricsInterpose.dylib', 'libglInterpose.dylib',
                 'libramrod.dylib', 'libstdc++.6.0.9.dylib')
 OS_LINKS = {'libstdc++.6.dylib': 'libstdc++.6.0.9.dylib', 'libstdc++.dylib': 'libstdc++.6.dylib'}
+SYSTEM_ROLE = 1
+OS_CRYPTEX = '/System/Cryptexes/OS'
+VOLUME_LINKS = {'Preboot': b'../../private/preboot', 'Data': b'../../private/var'}
+CRYPTEX_LINKS = {'OS': b'../../private/preboot/Cryptexes/OS', 'App': b'../../private/preboot/Cryptexes/App'}
+
+
+def child_dir(parent, name):
+    node = parent.children.get(name)
+    require(node and stat.S_ISDIR(node.mode), 'missing directory ' + name)
+    return node
+
+
+def system_link(parent, name, target, mkapfs):
+    old = parent.children.get(name)
+    if old:
+        require(stat.S_ISLNK(old.mode) and old.target == target, 'conflicting System link ' + name)
+    else:
+        parent.children[name] = mkapfs.Node(name, stat.S_IFLNK | 0o755, target=target)
 
 
 def system_libraries(source, root, mkapfs):
     """Supply the restore's /usr/lib view in memory, before System is packed."""
     lib = source / 'cryptex/os/usr/lib'
     require(lib.resolve() == source.resolve() / 'cryptex/os/usr/lib', 'unexpected OS library path')
-    dest = root
-    for part in ('usr', 'lib'):
-        dest = dest.children.get(part)
-        require(dest and stat.S_ISDIR(dest.mode), 'missing System /usr/lib directory')
+    dest = child_dir(child_dir(root, 'usr'), 'lib')
+    system = child_dir(root, 'System')
+    cryptexes = child_dir(system, 'Cryptexes')
+    for name, target in CRYPTEX_LINKS.items():
+        old = cryptexes.children.get(name)
+        require(old and stat.S_ISLNK(old.mode) and old.target == target, 'unexpected cryptex link ' + name)
+    if 'Volumes' not in system.children:
+        system.children['Volumes'] = mkapfs.Node('Volumes', stat.S_IFDIR | 0o755)
+    for name, target in VOLUME_LINKS.items():
+        system_link(child_dir(system, 'Volumes'), name, target, mkapfs)
     for name in (*OS_LIBRARIES, *OS_LINKS):
         path = lib / name
-        old = dest.children.get(name)
         if name in OS_LINKS:
             require(path.is_symlink() and os.readlink(path) == OS_LINKS[name], 'unexpected link ' + name)
-            require(not old or old.target == OS_LINKS[name].encode(), 'conflicting System link ' + name)
         else:
             require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 32 << 20,
                     'missing or invalid OS library ' + name)
-            require(not old or (old.source and Path(old.source).stat().st_size == path.stat().st_size and
-                                Path(old.source).read_bytes() == path.read_bytes()), 'conflicting System file ' + name)
-        if not old:
-            dest.children[name] = mkapfs.read_tree(str(path), name)
+        system_link(dest, name, (OS_CRYPTEX + '/usr/lib/' + name).encode(), mkapfs)
 
 
 def verify_files(source, images, reader):
     """Check the actual packed paths, including decompression, before transfer."""
     darwin_inputs(source)
+
+    def read(action, name, *path):
+        return subprocess.check_output([reader, action, images / (name + '.apfs'), *path], timeout=60)
+
+    def match(name, path, expected, link=False):
+        mode = re.search(rb'(?m)^mode\s+([0-7]+)\s', read('stat', name, path))
+        kind = stat.S_ISLNK if link else stat.S_ISREG
+        require(mode and kind(int(mode[1], 8)), name + ' wrong file type at ' + path)
+        data = read('cat', name, path)
+        require(data == expected, name + ' differs from restore at ' + path)
+        print(name, path, len(data), 'link matched' if link else 'bytes matched')
+
+    role = re.search(rb'\[0\] System\s+role 0x([0-9a-fA-F]+)\s', read('info', 'System'))
+    require(role and int(role[1], 16) == SYSTEM_ROLE, 'expected an APFS System-role volume with cryptex links')
+    for name, target in CRYPTEX_LINKS.items():
+        match('System', '/System/Cryptexes/' + name, target, True)
+    for name, target in VOLUME_LINKS.items():
+        match('System', '/System/Volumes/' + name, target, True)
     for rel in (*STOCK_FILES, *('cryptex/os/usr/lib/' + name for name in OS_LIBRARIES if name not in TRAMPOLINES)):
         cryptex = rel.startswith('cryptex/os/')
         path = '/' + rel.removeprefix('rootfs/').removeprefix('cryptex/os/')
-        volumes = ('System', 'OS') if cryptex and path.startswith('/usr/lib/') else ('OS' if cryptex else 'System',)
-        for name in volumes:
-            data = subprocess.check_output([reader, 'cat', images / (name + '.apfs'), path], timeout=60)
-            require(data == (source / rel).read_bytes(), name + ' differs from restore at ' + path)
-            print(name, path, len(data), 'bytes matched')
+        data = (source / rel).read_bytes()
+        match('OS' if cryptex else 'System', path, data)
+        if cryptex and path.startswith('/usr/lib/'):
+            match('System', path, (OS_CRYPTEX + path).encode(), True)
+    for name, target in OS_LINKS.items():
+        path = '/usr/lib/' + name
+        match('OS', path, target.encode(), True)
+        match('System', path, (OS_CRYPTEX + path).encode(), True)
 
 
 def pack(source, out, checker):
@@ -88,7 +129,8 @@ def pack(source, out, checker):
         with tempfile.TemporaryDirectory(dir=out) as tmp, tempfile.TemporaryFile(dir=out) as spool:
             file = Path(tmp) / (name + '.apfs')
             volume = mkapfs.Volume(0, name, root, True, 1792740000 * 10**9, spool,
-                                   workers=3 if name == 'OS' else 7)
+                                   workers=3 if name == 'OS' else 7,
+                                   role=SYSTEM_ROLE if name == 'System' else 0)
             container = mkapfs.Container([volume], 512, '27.2-24B119-' + name)
             container.layout()
             container.write(str(file))

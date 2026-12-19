@@ -22,9 +22,10 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
+import metal  # noqa: E402
 import storage  # noqa: E402
-from configure import (BENCH_CPUS, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, NAME, PRODUCT, RADIO_STAGES,  # noqa: E402
-                       STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
+from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, METAL_STAGE,  # noqa: E402
+                       NAME, PRODUCT, RADIO_STAGES, STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
@@ -47,6 +48,8 @@ def environment(profile, packages):
     env.update(HAKIOS_BOARD=NAME, HAKIOS_DEVICES=str(packages.resolve()),
                KCONFIG_FRAGMENTS=FRAGMENTS, KERNEL_CONFIG='DEVELOPMENT', TOOLCHAIN='llvm',
                XNU_SRC=str(tree), XNUDEPS=str(deps))
+    if profile['stage'] == METAL_STAGE:
+        env['KCONFIG_FRAGMENTS'] += ' ' + str(HERE / 'metal.config')
     return env
 
 
@@ -97,8 +100,16 @@ def read_package(profile, directory):
                 (level != 3 or 'gnss-qmi-loc' in board['features']) and
                 (level < 4 or 'wifi-wcn3990' in board['features']), 'install a matching SM7125 radio package')
         profile['modem'] = board['mpss_pas']
-    if profile['stage'] in GPU_STAGES:
+    if profile['stage'] in GPU_STAGES or profile['stage'] == METAL_STAGE:
         require('gpu-a618' in board['features'], 'install a matching A618 package')
+        require('gpu-a660' not in board['features'], 'conflicting GPU profiles')
+    if profile['stage'] == METAL_STAGE:
+        # The GPU uses SMMU-translated pages, not the low DMA pool. The one
+        # fixed reservation (signed ZAP) must stay outside the extra VM banks.
+        pas = board['gpu_pas']
+        require(pas['memory_size'] == 8192 and
+                pas['memory'] + pas['memory_size'] <= int(PRODUCT['boot']['extra_ram_start'], 0),
+                'unsafe A618 PAS reservation')
     profile['features'] = board['features']
     profile['package'] = {name: image.sha256((directory / name).read_bytes()) for name in ('board.dts', 'soc.dtsi')}
     return board
@@ -116,7 +127,7 @@ def boot_line(board, stage='first'):
     # phone_first includes debug. Keep the timed console on diagnostic boots,
     # but avoid tracing failed syscalls or scrolling the panel during iOS startup.
     args['systrace'] = 'systrace=0'
-    if stage == 'darwin':
+    if stage in DARWIN_STAGES:
         args.pop('-v', None)
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
@@ -135,6 +146,9 @@ def check_headers(profile, path):
         require(all(f'.{key} = {value}ULL' in records[0] for key, value in layout.items()),
                 'wrong UFS window in kernel header')
     config = (path / 'kconfig.h').read_text()
+    enabled = int(profile['stage'] == METAL_STAGE)
+    for setting in ('ADRENO_A618_SYSTEM', 'IOKIT_GPU'):
+        require(f'#define CONFIG_{setting} {enabled}\n' in config, f'unexpected CONFIG_{setting}')
     for setting in ('QCOM_UFS 1', 'APFS_CHECK 1', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1',
                     'ADRENO_A618 1', 'MODEM_SM7125 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
         require('#define CONFIG_' + setting + '\n' in config, f'expected CONFIG_{setting}')
@@ -151,6 +165,8 @@ def loader_flags(profile):
                  f'-DRAM_EXTRA_END={boot["extra_ram_end"]}ULL')
         if profile['stage'] in DISK_STAGES:
             extra += (f'-DRAM_STORAGE_DATA={storage.DATA_FIRST}',)
+        if profile['stage'] == METAL_STAGE:
+            extra += ('-DRAM_STORAGE_METAL=1',)
     if profile['stage'] in RADIO_STAGES:
         stage, seconds = RADIO_STAGES[profile['stage']]
         extra = (f'-DRAM_RADIO_STAGE={stage}', f'-DRAM_RADIO_SECONDS={seconds}')
@@ -230,7 +246,7 @@ def finish(dest, profile, files, cmdline, variant, archive):
     hashes = {name: image.sha256((dest / name).read_bytes()) for name in files}
     manifest = dict(source=revision or None, dirty=bool(image.git_says('status', '--porcelain')),
                     profile=profile, selection=selection(profile), variant=variant, cmdline=cmdline,
-                    identity='local' if profile['stage'] == 'darwin' else 'placeholder', sha256=hashes)
+                    identity='local' if profile['stage'] in DARWIN_STAGES else 'placeholder', sha256=hashes)
     (dest / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
     files = [*files, 'manifest.json']
     (dest / 'SHA256SUMS').write_text(''.join(f'{image.sha256((dest / f).read_bytes())}  {f}\n' for f in files))
@@ -257,7 +273,8 @@ def gpu_firmware(directory, size):
     files = {}
     for name in GPU_FILES:
         path = directory / name
-        require(path.is_file() and 0 < path.stat().st_size <= 65536, f'missing or oversized {name}')
+        require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 65536,
+                f'missing, linked or oversized {name}')
         files[name] = path.read_bytes()
     header = files['a615_zap.mdt']
     require(header == files['a615_zap.b00'] + files['a615_zap.b01'] and
@@ -276,14 +293,24 @@ def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
     if profile['stage'] == 'disk':
         args += ['--disk-boot']
-    elif profile['stage'] in STORAGE_STAGES and profile['stage'] != 'darwin':
+    elif profile['stage'] in STORAGE_STAGES and profile['stage'] not in DARWIN_STAGES:
         args += ['--storage', profile['system_partition']]
     with tempfile.TemporaryDirectory() as tmp:
-        if profile['stage'] == 'darwin':
+        if profile['stage'] in DARWIN_STAGES:
             source = Path(env['DARWIN_FW'])
             for name, data in storage.darwin_inputs(source).items():
                 (Path(tmp) / name).write_bytes(data)
-            args += ['--disk-darwin', tmp]
+            if profile['stage'] == METAL_STAGE:
+                directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'
+                files = gpu_firmware(directory, board['gpu_pas']['memory_size'])
+                shaders = metal.preflight(source)
+                run(dict(env, CHIP='618', OBJ=tmp), 'bash', 'darwin/userland/arcturus.sh',
+                    '--native-arm64e', log=dest / 'arcturus.log')
+                plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
+                profile['metal'] = metal.stage(Path(tmp), files, plist, shaders)
+                args += ['--disk-metal', tmp]
+            else:
+                args += ['--disk-darwin', tmp]
         if profile['stage'] in GPU_STAGES:
             directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'
             for name, data in gpu_firmware(directory, board['gpu_pas']['memory_size']).items():
@@ -306,7 +333,7 @@ def build(profile, options):
     pkg = package_dir()
     env = environment(profile, pkg.parent)
     board = read_package(profile, pkg)
-    if profile['stage'] == 'darwin' and not options.headers_only:
+    if profile['stage'] in DARWIN_STAGES and not options.headers_only:
         require(env.get('DARWIN_FW'), 'set DARWIN_FW to the unpacked local 27.2 directory')
     run(env, 'tools/boards.py', 'check')
     cmdline = boot_line(board, profile['stage'])
@@ -342,7 +369,7 @@ def build(profile, options):
                 # Separate executable. Only the bootstrap goes into the RAM payload.
                 run(env, 'tools/qemu-root.sh', dest / 'system.apfs', '--disk-system', log=dest / 'system.log')
                 files.append('system.apfs')
-            elif profile['stage'] == 'darwin':
+            elif profile['stage'] in DARWIN_STAGES:
                 blob = image.identity_blob(Path(env['DARWIN_FW']) / 'DeviceTree.bin')
                 require(blob.startswith(b'IDNT') and b'iPhone12,1\0' in blob, 'unexpected IPSW device tree')
                 entries.append(('identity', blob))

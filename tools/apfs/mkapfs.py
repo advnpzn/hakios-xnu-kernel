@@ -310,7 +310,10 @@ def compressed_files(paths, workers=None):
 
 
 class Volume:
-    def __init__(self, index, name, root, compress, when, spool=None, plain=(), workers=None):
+    def __init__(self, index, name, root, compress, when, spool=None, plain=(), workers=None, role=0):
+        if not 0 <= role <= 0xffff:
+            raise ValueError('APFS volume role must fit in 16 bits')
+        self.role = role
         self.spool = spool              # where compressed resource forks wait to be written (a file)
         self.workers = workers
         self.plain = tuple(d.strip('/') + '/' for d in plain)   # never compressed below these
@@ -757,6 +760,7 @@ class Container:
             nm = v.name.encode()[:255]
             sb[0x2c0:0x2c0 + len(nm)] = nm
             struct.pack_into('<I', sb, 0x3c0, 3)                   # next document id
+            struct.pack_into('<H', sb, 0x3c4, v.role)             # apfs_role in apfs_superblock
             seal(sb, v.oid, VIRTUAL | T_FS)
             put(v.sb_bno, bytes(sb))
             for b in [v.sb_bno, v.omap_bno] + v.omap_addrs + v.fs_addrs + v.er_addrs + [v.snap_bno]:

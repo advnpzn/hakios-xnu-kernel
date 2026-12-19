@@ -1,0 +1,101 @@
+"""Build-time checks for Gram's private A618 payload. Never edit the restore tree."""
+import hashlib
+import plistlib
+import re
+import struct
+import zlib
+
+from configure import require
+
+
+def preflight(source):
+    extensions = source / 'rootfs/System/Library/Extensions'
+    require(extensions.is_dir() and not extensions.is_symlink(), 'missing Extensions directory')
+    for name in ('HakiosMetal.bundle', 'ArcturusEngine.bundle'):
+        path = extensions / name
+        require(not path.exists() and not path.is_symlink(), f'refusing to cover an existing {name}')
+    shaders = source / 'rootfs/System/Library/Frameworks/QuartzCore.framework/default.metallib'
+    require(shaders.is_file() and not shaders.is_symlink() and shaders.stat().st_size <= 32 << 20,
+            'missing or oversized QuartzCore shader library')
+    data = shaders.read_bytes()
+    # Match graphics/arcturus/src/metallib.cpp. The 27.2 restore ships a
+    # universal library containing both AIR64 and a vendor-specific slice.
+    offset, size = 0, len(data)
+    if data.startswith(b'\xca\xfe\xba\xbe'):
+        require(size >= 8, 'short universal shader library')
+        count, = struct.unpack_from('>I', data, 4)
+        require(0 < count <= 64 and 8 + count * 20 <= size, 'invalid shader slice table')
+        entries = struct.iter_unpack('>5I', data[8:8 + count * 20])
+        air = [(off, n) for cpu, _, off, n, _ in entries if cpu == 0x01000017]
+        require(len(air) == 1 and air[0][0] >= 8 + count * 20, 'expected one AIR64 slice')
+        offset, size = air[0]
+    require(size >= 88 and offset + size <= len(data) and data[offset:offset + 4] == b'MTLB' and
+            struct.unpack_from('<Q', data, offset + 16) == (size,), 'invalid QuartzCore shader library')
+    return data
+
+
+def check_bundle(binary, plist):
+    """Check native arm64e, iOS platform, linker output and the actual plug-in entry points.
+
+    A code signature load command is a packaging check only. Trust is decided by the OS.
+    """
+    info = plistlib.loads(plist)
+    require(isinstance(info, dict) and all(info.get(k) == v for k, v in (
+        ('CFBundleExecutable', 'ArcturusEngine'), ('CFBundleIdentifier', 'org.arcturus.engine'),
+        ('CFBundlePackageType', 'BNDL'), ('NSPrincipalClass', 'ArcturusDevice'),
+        ('CFBundleSupportedPlatforms', ['iPhoneOS']))), 'unexpected Arcturus plug-in metadata')
+    require(32 <= len(binary) <= 24 << 20, 'invalid Arcturus binary size')
+    magic, cpu, subtype, kind, count, size = struct.unpack_from('<6I', binary)
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0x80000002, 8),
+            'expected a native arm64e MH_BUNDLE')
+    pos, end = 32, 32 + size
+    require(end <= len(binary) and 3 <= count <= size // 8, 'invalid Mach-O command table')
+    seen = set()
+    for _ in range(count):
+        require(pos + 8 <= end, 'truncated load command')
+        cmd, length = struct.unpack_from('<II', binary, pos)
+        require(8 <= length <= end - pos and length % 8 == 0, 'invalid load command size')
+        if cmd in (0x32, 0x1d, 0x80000034):  # LC_BUILD_VERSION, CODE_SIGNATURE, DYLD_CHAINED_FIXUPS
+            require(cmd not in seen and length >= 16, 'duplicate or incomplete load command')
+            seen.add(cmd)
+            offset, length_data = struct.unpack_from('<II', binary, pos + 8)
+            if cmd == 0x32:
+                require(length >= 24 and offset == 2, 'expected the iOS platform')
+            else:
+                require(offset >= end and 0 < length_data <= len(binary) - offset, 'invalid link-edit range')
+        pos += length
+    require(pos == end and len(seen) == 3, 'missing iOS build version, signature or chained fixups')
+    for marker in (b'Adreno 618', b'_OBJC_CLASS_$_ArcturusDevice', b'_IOServiceOpen',
+                   b'_arcturus_engine_open', b'_air_to_nir', b'_ir3_compiler_create'):
+        require(marker + b'\0' in binary, f'missing A618 component {marker.decode()}')
+    require(re.search(rb'[0-9a-f]{24}-a618\x00', binary), 'missing A618 compiler cache identity')
+    require(b'_arcturus_engine_open_fake\0' not in binary and b'_arcturus_engine_fake_' not in binary and b'FakeGpu' not in binary,
+            'test GPU linked into the hardware plug-in')
+
+
+def stage(directory, firmware, plist_path, shaders):
+    binary, plist = (directory / 'ArcturusEngine').read_bytes(), plist_path.read_bytes()
+    check_bundle(binary, plist)
+    (directory / 'Info.plist').write_bytes(plist)
+    # Appended in the exact order checked at the bind mount by storage_darwin.c.
+    with (directory / 'stock-files').open('ab') as checks:
+        for data in (binary, plist, shaders):
+            checks.write(struct.pack('<II', len(data), zlib.crc32(data)))
+    require((directory / 'stock-apps').read_bytes().count(b'\n') < 64, 'no APFS synthetic slot for Metal')
+    skel = directory / 'var.skel'
+    template = skel.read_bytes()
+    cache = b'/private/var/db/arcturus-engine-cache'
+    require(cache not in template and b'\t/private/var/db\n' in template, 'unexpected shader cache layout')
+    template += b'd\t1777\t0\t0\t' + cache + b'\n'
+    require(len(template) < 16384, 'oversized Data template')
+    skel.write_bytes(template)
+    fw = directory / 'fw'
+    fw.mkdir()
+    for name, data in firmware.items():
+        (fw / name).write_bytes(data)
+    files = {'fw/' + name: data for name, data in firmware.items()}
+    files['lib/ArcturusEngine.bundle/ArcturusEngine'] = binary
+    files['lib/ArcturusEngine.bundle/Info.plist'] = plist
+    return dict(chip='0x06010800', arch='arm64e', plugin='HakiosMetal', principal='ArcturusDevice',
+                quartzcore_sha256=hashlib.sha256(shaders).hexdigest(),
+                sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
