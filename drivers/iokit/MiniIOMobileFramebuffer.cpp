@@ -91,7 +91,7 @@ enum {
 
 #define FRAME_TIMES             64                      /* milliseconds told apart between two frames */
 #define FRAME_PAUSE             90                      /* from so many on, nothing was moving: not a slow frame */
-#define SWAP_GPU_MS             500                     /* a frame the GPU has not drawn by then is shown as it is */
+#define SWAP_GPU_MS             500                     /* a frame that misses its fence is dropped */
 #define SWAP_NEW_MS             33                      /* ... and one not yet given to the GPU at all is waited for this long (show()) */
 #define SHOWN_SLOTS             8                       /* the surfaces whose last shown submission is kept (fShown) */
 #define SWAP_HELD_MS            700                     /* a swap that cannot be taken by then is not shown at all */
@@ -126,6 +126,9 @@ static TUNABLE(uint32_t, gFBHeight, "fbheight", kFBNotGiven);
 static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
+/* Boot-arg fb_boot_wait_ms=N lets the first four swaps wait up to 2 s for
+ * cold GPU pipelines. Ordinary frames keep the 500 ms fence deadline. */
+static TUNABLE(uint32_t, gFBBootWait, "fb_boot_wait_ms", SWAP_GPU_MS);
 
 /*
  * A recording of the screen, for a machine one cannot look at while it runs (the phone is
@@ -506,6 +509,7 @@ public:
 	MiniIOSurface * fDefaultSurface;
 	uint32_t        fSwapID;
 	uint32_t        fSwapsShown;
+	uint32_t        fBootAttempts;
 	uint32_t        fLayersShown;           /* which layers the last swap had a surface in */
 	bool            fGraphics;              /* the text console has been told to stop */
 	/*
@@ -2411,15 +2415,31 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	if (fFlipCount != 0 && fGraphics) {
 		pollFlipSettle();
 	}
+	/* Share extra time across the layers and count attempts, including
+	 * dropped frames. Keep every poll below BoardGPU's hang threshold. */
+	uint32_t extra = 0;
+	if (fBootAttempts < 4) {
+		++fBootAttempts;
+		if (gFBBootWait > SWAP_GPU_MS) extra = MIN(gFBBootWait, 2000u) - SWAP_GPU_MS;
+	}
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
-		if (surfaces[layer] != NULL && !MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS)) {
+		if (!surfaces[layer]) continue;
+		uint32_t waited = SWAP_GPU_MS;
+		bool done = MiniIOSurfaceDrawn(surfaces[layer], SWAP_GPU_MS);
+		while (!done && extra != 0) {
+			uint32_t slice = MIN(extra, (uint32_t)SWAP_GPU_MS);
+			extra -= slice;
+			waited += slice;
+			done = MiniIOSurfaceDrawn(surfaces[layer], slice);
+		}
+		if (!done) {
 			static unsigned unfinishedReports;
 
 			if (unfinishedReports < 4) {
 				unfinishedReports++;
 				/* (printf, as the swap lines below: a serial console shows them) */
 				printf("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; dropped, the "
-				    "frame on the panel stays\n", swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
+				    "frame on the panel stays\n", swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), waited);
 			}
 			fStatWaiting += mach_absolute_time() - began;
 			/* nothing of it is read: only its queue slot is given back (the presenter drops its surfaces) */

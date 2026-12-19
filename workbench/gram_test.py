@@ -101,7 +101,8 @@ class Gram(unittest.TestCase):
                 self.assertEqual('metal.config' in build.environment(profile, self.out)['KCONFIG_FRAGMENTS'], gpu)
                 self.assertIn('metal=1' if gpu else 'metal=0', args)
                 self.assertEqual({a for a in args if a.startswith('metal_')},
-                                 {'metal_all=1', 'metal_strict=1'} if gpu else set())
+                                 {'metal_all=1', 'metal_strict=1', 'metal_luma_boost=1'} if gpu else set())
+                self.assertEqual('fb_boot_wait_ms=2000' in args, gpu)
                 self.assertIn('-DUSB_KEEP_BELOW=0xc0000000ULL', flags.split())
                 boot = build.PRODUCT['boot']
                 self.assertLessEqual(int(boot['payload_base'], 0) + int(boot['payload_size'], 0),
@@ -219,6 +220,10 @@ class Gram(unittest.TestCase):
             build.gpu_firmware(self.out, 8192)
 
     def test_metal_hardware_check(self):
+        with patch.dict(os.environ, GRAM_METAL_CHECK='1'):
+            self.assertIn('metal_fps=draws,mainpass', build.boot_line(self.board, 'darwin_metal').split())
+            self.assertNotIn('metal_fps=', build.boot_line(self.board, 'darwin'))
+        self.assertNotIn('metal_fps=', build.boot_line(self.board, 'darwin_metal'))
         with patch.dict(os.environ, GRAM_USTACKS='backboardd'):
             self.assertIn('ustacks=backboardd', build.boot_line(self.board, 'darwin_metal').split())
             self.assertNotIn('ustacks=', build.boot_line(self.board, 'first'))

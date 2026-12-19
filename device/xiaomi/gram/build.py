@@ -138,6 +138,7 @@ def boot_line(board, stage='first'):
         args.pop('-v', None)
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'
+            args['metal_fps'] = 'metal_fps=draws,mainpass'
         sample = os.environ.get('GRAM_USTACKS', '')
         if sample:
             names = sample.split(',')
