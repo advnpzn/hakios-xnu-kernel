@@ -143,7 +143,10 @@ BOARD_SCHEMA = {
                   'byte_order': (('msb-first', 'lsb-first'), False)},
     'battery': {'gauge': (int, True), 'charger': (int, True), 'usb': (int, True),
                 'adc': (int, True), 'adc_channel': (int, True), 'thermistor': (int, True)},
-    'thermal': {'floor_mhz': ([int], False)},
+    'thermal': {'floor_mhz': ([int], False), 'thermistors': ([int], False),
+                'nvm_trip': ([int], False), 'nvm_clear': ([int], False), 'nvm_limit_khz': ([int], False),
+                'die_masks': ([int], False), 'die_trip': ([int], False), 'cpu_hysteresis': (int, False),
+                'quiet_trip': ([int], False), 'cell_band': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
                'f0_calibration': (int, True)},
@@ -1089,6 +1092,27 @@ def load(problems=None):
                                   f'the same, the first group\'s block')
         thermal = data.get('thermal')
         if thermal is not None:
+            profile = set(BOARD_SCHEMA['thermal']) - {'floor_mhz'}
+            if profile.intersection(thermal):
+                where = f'{rel} [thermal]'
+                sizes = {'thermistors': 4, 'nvm_trip': 2, 'nvm_clear': 2, 'nvm_limit_khz': 2,
+                         'die_masks': 2, 'die_trip': 2, 'quiet_trip': 3, 'cell_band': 2}
+                if not profile.issubset(thermal) or any(len(thermal[k]) != n for k, n in sizes.items()):
+                    problems.add(where, 'incomplete PM6150 board cooling profile')
+                else:
+                    if (thermal['thermistors'] != [0x52, 0x431, 0x4d, 0x4f] or
+                            data.get('battery', {}).get('adc') != 0x31 or len(groups) != 2 or
+                            'battery-pm6150' not in data.get('features', [])):
+                        problems.add(where, 'expected PM6150 / PM6150L ADC5 routes and two CPU groups')
+                    if (any(not 0 < a < b <= 1250 for a, b in zip(thermal['nvm_clear'], thermal['nvm_trip'])) or
+                            not all(0 < khz <= 0xffffffff for khz in thermal['nvm_limit_khz']) or
+                            not all(0 < v <= 0xffff for v in thermal['die_masks']) or
+                            thermal['die_masks'][0] & thermal['die_masks'][1] or
+                            not 0 < thermal['cpu_hysteresis'] < thermal['die_trip'][0] <= 1250 or
+                            not 0 < thermal['die_trip'][1] <= 1250 or
+                            not 0 < thermal['quiet_trip'][1] < thermal['quiet_trip'][0] < thermal['quiet_trip'][2] <= 1250 or
+                            not 0 <= thermal['cell_band'][0] < thermal['cell_band'][1] <= 600):
+                        problems.add(where, 'invalid PM6150 cooling masks, thresholds or frequencies')
             if 'cpufreq' in soc and 'floor_mhz' not in thermal:
                 problems.add(f'{rel} [thermal]', 'floor_mhz: needed with the cores\' frequency block (the SoC\'s [cpufreq])')
             if groups and len(thermal.get('floor_mhz', [])) != len(groups):
@@ -1444,8 +1468,16 @@ def table_text(socs, boards):
                 '\t\t.thermal = {',
                 f'\t\t\t.tsens = {{ {", ".join(f"{v:#010x}" for v in tsens)} }},',
                 f'\t\t\t.floor_mhz = {{ {floors} }},',
-                '\t\t},',
             ]
+            if 'thermistors' in thermal:
+                out.append('\t\t\t.cooling = {')
+                for field in BOARD_SCHEMA['thermal']:
+                    if field != 'floor_mhz':
+                        value = thermal[field]
+                        cells = '{ ' + ', '.join(map(str, value)) + ' }' if isinstance(value, list) else str(value)
+                        out.append(f'\t\t\t\t.{field} = {cells},')
+                out.append('\t\t\t},')
+            out.append('\t\t},')
         out.append('\t},')
     bits = dict(feature_bits())
     names = ', '.join(c_string(bits.get(bit, '?')) for bit in range(max(bits) + 1))

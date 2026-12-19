@@ -13,7 +13,7 @@
 
 struct qg_bus {
 	vm_offset_t gauge, usb, charger, adc, writer;
-	bool adc_fault;
+	bool adc_fault, board_adc;
 };
 
 struct qg_reading {
@@ -84,13 +84,57 @@ qg_ntc(uint16_t code)
 	return QG_NO_TEMP;
 }
 
+/* Board NTCs use the ADC5 100 kOhm 1.875 V curve, distinct from the
+ * battery. Reference: Xiaomi gram-q-oss, qcom-vadc-common.c. The table
+ * covers 0..85 C at 5 C intervals. Discard out-of-range conversions. */
+static int
+qg_board_ntc(uint16_t code)
+{
+	static const uint16_t mv[] = {
+		1463, 1370, 1268, 1160, 1049, 937, 828, 726, 630,
+		544, 467, 399, 340, 290, 247, 209, 179, 153
+	};
+	uint32_t uv = (uint32_t)((uint64_t)code * 1875000u / 0x70e4u);
+	for (unsigned i = 1; i < sizeof(mv) / sizeof(mv[0]); ++i) {
+		uint32_t upper = mv[i - 1] * 1000u, lower = mv[i] * 1000u;
+		if (lower <= uv && uv <= upper) {
+			return (int)((i - 1) * 50 + ((upper - uv) * 50 + (upper - lower) / 2) / (upper - lower));
+		}
+	}
+	return QG_NO_TEMP;
+}
+
+/* Locate the separate PM6150L ADC by PPID and identify the handoff
+ * before considering any conversion. No charger register is writable. */
+static void
+qg_board_open(struct qg_bus *bus, const struct hakios_pmic_cooling *cfg)
+{
+	struct hakios_spmi arb;
+	bool ours = false;
+	uint8_t type[2], control[6], status;
+	if (!bus->writer || cfg->thermistors[0] != 0x52 || cfg->thermistors[1] != 0x431 ||
+	    cfg->thermistors[2] != 0x4d || cfg->thermistors[3] != 0x4f ||
+	    !hakios_spmi_map(&arb) || arb.version < ARB_VERSION_5 || arb.version >= ARB_VERSION_7) return;
+	bus->board_adc = true;
+	int n = hakios_spmi_find(&arb, cfg->thermistors[1], &ours);
+	if (n < 0) {
+		printf("qg: no secondary ADC5 route\n");
+		return;
+	}
+	vm_offset_t channel = hakios_spmi_observer(&arb, n);
+	if (!qg_get(channel, 4, type, 2) || !qg_get(channel, 0x42, control, 6) ||
+	    !qg_get(channel, 8, &status, 1)) return;
+	printf("qg: ADC5 secondary channel %d owned %u type %x/%x status %x control %x %x %x %x %x %x\n",
+	    n, ours, type[0], type[1], status, control[0], control[1], control[2], control[3], control[4], control[5]);
+}
+
 static bool
 qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
 {
 	uint8_t check;
 	const char *err;
 
-	if (!bus->writer || !((reg == 0x44 && (value == 0x4a || value == 0x4b)) ||
+	if (!bus->writer || !((reg == 0x44 && (value == 0x4a || value == 0x4b || (bus->board_adc && value == 0x52))) ||
 	    (reg == 0x45 && (value == 1 || value == 2)) || (reg == 0x46 && (value == 0 || value == 0x80)) ||
 	    (reg == 0x47 && value == 0x80))) {
 		return false;
@@ -105,18 +149,19 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
  * calibration and settle time. Restore all changed controls even on failure.
  * A failed transfer or timeout during a conversion disables further writes. */
 static int
-qg_temperature(struct qg_bus *bus)
+qg_temperature(struct qg_bus *bus, uint8_t input)
 {
 	static const uint8_t idle[] = { 0x18, 0x80, 0x4b, 1, 0, 0 };
 	uint8_t type[2], control[6], status, data[2] = {0};
 	bool ok = false, restored;
 
+	if (input != 0x4a && (!bus->board_adc || input != 0x52)) return QG_NO_TEMP;
 	if (!bus->writer || bus->adc_fault || !qg_get(bus->adc, 4, type, 2) || type[0] != 8 || type[1] != 0x28 ||
 	    !qg_get(bus->adc, 0x42, control, 6) || memcmp(control, idle, 6) ||
 	    !qg_get(bus->adc, 8, &status, 1) || (status & 2)) {
 		return QG_NO_TEMP;
 	}
-	if (qg_set(bus, 0x44, 0x4a) && qg_set(bus, 0x45, 2) && qg_set(bus, 0x46, 0x80) &&
+	if (qg_set(bus, 0x44, input) && qg_set(bus, 0x45, 2) && qg_set(bus, 0x46, 0x80) &&
 	    qg_set(bus, 0x47, 0x80)) {
 		for (unsigned j = 0; j < 80; j++) {
 			delay(200);
@@ -133,7 +178,9 @@ qg_temperature(struct qg_bus *bus)
 	restored = qg_set(bus, 0x45, control[3]) && restored;
 	restored = qg_set(bus, 0x44, control[2]) && restored;
 	bus->adc_fault = !ok || !restored;
-	return bus->adc_fault ? QG_NO_TEMP : qg_ntc((uint16_t)(data[0] | (data[1] << 8)));
+	if (bus->adc_fault) return QG_NO_TEMP;
+	uint16_t code = (uint16_t)(data[0] | (data[1] << 8));
+	return input == 0x4a ? qg_ntc(code) : qg_board_ntc(code);
 }
 
 /* Read the four-byte voltage/current pair twice. A changing pair, the
@@ -162,7 +209,7 @@ qg_sample(struct qg_bus *bus, struct qg_reading *out)
 	out->usb = !!(usb & 0x10);
 	out->state = state & 7;
 	out->flags = flags;
-	out->tenths = qg_temperature(bus);
+	out->tenths = qg_temperature(bus, 0x4a);
 	return true;
 }
 #endif

@@ -38,7 +38,7 @@ STAGES = {
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
     'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),
-    'therm': ('battery=2',),
+    'therm': ('battery=2', 'th_board=1'),
     'probe': ('buttons=1', 'backlight=1'),
     'light': ('backlight=2', 'bl_level=600'),
     **{name: (f'cpus={count}',) for name, count in BENCH_CPUS.items()},

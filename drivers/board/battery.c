@@ -480,6 +480,10 @@ battery_qg_poll(void)
 {
 	struct qg_reading data;
 	bool ok = qg_sample(&battery_qg, &data);
+	if (ok && battery_qg.board_adc) {
+		int nvm = qg_temperature(&battery_qg, hakios_board()->thermal.cooling.thermistors[0]);
+		printf("qg: board nvm %d tenths C\n", nvm);
+	}
 
 	lck_mtx_lock(&battery_report_lock);
 	if (battery_source_dsp) {
@@ -558,6 +562,11 @@ hakios_battery_init(void)
 			return;
 		}
 		battery_local = true;
+		/* Boot-arg th_board=1: also sample the board thermistors from the device package. */
+		uint32_t sensors = 0;
+		if (enabled == 2 && PE_parse_boot_argn("th_board", &sensors, sizeof(sensors)) && sensors == 1) {
+			qg_board_open(&battery_qg, &hakios_board()->thermal.cooling);
+		}
 		printf("qg: PM6150 %s, no charger control\n", enabled == 2 ? "with ADC5" : "read-only");
 		if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 		return;

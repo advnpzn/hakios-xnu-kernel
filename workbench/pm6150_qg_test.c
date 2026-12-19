@@ -25,7 +25,8 @@ write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 	if (!held || reg < 0x44 || reg > 0x47) bad++;
 	if (lost && reg == 0x45 && v == 1) return;
 	if (reg == 0x47) {
-		if (p->reg[0x44] != 0x4a || p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
+		if ((p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52) ||
+		    p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
 		p->reg[8] = stuck ? 2 : 1;
 		return;
 	}
@@ -45,7 +46,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc != 2) {
-		puts("read therm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
+		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
 		    " invalid_v invalid_i small unstable timeout restore invalid_temp negative no_writer");
 		return 0;
 	}
@@ -88,6 +89,19 @@ main(int argc, char **argv)
 	if (TEST("wrong_mux")) cfg.thermistor++;
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
+	if (TEST("nvm")) {
+		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f } };
+		EXPECT(opened && qg_temperature(&bus, 0x52) == QG_NO_TEMP && !spmi.writes);
+		qg_board_open(&bus, &cfg2);
+		EXPECT(qg_temperature(&bus, 0x4d) == QG_NO_TEMP && !spmi.writes);
+		EXPECT(qg_temperature(&bus, 0x52) == qg_board_ntc(0x2d00));
+		EXPECT(adc.reg[0x44] == 0x4b && adc.reg[0x45] == 1 && !adc.reg[0x46] && spmi.writes == 7);
+		EXPECT(qg_board_ntc(937 * 0x70e4 / 1875) == 250 && qg_board_ntc(467 * 0x70e4 / 1875) == 500);
+		EXPECT(qg_board_ntc(0) == QG_NO_TEMP && qg_board_ntc(0xffff) == QG_NO_TEMP);
+		EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
+		puts("nvm ok");
+		return 0;
+	}
 	if (TEST("owner") || TEST("missing") || TEST("wrong_mux") || TEST("wrong_channel")) {
 		EXPECT(!opened);
 	} else {

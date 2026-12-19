@@ -107,6 +107,18 @@ struct hakios_qg {
 	uint8_t thermistor;		/* ratiometric ADC input */
 };
 
+/* Optional PM6150 board cooling data. All temperatures are in tenths C.
+ * The two OSM groups and the two TSENS masks have independent meanings. */
+struct hakios_pmic_cooling {
+	uint16_t thermistors[4]; /* NVM input, secondary ADC PPID, quiet input, LCD input */
+	uint16_t nvm_trip[2], nvm_clear[2];
+	uint32_t nvm_limit_khz[2];
+	uint16_t die_masks[2], die_trip[2]; /* CPU, GPU on controller 0 */
+	uint16_t cpu_hysteresis;
+	uint16_t quiet_trip[3]; /* high, clear, hotplug */
+	uint16_t cell_band[2];  /* normal charging band */
+};
+
 struct hakios_wled5 {
 	uint16_t control, sink;         /* SPMI peripheral IDs */
 	uint16_t channel;               /* the sink's expected channel on this board */
@@ -475,6 +487,7 @@ struct hakios_board {
 	struct {
 		uint32_t tsens[HAKIOS_TSENS_MAX];       /* the TSENS controllers' readings, 0: none */
 		uint32_t floor_mhz[HAKIOS_CPU_GROUPS];  /* the slowest each group of cores is held back to */
+		struct hakios_pmic_cooling cooling;
 	} thermal;
 };
 
