@@ -71,3 +71,25 @@ On 2026-12-19 the FT8756 acknowledged the firmware and the kernel logged
 26 contact starts, 347 moves and 26 releases. The console received events.
 One malformed startup report remains under investigation. The latest
 startup timing change has not been verified on hardware.
+
+## SM7125 GPU, Wi-Fi and GNSS
+
+Use this revision with the matching `gram-ios27` product. The SoC file
+records the Atoll RPMh command database and RSC, GFX and application
+SMMUs, Adreno registers, APCS, AOP and SMEM. The stock tree supplied
+the carveouts, ICNSS power sequence and WCN3990 stream pair. The kernel
+checks the command database against the firmware pointer at startup.
+
+The board reserves 8 KiB for signed ZAP at `0x93b15000`, 132 MiB for
+the modem at `0x86000000` and 2 MiB for the WLAN MSA at `0x93900000`.
+The modem image used on the reference handset had 29 loadable segments.
+Its A618 reported speed bin 159. A different bin, memory layout, board
+revision or rail map needs independent verification. These values apply
+only to the documented Gram variant.
+
+The product keeps all four features off on a normal diagnostic boot.
+Earlier experiments on this phone confirmed offscreen A618 draws, a
+WPA2 connection through XNU and QMI LOC reception. There was no confirmed
+satellite fix. See the [product notes](https://github.com/advnpzn/hakios-xnu-kernel/tree/gram-ios27/device/xiaomi/gram)
+for the scope of those observations. No firmware or calibration images
+belong in this package.

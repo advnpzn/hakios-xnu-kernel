@@ -6,7 +6,32 @@
 	name = "gram";
 	description = "POCO M2 Pro (gram, Huaxing FT8756)";
 	soc = "sm7125";
-	features = "buttons-pmic", "backlight-wled5", "battery-pm6150", "touch-ft8756";
+	features = "buttons-pmic", "backlight-wled5", "battery-pm6150", "touch-ft8756",
+	           "gpu-a618", "modem-sm7125", "gnss-qmi-loc", "wifi-wcn3990";
+
+	// The signed GPU image and modem each have a fixed no-map region.
+	gpu-pas {
+		memory = <0x93b15000>;
+		memory-size = <0x2000>;
+		speed-fuse = <0x6004>;
+		speed-bin = <159>;
+	};
+
+	mpss-pas {
+		memory = <0x86000000>;
+		memory-size = <0x08400000>;
+		segments = <29>;
+		rmtfs-size = <0x200000>;
+	};
+
+	// ICNSS, in CX, XO, RFA, CH0, CH1 order. Both RF channels use their lower limit.
+	wcn3990 {
+		msa = <0x93900000>;
+		msa-size = <0x200000>;
+		supplies = "ldoa9", "ldoc1", "ldoc2", "ldoc10", "ldoc11";
+		millivolts = <640 1800 1304 3000 3000>;
+		rf-clock = "rfclka2";
+	};
 
 	// SPI pads in MISO, MOSI, clock, CS order. Reset is shared with the display.
 	touch-spi {

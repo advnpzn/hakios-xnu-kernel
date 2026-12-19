@@ -44,6 +44,45 @@
 		ee = <0>;
 	};
 
+	// The AOP publishes the command database through its message RAM.
+	rpmh {
+		cmd-db = <0x80820000>;
+		cmd-db-size = <0x20000>;
+		cmd-db-pointer = <0x0c3f000c>;
+		rsc = <0x18220000>;
+		tcs-offset = <0xd00>;
+	};
+
+	// APCS mailbox and QMP from Atoll. WCN uses the C0/C1 stream pair.
+	apcs {
+		mailbox = <0x17c00000>;
+		aop = <0x0c300000>;
+		smem = <0x80900000>;
+		smem-size = <0x200000>;
+		wcn = <0x18800000>;
+		wcn-iova = <0xa0000000>;
+	};
+
+	smmu {
+		apps = <0x15000000>;
+		wifi-stream = <0xc0 1>;
+	};
+
+	// KGSL, legacy GMU and its separate sequencer. INTID includes the SPI offset.
+	adreno {
+		gpu = <0x05000000>;
+		gmu = <0x0506a000>;
+		gpucc = <0x05090000>;
+		cx-misc = <0x0509e000>;
+		rscc = <0x0508d000>;
+		smmu = <0x05040000>;
+		pdc = <0x0b290000>;
+		pdc-seq = <0x0b490000>;
+		gem-noc = <0x09680000>;
+		intid = <332>;
+		qfprom = <0x00780000>;
+	};
+
 	thermal {
 		tsens = <0x0c263000 0x0c265000>;
 	};
