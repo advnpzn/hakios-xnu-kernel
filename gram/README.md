@@ -66,3 +66,8 @@ the comparison. Confirm the active panel even when these values agree.
 Use the `touch-ft8756` driver in the matching `gram-ios27` branch. The
 controller needs the matching local `ft8756.bin` in the RAM disk. No
 firmware is part of this package.
+
+On 2026-12-19 the FT8756 acknowledged the firmware and the kernel logged
+26 contact starts, 347 moves and 26 releases. The console received events.
+One malformed startup report remains under investigation. The latest
+startup timing change has not been verified on hardware.
