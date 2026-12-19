@@ -76,7 +76,7 @@ static void gpuSayWhose(void);
 bool hakios_gpu_recover(void);
 void hakios_gpu_stop(void);
 
-void HakiosGPUStart(void);
+bool HakiosGPUStart(void);
 void HakiosGPUStop(void);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
 void MiniIOMobileFramebufferPanel(uint32_t * width, uint32_t * height);
@@ -541,7 +541,9 @@ HakiosGPU::start(IOService * provider)
 	if (!IOService::start(provider)) {
 		return false;
 	}
-	setProperty(kIOUserClientClassKey, "HakiosGPUUserClient");
+	if (!setProperty(kIOUserClientClassKey, "HakiosGPUUserClient")) {
+		return false;
+	}
 	setName("HakiosGPU");
 	registerService();
 	return true;
@@ -549,7 +551,7 @@ HakiosGPU::start(IOService * provider)
 
 static void spareStart(void);
 
-void
+bool
 HakiosGPUStart(void)
 {
 	IOService * provider = IOService::getPlatform();
@@ -561,24 +563,34 @@ HakiosGPUStart(void)
 	hakios_cputop_start();                         /* (boot-arg cputop=S: who the CPUs work for; bsd/dev/board/cputop.c) */
 	gGPUFairMs = MIN(gGPUFairMs, 500u);             /* (a wait of a second is taken for a GPU that has stopped: gpuWait) */
 	gGPULock = IOLockAlloc();
-	spareStart();
+	if (!gGPULock) {
+		IOLog("HakiosGPU: cannot allocate the client lock\n");
+		return false;
+	}
 	gpu = OSTypeAlloc(HakiosGPU);
 	if (gpu == NULL || provider == NULL || !gpu->init() || !gpu->attach(provider)) {
 		OSSafeReleaseNULL(gpu);
 		IOLog("HakiosGPU: cannot create the service\n");
-		return;
+		return false;
 	}
-	if (!gpu->start(provider)) {
+	bool started = gpu->start(provider);
+	if (!started) {
 		gpu->detach(provider);
 		IOLog("HakiosGPU: the service did not start\n");
+	} else {
+		spareStart();
 	}
 	gpu->release();
+	return started;
 }
 
 /* The run is ending (board/adreno.c): nobody is in the middle of anything when the GPU goes. */
 void
 HakiosGPUStop(void)
 {
+	if (!gGPULock) {
+		return;
+	}
 	IOLockLock(gGPULock);
 	hakios_gpu_stop();
 	IOLockUnlock(gGPULock);
@@ -677,6 +689,16 @@ struct gpu_spare {
 };
 static struct gpu_spare_size gSpareSizes[GPU_SPARE_SIZES];
 static struct gpu_spare gSpares[GPU_SPARES];
+static uint64_t gSpareGeneration;          /* under gGPULock, including the refill thread's final check */
+#define GPU_TRIM_LOW    15
+extern "C" unsigned int memorystatus_level;     /* bsd/kern/kern_memorystatus.c, per cent available */
+
+static bool
+gpuLowMemory(void)
+{
+	const unsigned int level = memorystatus_level;
+	return level != 0 && level < GPU_TRIM_LOW;
+}
 static uint64_t gSpareBytes;
 static uint32_t gSpareGiven, gSpareMissed, gSpareMade;
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void * parameter, integer_t priority,
@@ -717,7 +739,7 @@ spareAsked(uint64_t size, bool missed)
 {
 	struct gpu_spare_size * e = NULL, * least = NULL;
 
-	if (gGPUSpare == 0 || size < GPU_SPARE_FROM || size > GPU_SPARE_TO) {
+	if (gGPUSpare == 0 || gpuLowMemory() || size < GPU_SPARE_FROM || size > GPU_SPARE_TO) {
 		return;
 	}
 	for (uint32_t i = 0; i < GPU_SPARE_SIZES && e == NULL; i++) {
@@ -788,7 +810,7 @@ spareThread(void * parameter __unused, wait_result_t result __unused)
 				spareDrop(&gSpares[i]);
 			}
 		}
-		for (uint32_t j = 0; size == 0 && j < GPU_SPARE_SIZES && hakios_gpu_ready(); j++) {
+		for (uint32_t j = 0; size == 0 && j < GPU_SPARE_SIZES && hakios_gpu_ready() && !gpuLowMemory(); j++) {
 			struct gpu_spare_size * e = &gSpareSizes[j];
 			uint32_t have = 0;
 
@@ -815,6 +837,7 @@ spareThread(void * parameter __unused, wait_result_t result __unused)
 		slot->making = true;
 		slot->size = size;
 		gSpareBytes += size;
+		const uint64_t generation = gSpareGeneration;
 		IOLockUnlock(gGPULock);
 
 		IOBufferMemoryDescriptor * memory = gpuMakeMemory(size);
@@ -822,7 +845,8 @@ spareThread(void * parameter __unused, wait_result_t result __unused)
 		bool mapped = memory != NULL;
 
 		IOLockLock(gGPULock);
-		if (mapped && (!hakios_gpu_ready() || (address = hakios_gpu_address(size)) == 0)) {
+		if (mapped && (generation != gSpareGeneration || gpuLowMemory() || !hakios_gpu_ready() ||
+		    (address = hakios_gpu_address(size)) == 0)) {
 			mapped = false;
 		}
 		for (uint64_t offset = 0; mapped && offset < size; offset += 4096) {
@@ -834,7 +858,7 @@ spareThread(void * parameter __unused, wait_result_t result __unused)
 				hakios_gpu_mapped();
 				IOLockUnlock(gGPULock);
 				IOLockLock(gGPULock);
-				mapped = hakios_gpu_ready();
+				mapped = generation == gSpareGeneration && !gpuLowMemory() && hakios_gpu_ready();
 			}
 		}
 		if (mapped) {
@@ -988,9 +1012,7 @@ HakiosGPUUserClient::trimKept(uint64_t now, uint64_t age)
  * memory (hakios_gpu_trim_all).
  */
 #define GPU_TRIM_EVERY  5
-#define GPU_TRIM_LOW    15
 extern "C" uint32_t hakios_gpu_kept_seconds;    /* (board/adreno.c: sysctl kern.hakios.gpu_kept_seconds; 0: no trimming) */
-extern "C" unsigned int memorystatus_level;     /* (bsd/kern/kern_memorystatus.c: the memory available, per cent) */
 static thread_call_t gGPUTrimCall;
 static uint64_t gGPUTrimmed;                    /* bytes let go so, for the report */
 
@@ -1008,6 +1030,16 @@ hakios_gpu_trim_all(void)
 			freed += gGPUClients[i]->trimKept(now, 0);
 		}
 	}
+	/* No demand survives a trim. A refill already outside the lock will observe the
+	 * generation change and discard its own pending allocation when it returns. */
+	gSpareGeneration++;
+	bzero(gSpareSizes, sizeof(gSpareSizes));
+	for (unsigned i = 0; i < GPU_SPARES; i++) {
+		if (gSpares[i].memory != NULL && !gSpares[i].making) {
+			freed += gSpares[i].size;
+			spareDrop(&gSpares[i]);
+		}
+	}
 	gGPUTrimmed += freed;
 	IOLockUnlock(gGPULock);
 	return freed;
@@ -1019,7 +1051,7 @@ gpuTrim(thread_call_param_t unused0 __unused, thread_call_param_t unused1 __unus
 	uint32_t seconds = hakios_gpu_kept_seconds;
 	uint64_t deadline;
 
-	if (memorystatus_level != 0 && memorystatus_level < GPU_TRIM_LOW) {
+	if (gpuLowMemory()) {
 		hakios_gpu_trim_all();
 	} else if (seconds != 0) {
 		uint64_t now = mach_absolute_time(), age, freed = 0;
@@ -1515,7 +1547,7 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	}
 	struct gpu_kept * place = NULL;
 
-	if (gGPUKeep == 0 || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
+	if (gGPUKeep == 0 || gpuLowMemory() || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
 		return false;
 	}

@@ -23,6 +23,8 @@ installed is left out, and said.
 | `loader_pon_test.c` | RAM diagnostic restart | Model the Gen2 PON on a v5 arbiter. Check ownership, type, readback, errors and preservation of the other bit in the boot reason. |
 | `sm7125_test.c` | GLINK, QMI LOC and the timed radio loader | Exercise split satellite messages, intent mismatches, injected positions, root size bounds and the restricted command set. |
 | `loader_storage_test.c` | Single-partition disk boots | Bound the command line, header checks, sizes and Data window using fake UEFI blocks. |
+| `loader_storage_metal_test.c` | The same loader with the A618 profile | Require the UFS, GPU, thermal and timeout controls together. Reject DMA pool overrides and conflicting diagnostics. |
+| `a618_driver_test.c` | Adreno 618 | Execute the four fixed RGBA8 fills and fence packets in a model. Check bad pixels, guard writes, timeouts, faults, registry failure, PID 1 and emergency quiesce. No firmware or physical device. |
 | `loader_extra_ram_test.c` | Additional UEFI memory banks | Check descriptor bounds, alignment, firmware reservations, failed claims and separation from the DMA pool. |
 | `watchdog_test.c` | Software IOWatchdog | Check ownership, selector sizes, restart, power transitions, check-ins, stale callbacks and one-shot expiry. |
 | `driverkit_test.c` | Optional driverkitd IPC | Check queue and readiness calls, empty registration, malformed requests and rejection of extension loads. |

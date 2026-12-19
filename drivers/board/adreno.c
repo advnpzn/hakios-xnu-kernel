@@ -1216,138 +1216,10 @@ to_memory(vm_offset_t start, vm_size_t size)
 	hakios_barrier();
 }
 
-#define SPACE_TABLES            1024            /* 2 GB of addresses, were they all in use */
+#include "adreno_space.h"
+#include "adreno_queue.h"
 
-struct gpu_space {
-	const char *name;
-	uint32_t context;               /* which of the SMMU's */
-	uint32_t control;               /* bits of its control register besides the usual */
-	uint32_t table_count;
-	uint64_t *root;
-	struct {
-		uint64_t phys;
-		uint64_t *table;
-		bool changed;           /* since it was last written out of this processor's cache (space_commit()) */
-	} tables[SPACE_TABLES];
-	uint64_t *last_entry, *last_table;      /* the level 2 entry looked up last, and its table */
-	uint32_t last_changed;                  /* the table an entry was written in last */
-};
-
-static uint64_t *
-space_new_table(struct gpu_space *space)
-{
-	static vm_offset_t spare;
-	static unsigned spare_left;
-	uint64_t *table;
-
-	if (space->table_count == SPACE_TABLES) {
-		return NULL;
-	}
-	if (spare_left == 0) {
-		if (kmem_alloc(kernel_map, &spare, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) !=
-		    KERN_SUCCESS) {
-			return NULL;
-		}
-		spare_left = PAGE_SIZE / 4096;
-	}
-	table = (uint64_t *)(spare + PAGE_SIZE - 4096 * spare_left--);
-	space->tables[space->table_count].phys = kvtophys((vm_offset_t)table);
-	/*
-	 * (zeroed in this processor's cache: memory under it holds whatever was there before. Once an entry leads here
-	 * the SMMU reads that, so it goes out with the next commit even if nothing is ever written into it -- a mapping
-	 * that fails at the level below leaves it so)
-	 */
-	space->tables[space->table_count].changed = true;
-	space->tables[space->table_count++].table = table;
-	return table;
-}
-
-/* The table an entry of a higher table leads to; made if the entry is empty. */
-/* An entry of one of the tables has been written: that table is to go out to memory. */
-static void
-space_changed(struct gpu_space *space, const uint64_t *entry)
-{
-	if ((uintptr_t)entry - (uintptr_t)space->tables[space->last_changed].table < 4096) {
-		space->tables[space->last_changed].changed = true;      /* page after page of one buffer */
-		return;
-	}
-	for (uint32_t i = space->table_count; i-- > 0;) {
-		if ((uintptr_t)entry - (uintptr_t)space->tables[i].table < 4096) {
-			space->tables[i].changed = true;
-			space->last_changed = i;
-			return;
-		}
-	}
-}
-
-/* The SMMU reads the tables from memory, not from this processor's cache. */
-static void
-space_commit(struct gpu_space *space)
-{
-	for (uint32_t i = 0; i < space->table_count; i++) {
-		if (space->tables[i].changed) {
-			to_memory((vm_offset_t)space->tables[i].table, 4096);
-			space->tables[i].changed = false;
-		}
-	}
-}
-
-static uint64_t *
-space_next(struct gpu_space *space, uint64_t *entry, bool make)
-{
-	uint64_t *table;
-
-	if (*entry & 1) {
-		for (uint32_t i = 0; i < space->table_count; i++) {
-			if (space->tables[i].phys == (*entry & PTE_ADDRESS)) {
-				return space->tables[i].table;
-			}
-		}
-		return NULL;
-	}
-	if (!make) {
-		return NULL;
-	}
-	table = space_new_table(space);
-	if (table != NULL) {
-		*entry = kvtophys((vm_offset_t)table) | PTE_TABLE;
-		space_changed(space, entry);
-	}
-	return table;
-}
-
-/* One 4K page; with phys and attributes 0, none there any more (an address without tables had none: none are made for it). */
-static bool
-space_map(struct gpu_space *space, uint64_t address, uint64_t phys, uint64_t attributes)
-{
-	bool unmap = phys == 0 && attributes == 0;
-	uint64_t *level2, *level3;
-
-	if (address >> 39) {
-		return false;
-	}
-	if (space->root == NULL && (unmap || (space->root = space_new_table(space)) == NULL)) {
-		return unmap;
-	}
-	level2 = space_next(space, &space->root[address >> 30 & 0x1ff], !unmap);
-	if (level2 == NULL) {
-		return unmap;
-	}
-	if (space->last_entry == &level2[address >> 21 & 0x1ff]) {
-		level3 = space->last_table;             /* page after page of one buffer: the same table */
-	} else {
-		level3 = space_next(space, &level2[address >> 21 & 0x1ff], !unmap);
-		space->last_entry = &level2[address >> 21 & 0x1ff];
-		space->last_table = level3;
-	}
-	if (level3 == NULL) {
-		space->last_entry = NULL;
-		return unmap;
-	}
-	level3[address >> 12 & 0x1ff] = unmap ? 0 : phys | attributes | PTE_PAGE;
-	space_changed(space, level3);
-	return true;
-}
+static const struct adreno_queue *gpu_queue;
 
 /* Memory of ours that the GPU block sees at an address of its own. */
 struct gpu_block {
@@ -3269,6 +3141,10 @@ gpu_block_stop(void)
 void
 hakios_adreno_quiesce(void)
 {
+	if (gpu_queue) {
+		gpu_queue->quiesce();
+		return;
+	}
 	if (cx_off) {
 		return;
 	}
@@ -3442,9 +3318,31 @@ gpu_address_span(uint64_t size)
 	return gpu_va >= 2 ? span + GPU_ADDRESS_GRANULE : span;
 }
 
-extern void HakiosGPUStart(void);
+extern bool HakiosGPUStart(void);
 extern void HakiosGPUStop(void);       /* takes the clients' lock, then calls hakios_gpu_stop() */
 static void gpu_block_stop(void);
+
+/* Register the panic path before the first power vote. No client can see
+ * the queue until its owner has completed the signed startup sequence. */
+bool
+hakios_gpu_claim(const struct adreno_queue *queue)
+{
+	if (!queue || !queue->quiesce || gpu_profile || gpu_queue || gpu_kept) {
+		return false;
+	}
+	gpu_queue = queue;
+	return true;
+}
+
+static void
+gpu_queue_init(void)
+{
+	gpu_free[0].start = GPU_ADDRESSES_START;
+	gpu_free[0].size = GPU_ADDRESSES_SIZE;
+	gpu_free_count = 1;
+	bzero((void *)core_scratch.memory, 4096);
+	to_memory(core_scratch.memory, 4096);
+}
 
 /*
  * A run that ends in order -- its time is up, the host asks for the end, five fingers on the
@@ -3475,7 +3373,11 @@ hakios_gpu_stop(void)
 		core_stuck = !hakios_gpu_done(gpu_fence);
 		printf("adreno: the run is about to end: the GPU is given back (%s after %u us)\n",
 		    core_stuck ? "STILL AT WORK" : "it had finished what it was given", 100 * waited);
-		gpu_block_stop();
+		if (gpu_queue) {
+			gpu_queue->stop(ring_at);
+		} else {
+			gpu_block_stop();
+		}
 	}
 }
 
@@ -3484,7 +3386,7 @@ hakios_adreno_stop(void)
 {
 	uint32_t dirty = 0;
 
-	if (gpu_kept && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
+	if (gpu_kept && (gpu_queue || !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty))) {
 		HakiosGPUStop();
 	}
 }
@@ -3505,7 +3407,7 @@ hakios_adreno_core_mhz(void)
 {
 	uint32_t hz;
 
-	if (!gpu_kept || !core_is_on) {
+	if (gpu_queue || !gpu_kept || !core_is_on) {
 		return 0;
 	}
 	hz = measure(GPUCC_DEBUG_GX_GFX3D);
@@ -3516,24 +3418,27 @@ hakios_adreno_core_mhz(void)
 bool
 hakios_gpu_parameter(uint32_t which, uint64_t *value)
 {
-	if (gpu_profile == NULL) { return false; }
+	if (gpu_profile == NULL && (!gpu_queue || !gpu_kept)) { return false; }
 	switch (which) {
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
-	case 0x06:                              /* GMEM_BASE */
 	case 0x08:                              /* PP_PGTABLE */
 	case 0x09:                              /* FAULTS */
 	case 0x0a:                              /* SUSPENDS */
 	case 0x11:                              /* RAYTRACING */
 		*value = 0;
 		return true;
+	case 0x06:                              /* GMEM_BASE */
+		*value = gpu_queue ? gpu_queue->gmem_base : 0;
+		return true;
 	case 0x02:                              /* GMEM_SIZE */
-		*value = gpu_profile->gmem_bytes;
+		*value = gpu_queue ? gpu_queue->gmem_bytes : gpu_profile->gmem_bytes;
 		return true;
 	case 0x03:                              /* CHIP_ID, with the speed bin above it */
-		*value = GPU_CHIP_ID | (uint64_t)speed_bin << 32;
+		*value = gpu_queue ? gpu_queue->chip_id | (uint64_t)gpu_queue->speed_bin << 32 :
+		    GPU_CHIP_ID | (uint64_t)speed_bin << 32;
 		return true;
 	case 0x04:                              /* MAX_FREQ */
-		*value = core_khz * 1000ull;
+		*value = (gpu_queue ? gpu_queue->khz : core_khz) * 1000ull;
 		return true;
 	case 0x05:                              /* TIMESTAMP */
 		*value = mach_absolute_time();
@@ -3542,13 +3447,13 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
 		*value = 1;
 		return true;
 	case 0x10:                              /* HIGHEST_BANK_BIT */
-		*value = gpu_profile->highest_bank_bit;
+		*value = gpu_queue ? gpu_queue->highest_bank_bit : gpu_profile->highest_bank_bit;
 		return true;
 	case 0x12:                              /* UBWC_SWIZZLE */
 		*value = 6;
 		return true;
 	case 0x13:                              /* MACROTILE_MODE */
-		*value = 1;
+		*value = gpu_queue ? 0 : 1;
 		return true;
 	case 0x0e:                              /* VA_START */
 	case 0x0f:                              /* VA_SIZE */
@@ -3681,6 +3586,15 @@ static unsigned gpu_unmanaged_said;
 bool
 hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
+	if (gpu_queue) {
+		/* Client allocations may never cover the ring, the GMU, or the signed
+		 * image. Refuse unowned pages even if a client hands us a bad mapping. */
+		if (!gpu_kept || address < GPU_ADDRESSES_START || address >= GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE ||
+		    (address & 4095) || !phys || (phys & ~PTE_ADDRESS) || !pmap_valid_page((ppnum_t)(phys >> PAGE_SHIFT))) {
+			return false;
+		}
+		return space_map(gpu_queue->space, address, phys, PTE_CORE | (read_only ? PTE_READ_ONLY : 0));
+	}
 	if (gpu_unmanaged_said < 8 && !pmap_valid_page((ppnum_t)(phys >> PAGE_SHIFT))) {
 		gpu_unmanaged_said++;
 		printf("adreno: gpu: %#llx mapped to %#llx%s, a page the kernel does not manage\n", address, phys,
@@ -3692,28 +3606,33 @@ hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 void
 hakios_gpu_mapped(void)
 {
-	space_commit(&core_space);
+	space_commit(gpu_queue ? gpu_queue->space : &core_space);
 }
 
 bool
 hakios_gpu_unmap(uint64_t address, uint64_t size)
 {
-	uint32_t context = smmu_context(&core_space);
+	struct gpu_space *space = gpu_queue ? gpu_queue->space : &core_space;
+	vm_offset_t cb = gpu_queue ? gpu_queue->context_base : smmu.base + smmu_context(space);
+	if (gpu_queue && (address < GPU_ADDRESSES_START || address >= GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE ||
+	    ((address | size) & 4095) || size > GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE - address)) {
+		return false;
+	}
 
 	for (uint64_t offset = 0; offset < size; offset += 4096) {
-		space_map(&core_space, address + offset, 0, 0);
+		space_map(space, address + offset, 0, 0);
 	}
-	space_commit(&core_space);
+	space_commit(space);
 	if (!gpu_kept) {
 		return true;            /* (the GPU given back: its SMMU context is off, and its registers not to be touched) */
 	}
-	wr(smmu.base + context + SMMU_CB_TLBIASID, core_space.context);
-	wr(smmu.base + context + SMMU_CB_TLBSYNC, 1);
+	wr(cb + SMMU_CB_TLBIASID, space->context);
+	wr(cb + SMMU_CB_TLBSYNC, 1);
 	/* (the pages go back to the system once this returns: what the TLB held of them is gone first, 10 ms at most) */
-	for (int i = 0; i < 1000 && (rd(smmu.base + context + SMMU_CB_TLBSTATUS) & 1); i++) {
+	for (int i = 0; i < 1000 && (rd(cb + SMMU_CB_TLBSTATUS) & 1); i++) {
 		spin_us(10);
 	}
-	if (rd(smmu.base + context + SMMU_CB_TLBSTATUS) & 1) {
+	if (rd(cb + SMMU_CB_TLBSTATUS) & 1) {
 		printf("adreno: gpu: the SMMU's TLB did not say it had forgotten %#llx..%#llx: the 3D core may yet reach them, and they "
 		    "stay its own\n", address, address + size);
 		return false;
@@ -3866,6 +3785,9 @@ gx_on(const char *when)
 {
 	uint32_t status;
 
+	if (gpu_queue) {
+		return gpu_queue->powered();
+	}
 	if (gpu_gx_lost) {
 		return false;
 	}
@@ -3900,12 +3822,12 @@ gx_on(const char *when)
  * Linux's a6xx_submit puts them in the ring. Returns the submission's number; 0: the ring is
  * full and the core is not reading it.
  */
-uint32_t
-hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+static uint32_t
+gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count, bool probe)
 {
 	uint32_t wanted, room = 0;
 
-	if (count > RING_WORDS / 4) {
+	if (count > (RING_WORDS - 1 - 26) / 4) {
 		return 0;               /* (more than the ring holds: and 26 + 4 x count wraps from 2^30 on) */
 	}
 	wanted = 26 + 4 * count;
@@ -3915,8 +3837,19 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	 * caller holds the lock hakios_gpu_stop() is called under, so what it sees here stays so until it lets go; a
 	 * submission that looked before taking the lock -- BoardGPU.cpp's externalMethod -- is turned away here.)
 	 */
-	if (!gpu_kept || !gx_on("a submission")) {
+	if ((!gpu_kept && !probe) || !gx_on("a submission")) {
 		return 0;
+	}
+	if (gpu_queue) {
+		/* The client's buffer and offsets were checked by BoardGPU. Never
+		 * accept an indirect buffer in the driver's low, reserved space. */
+		for (uint32_t i = 0; i < count; ++i) {
+			if (!addresses || !words || !words[i] || (addresses[i] & 3) ||
+			    addresses[i] < GPU_ADDRESSES_START || addresses[i] >= GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE ||
+			    words[i] > (GPU_ADDRESSES_START + GPU_ADDRESSES_SIZE - addresses[i]) / 4) {
+				return 0;
+			}
+		}
 	}
 
 	for (int i = 0; i < 20000; i++) {
@@ -3958,6 +3891,50 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	return gpu_fence;
 }
 
+uint32_t
+hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+{
+	return gpu_submit(addresses, words, count, false);
+}
+
+/* Adopt the already running A6xx command processor. The other driver's
+ * GMU/clock registers are never used. The CP ring format, addresses and
+ * fence protocol are common. The very first fence is ours, not a client's. */
+bool
+hakios_gpu_publish(const struct adreno_queue *q)
+{
+	if (!q || q != gpu_queue || gpu_kept || gpu_fence || !q->space || !q->space->root ||
+	    !q->registers || !q->context_base || !q->ring || !q->scratch || !q->chip_id ||
+	    !q->khz || !q->gmem_bytes || q->gmem_base > UINT32_MAX - (q->gmem_bytes - 1) ||
+	    q->ring_words != RING_WORDS || q->cursor >= RING_WORDS ||
+	    q->scratch_address != CORE_SCRATCH_ADDRESS || !q->stop || !q->report || !q->powered ||
+	    !q->healthy || !q->healthy()) {
+		return false;
+	}
+	gpu.base = q->registers;
+	core_ring.memory = q->ring;
+	core_scratch.memory = q->scratch;
+	ring_at = ring_sent = q->cursor;
+	gpu_queue_init();
+	/* No client, timer or return path may see a ready GPU during this fence. */
+	uint32_t fence = gpu_submit(NULL, NULL, 0, true);
+	for (unsigned i = 0; fence && i < 5000 && !hakios_gpu_done(fence); i++) {
+		sleep_us(100);
+	}
+	if (!fence || !hakios_gpu_done(fence) || !q->healthy()) {
+		printf("adreno: initial queue fence or hardware health check failed\n");
+		return false;
+	}
+	gpu_kept = true;
+	if (!HakiosGPUStart()) {
+		/* The caller will unwind the power sequence, including both streams. */
+		gpu_kept = false;
+		printf("adreno: HakiosGPU registration failed\n");
+		return false;
+	}
+	return true;
+}
+
 /* where the command processor is in its two levels of command buffers (the GPU's addresses; 0: in none) */
 void
 hakios_gpu_ib(uint64_t ib[2])
@@ -3992,6 +3969,10 @@ hakios_gpu_report(const char *why)
 	printf("adreno: gpu:   in the first command buffer at %#llx, %u words to go; in the second at %#llx, %u to go\n",
 	    (uint64_t)rd(gpu.base + CP_IB1_BASE + 4) << 32 | rd(gpu.base + CP_IB1_BASE), rd(gpu.base + CP_IB1_REM_SIZE),
 	    (uint64_t)rd(gpu.base + CP_IB2_BASE + 4) << 32 | rd(gpu.base + CP_IB2_BASE), rd(gpu.base + CP_IB2_REM_SIZE));
+	if (gpu_queue) {
+		gpu_queue->report();
+		return;
+	}
 	step = 0;
 	if (space_faulted(&core_space)) {
 		wr(smmu.base + context + SMMU_CB_FSR, SMMU_FSR_ALL);    /* so that the next one shows */
@@ -4056,7 +4037,7 @@ hakios_gpu_recover(void)
 {
 	uint32_t fence_status;
 
-	if (!gpu_kept || !gpu_recover || gpu_gx_lost) {
+	if (gpu_queue || !gpu_kept || !gpu_recover || gpu_gx_lost) {
 		return false;
 	}
 	if (gpu_recoveries >= GPU_RECOVERIES) {
@@ -4165,7 +4146,7 @@ hakios_adreno_minute(void)
 {
 	int32_t tenths[2];
 
-	if (!gpu_kept || tsens.phys == 0) {
+	if (gpu_queue || !gpu_kept || tsens.phys == 0) {
 		return;
 	}
 	need(&tsens);
@@ -4669,11 +4650,7 @@ hakios_adreno_init(void)
 	PE_parse_boot_argn("adreno_keep", &keep, sizeof(keep));
 	if (keep) {
 		if (done >= 21 && failed == 0 && core_runs) {        /* (step 22 asked for and failed: a core not to be kept) */
-			gpu_free[0].start = GPU_ADDRESSES_START;
-			gpu_free[0].size = GPU_ADDRESSES_SIZE;
-			gpu_free_count = 1;
-			bzero((void *)core_scratch.memory, 4096);
-			to_memory(core_scratch.memory, 4096);
+			gpu_queue_init();
 			PE_parse_boot_argn("gpu_exact", &gpu_exact, sizeof(gpu_exact));
 			PE_parse_boot_argn("gpu_log", &gpu_log, sizeof(gpu_log));
 			PE_parse_boot_argn("gpu_recover", &gpu_recover, sizeof(gpu_recover));
@@ -4689,7 +4666,9 @@ hakios_adreno_init(void)
 				    gpu_va >= 2 ? ", with that much again left unmapped after every buffer" : "",
 				    gpu_va);
 			}
-			HakiosGPUStart();
+			if (!HakiosGPUStart()) {
+				hakios_gpu_stop();
+			}
 			return;
 		}
 		if (!by_itself) {
