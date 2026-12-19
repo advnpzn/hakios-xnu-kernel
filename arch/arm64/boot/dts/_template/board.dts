@@ -290,6 +290,9 @@
 		//                              // step 3). Only the emulator's board goes without.
 		// qcom-restart-reason = <...>; // Optional IMEM word from qcom,msm-imem-restart_reason. Only for RAM
 		//                              // diagnostics on UEFI ports that ignore the Qualcomm reset parameter.
+		// qcom-pon-gen2-channel = <N>; // Also set the PMIC restart reason. Only for a primary Gen2 PON with
+		//                              // store-hard-reset-reason and no legacy offset, on a v5 SPMI arbiter.
+		//                              // Confirm the writable channel in a buttons=1 log before setting this.
 		// log-other-cpu;               // keep notes in the log partition while a kernel starts on another core
 		// uefi-charger;                // the firmware has Qualcomm's charger protocols: the loader reads the battery
 		//                              // through them and hands it to the kernel (feature "battery-uefi")

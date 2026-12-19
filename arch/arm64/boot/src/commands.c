@@ -412,6 +412,9 @@ fb_command(char *cmd)
 			 * msm-poweroff.c also records the bootloader request in an IMEM word.
 			 * The address comes only from the selected board, never over USB. */
 			if (ram_reboot_word(PLAT, SCREEN.base, SCREEN.width, SCREEN.height, SCREEN.stride)) {
+				if (PLAT->pon.core && !ram_pon_bootloader(&PLAT->pon)) {
+					print("PON bootloader request unconfirmed. Continuing with firmware reset.\n");
+				}
 				*(volatile uint32_t *)(uintptr_t)PLAT->qcom_restart_reason = 0x77665500;
 				__asm__ volatile("dsb sy" ::: "memory");
 			}

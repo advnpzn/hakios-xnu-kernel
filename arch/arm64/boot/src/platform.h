@@ -2,6 +2,13 @@
 /* ------------------------------------------------------------------------ */
 /* Platform description                                                     */
 
+#ifdef LOADER_RAM_ONLY
+static uint32_t pon_rd(uint64_t address) { return *(volatile uint32_t *)(uintptr_t)address; }
+static void pon_wr(uint64_t address, uint32_t v) { *(volatile uint32_t *)(uintptr_t)address = v; }
+static void pon_wait_us(void) { BS->stall(1); }
+#endif
+#include "ram_pon.h"
+
 struct platform {
 	const char *name;
 	uint64_t io_base, io_size;       /* one window covering the SoC peripherals */
@@ -19,6 +26,7 @@ struct platform {
 	uint32_t small_cores;            /* a bit for each of the slower cores, by number: "small-core" in the device tree */
 	uint64_t fb_base;                /* the framebuffer the firmware reports (GOP): it tells this device apart */
 	uint64_t qcom_restart_reason;    /* optional IMEM restart word for the RAM diagnostic loader */
+	struct ram_pon pon;              /* optional Gen2 system-reset peripheral and observed SPMI channel */
 	/*
 	 * The one partition of the phone's storage a write may reach, named "darwin": the port's own. Its
 	 * GPT entry as it was when the port was set up (the board file's storage { }); last_lba 0: the

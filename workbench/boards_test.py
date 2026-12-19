@@ -1426,6 +1426,25 @@ class Generate(Sandbox):
         self.board('\tloader {', '\tloader {\n\t\tqcom-restart-reason = <0x3ffffffc>;')
         self.assertEqual(boards.platforms_text(*boards.load()).count('.qcom_restart_reason = 0x3ffffffc,'), 1)
 
+    def test_pon_restart_requires_a_complete_v5_route_inside_the_io_window(self):
+        self.board('\tloader {', '\tloader {\n\t\tqcom-pon-gen2-channel = <9>;')
+        self.assertIn('needs qcom-restart-reason', self.problems())
+        self.assertIn('needs a v5 arbiter', self.problems())
+        self.board('\tloader {', '\tbuttons { pon = <8>; volume-up = <9>; };\n\tloader {\n'
+                   '\t\tqcom-restart-reason = <0x48065c>;')
+        self.soc('\tplatform {', '\tspmi { core = <0x400000>; cnfg = <0x500000>; observer = <0x600000>; '
+                 'channels = <0x700000>; ee = <1>; };\n\tplatform {')
+        self.assertEqual(self.problems(), '')
+        text = boards.platforms_text(*boards.load())
+        self.assertIn('.ee = 1, .channel = 9, .peripheral = 0x8', text)
+        self.soc('ee = <1>;', 'ee = <1>; bus = <1>;')
+        self.assertIn('needs a v5 arbiter', self.problems())
+        self.soc('ee = <1>; bus = <1>;', 'ee = <1>;')
+        self.soc('channels = <0x700000>;', 'channels = <0x3ff70000>;')
+        self.assertIn('outside the aligned I/O window', self.problems())
+        self.board('qcom-pon-gen2-channel = <9>;', 'qcom-pon-gen2-channel = <512>;')
+        self.assertIn('channel 0..511', self.problems())
+
     def test_user_space_gets_what_it_is_told_of_each_board(self):
         text = boards.user_boards_text(*boards.load())
         self.assertIn('\t{ "phone", 0 },', text)        # a board that says nothing of its screen: no shift

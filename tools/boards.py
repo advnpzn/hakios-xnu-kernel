@@ -179,7 +179,7 @@ BOARD_SCHEMA = {
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True)},
     'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False),
-               'qcom_restart_reason': (U64, False)},
+               'qcom_restart_reason': (U64, False), 'qcom_pon_gen2_channel': (int, False)},
     'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
@@ -918,6 +918,25 @@ def load(problems=None):
                     problems.add(rel, '[loader] qcom_restart_reason needs fb_base')
                 if address % 4 or not start <= address <= start + size - 4:
                     problems.add(rel, '[loader] qcom_restart_reason needs one aligned word in the I/O window')
+            if 'qcom_pon_gen2_channel' in data['loader']:
+                channel = data['loader']['qcom_pon_gen2_channel']
+                spmi, block = soc.get('spmi', {}), soc.get('platform', {})
+                ee = spmi.get('ee')
+                pon = data.get('buttons', {}).get('pon', 0)
+                if not data['loader'].get('qcom_restart_reason') or not 0 < pon < 4096:
+                    problems.add(rel, '[loader] qcom_pon_gen2_channel needs qcom_restart_reason and [buttons] pon')
+                if (channel >= 512 or ee is None or ee > 7 or not spmi.get('channels') or
+                        spmi.get('channel_map') or spmi.get('bus')):
+                    problems.add(rel, '[loader] qcom_pon_gen2_channel needs a v5 arbiter, ee and channel 0..511')
+                else:
+                    start = block.get('io_base', 0)
+                    end = start + block.get('io_size', 0)
+                    for key, last in [('core', 0x900 + 4 * channel), ('cnfg', 0x700 + 4 * channel),
+                                      ('observer', 0x10000 * ee + 0x80 * channel + 0x18),
+                                      ('channels', 0x10000 * channel + 0x10)]:
+                        address = spmi.get(key, 0)
+                        if address % 4 or not start <= address <= min(end, 1 << 32) - last - 4:
+                            problems.add(rel, f'[spmi] {key}: restart registers outside the aligned I/O window')
         cores = soc.get('platform', {}).get('cores')
         if isinstance(cores, int) and not 1 <= cores <= 8:
             # (the loader keeps a table of eight cores' MPIDRs, arch/arm64/boot/src/run.c, and HAKIOS's boards have eight)
@@ -1322,6 +1341,11 @@ def platforms_text(socs, boards):
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
         if 'qcom_restart_reason' in loader:
             fields.append(f'.qcom_restart_reason = {loader["qcom_restart_reason"]:#010x}')
+        if 'qcom_pon_gen2_channel' in loader:
+            spmi = socs[name]['spmi']
+            registers = ', '.join(f'.{k} = {spmi[k]:#010x}' for k in ('core', 'cnfg', 'observer', 'channels'))
+            fields.append(f'.pon = {{ {registers},\n\t\t.ee = {spmi["ee"]}, '
+                          f'.channel = {loader["qcom_pon_gen2_channel"]}, .peripheral = {board["buttons"]["pon"]:#x} }}')
         own = board.get('storage')
         if own:
             fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'
