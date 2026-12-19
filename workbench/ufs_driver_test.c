@@ -883,7 +883,8 @@ startup_reads(void)
 	/* This loader leaves answer.reserved at zero, as an older phone image
 	 * does. Missing timestamps must not be reported as measured latency. */
 	CHECK(logged("ufs-mailbox: read matched 0 unmatched 896") &&
-	    logged("ufs-mailbox: read locks 896") && !ufs_mailbox[BLOCK_OP_WRITE].locks, "old loader: %s", log_text);
+	    logged("ufs-mailbox: read locks 896") && !ufs_mailbox[BLOCK_OP_WRITE].access[OBS_ALL].locks,
+	    "old loader: %s", log_text);
 	CHECK(!name_samples && switch_samples == 2 * asked_n, "unmatched replies do not enter a timing bucket");
 }
 
@@ -896,16 +897,30 @@ mailbox_observation(void)
 	ufs_startup_deadline = 100;
 	/* Spin/delay and switched/unchanged form four disjoint buckets.
 	 * The window includes requests started before its endpoint. */
-	ufs_observe_record(s, 192, 99, false, false);
+	ufs_owner_sb = ufs_is_sb();
+	ufs_observe_record(s, 192, 99, false, false, 1000, 192, 576);
 	caller = "SpringBoardX";
-	ufs_observe_record(s, 384, 99, false, true);
+	ufs_owner_sb = ufs_is_sb();
+	ufs_observe_record(s, 384, 99, false, true, 2000, 192, 192);
 	caller = "SpringBoard";
-	ufs_observe_record(s, 576, 100, true, false);
+	ufs_owner_sb = ufs_is_sb();
+	ufs_observe_record(s, 576, 100, true, false, 3000, 192, 192);
 	caller = "kernel_task";
-	ufs_observe_record(s, 768, 101, true, true);
-	ufs_observe_record(s, ufs_mailbox_record(s, 11, 0, 1, 20, 5), 99, false, true);
-	ufs_observe_record(&ufs_mailbox[BLOCK_OP_WRITE], 960, 101, true, true);
+	ufs_owner_sb = ufs_is_sb();
+	ufs_observe_record(s, 768, 101, true, true, 4200, 192, 192);
+	ufs_observe_record(s, ufs_mailbox_record(s, 11, 0, 1, 20, 5), 99, true, true, 20, 0, 1);
+	ufs_observe_record(&ufs_mailbox[BLOCK_OP_WRITE], 960, 101, true, true, 5500, 192, 192);
+	CHECK(ufs_delay_count == 2, "history is only for matched delayed and switched requests");
+	/* This SB read waits through the last 384 ticks of the read owner
+	 * and all 960 ticks of the write owner. */
+	ufs_lock_record(s, 3816, 5736, true, true);
+	ufs_lock_record(s, 5736, 6120, false, true);
+	ufs_lock_record(s, 6120, 6504, true, false);
 	ufs_mailbox_report();
+	CHECK(logged("read SpringBoard100 locks 1 wait_us 100 max_us 100 owner_delay_switch_us 70 clipped 0 pickup_us 10 service_us 30") &&
+	    logged("read SpringBoard locks 2 wait_us 120 max_us 100 owner_delay_switch_us 70 clipped 0 pickup_us 20 service_us 40") &&
+	    logged("read first100 locks 2 wait_us 120 max_us 100 owner_delay_switch_us 70 clipped 0 pickup_us 20 service_us 40"),
+	    "wait and request phases per caller: %s", log_text);
 	CHECK(logged("read all spin 1 spin_us 10 spin_switch 1 spin_switch_us 20 delay 1 delay_us 30 delay_switch 1 delay_switch_us 40"),
 	    "all four paths: %s", log_text);
 	CHECK(logged("read first100 spin 1 spin_us 10 spin_switch 1 spin_switch_us 20 delay 0 delay_us 0 delay_switch 0") &&
@@ -922,11 +937,72 @@ mailbox_observation(void)
 	s->matched++;
 	ufs_sample_publish();
 	s->matched++;
+	s->access[OBS_STARTUP_SB].locks = 99;
 	ufs_mailbox_report();
 	lck_mtx_unlock(&ufs_lock);
 	CHECK(logged("earlier snapshot through 256 matched requests") &&
-	    logged("read matched 256 ") && !logged("read matched 257 "), "stable previous sample");
+	    logged("read matched 256 ") && !logged("read matched 257 ") &&
+	    !logged("read SpringBoard100 locks 99 "), "stable previous sample");
 	ufs_watch = NULL;
+}
+
+static void
+mailbox_history(void)
+{
+	struct ufs_mailbox_stats *s = &ufs_mailbox[BLOCK_OP_WRITE];
+	for (unsigned i = 1; i <= UFS_DELAY_HISTORY + 2; i++) ufs_delay_record(i * 10, 4);
+	uint64_t end = (UFS_DELAY_HISTORY + 2) * 10;
+	ufs_lock_record(s, 19, end, true, false);
+	ufs_lock_record(s, 20, end, false, true);
+	ufs_lock_record(s, end, end + 1, true, true);
+	CHECK(s->access[OBS_STARTUP].clipped == 1 && s->access[OBS_SB].clipped == 0,
+	    "only waits overlapping evicted history are marked");
+	CHECK(s->access[OBS_ALL].overlap == 8 * UFS_DELAY_HISTORY && !s->access[OBS_STARTUP_SB].overlap,
+	    "exact retained intervals and no overlap on a touching boundary");
+}
+
+static void
+mailbox_poll(void)
+{
+	loader("gram_ufs_poll_us=3000");
+	hakios_ufs_init();
+	ufs_timing = true;
+	ufs_poll_configure();
+	CHECK(!ufs_poll_ceiling, "other board stays at default");
+	const struct hakios_board *original = hakios_board();
+	struct hakios_board gram = *original;
+	gram.name = "gram";
+	found = &gram;
+	ufs_timing = false;
+	ufs_poll_configure();
+	CHECK(!ufs_poll_ceiling, "requires profiling");
+	ufs_timing = true;
+	boot_args = "gram_ufs_poll_us=3001";
+	ufs_poll_configure();
+	CHECK(!ufs_poll_ceiling, "reject unsupported ceiling");
+	boot_args = "gram_ufs_poll_us=3000";
+	ufs_poll_configure();
+	found = original;
+	CHECK(ufs_poll_ceiling == 3000, "opt-in ceiling");
+	ufs_startup_deadline = 100;
+	bool extended = false;
+	CHECK(!ufs_extend_poll(0, 1999, 99, &extended) && !ufs_extend_poll(0, 2000, 100, &extended) &&
+	    !ufs_extend_poll(0, 3000, 99, &extended) && !extended, "baseline, deadline, deschedule");
+	for (unsigned i = 0; i < UFS_EXTRA_BUDGET_US / 1000; i++) {
+		extended = false;
+		CHECK(ufs_extend_poll(i & 1, 2000, 98, &extended) && ufs_extend_poll(i & 1, 2999, 99, &extended),
+		    "one reservation per tail");
+		CHECK(!ufs_extend_poll(i & 1, 2500, 100, &extended), "deadline still applies");
+	}
+	extended = false;
+	CHECK(!ufs_extend_poll(0, 2000, 98, &extended) && !ufs_extend_poll(1, 2000, 98, &extended),
+	    "one shared budget across reads and writes");
+	CHECK(ufs_mailbox[0].reserved_us + ufs_mailbox[1].reserved_us == UFS_EXTRA_BUDGET_US,
+	    "no uncharged extension");
+	ufs_mailbox_report();
+	CHECK(logged("ufs-poll: read ceiling_us 3000 extended 250 before_delay 0 reserved_us 250000") &&
+	    logged("ufs-poll: write ceiling_us 3000 extended 250 before_delay 0 reserved_us 250000"),
+	    "poll charges reported");
 }
 
 static void
@@ -944,6 +1020,8 @@ mailbox_caller(void)
 	const struct ufs_observation *p = ufs_mailbox[BLOCK_OP_READ].path[OBS_STARTUP_SB];
 	CHECK(name_samples == 1 && p[1].count + p[3].count == 1 && p[1].ticks + p[3].ticks == 0,
 	    "a switched SpringBoard request in the startup window");
+	CHECK(ufs_mailbox[BLOCK_OP_READ].access[OBS_STARTUP_SB].locks == 1 && !ufs_poll_ceiling,
+	    "lock tagged to SpringBoard, no polling experiment by default");
 }
 
 static void
@@ -1001,7 +1079,8 @@ the_report(void)
 	hakios_ufs_report("now");
 	CHECK(logged("ufs: now: 0 requests") && logged("ufs: now: 0 writes into darwin, 0 bytes"), "said: %s", log_text);
 	hakios_var_save_on_return();
-	CHECK(!logged("ufs-mailbox:"), "timing stays off on an ordinary boot");
+	CHECK(!logged("ufs-mailbox:") && !logged("ufs-access:") && !logged("ufs-poll:"),
+	    "timing stays off on an ordinary boot");
 }
 
 static void
@@ -1258,6 +1337,7 @@ main(int argc, char **argv)
 		{ "startup_reads", startup_reads, 1 },
 		{ "service_clock", service_clock, 1 },
 		{ "mailbox_timings", mailbox_timings, 1 },
+		{ "mailbox_history", mailbox_history, 1 }, { "mailbox_poll", mailbox_poll, 1 },
 		{ "mailbox_observation", mailbox_observation, 1 }, { "mailbox_caller", mailbox_caller, 1 },
 	};
 

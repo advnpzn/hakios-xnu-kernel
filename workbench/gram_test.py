@@ -347,13 +347,29 @@ class Gram(unittest.TestCase):
             with patch.dict(os.environ, GRAM_EPOCH=bad), self.assertRaises(ValueError):
                 build.boot_line(self.board, 'darwin_metal')
 
+    def test_ufs_poll_requires_gram_metal_profiling(self):
+        stage = 'darwin_metal'
+        with patch.dict(os.environ, GRAM_IO_CHECK='1'):
+            with patch.dict(os.environ, GRAM_UFS_POLL_US='0'):
+                self.assertNotIn('gram_ufs_poll_us', build.boot_line(self.board, stage))
+            for value in ('2500', '3000'):
+                with patch.dict(os.environ, GRAM_UFS_POLL_US=value):
+                    self.assertIn('gram_ufs_poll_us=' + value, build.boot_line(self.board, stage).split())
+                    with self.assertRaises(ValueError):
+                        build.boot_line(self.board, 'darwin')
+                    with patch.dict(os.environ, GRAM_IO_CHECK='0'), self.assertRaises(ValueError):
+                        build.boot_line(self.board, stage)
+            for value in ('3001', '2000', '-1', '3000 ufs_write=1'):
+                with patch.dict(os.environ, GRAM_UFS_POLL_US=value), self.assertRaises(ValueError):
+                    build.boot_line(self.board, stage)
+
     def test_manual_and_timed_loaders_require_their_own_return_mode(self):
         profile = dict(configure.select('darwin_metal'), system_partition='userdata')
         for seconds in (0, 360, 900):
             parser = self.out / str(seconds)
             with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_MANUAL_BOOT=str(int(seconds == 0)),
                             GRAM_USTACKS='lsd,SpringBoard',
-                            GRAM_IO_CHECK='1', GRAM_EPOCH='1800000000'):
+                            GRAM_IO_CHECK='1', GRAM_UFS_POLL_US='3000', GRAM_EPOCH='1800000000'):
                 line = build.boot_line(self.board, 'darwin_metal')
                 self.assertIn('epoch=1800000000', line.split())
                 self.assertIn('membench=2', line.split())

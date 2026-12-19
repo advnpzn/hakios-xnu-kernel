@@ -374,10 +374,11 @@ ufs_page_wrong(void)
  * Use short timed waits through the normal 4 MiB window, then back off.
  * Enforce the timeout by elapsed time, independent of wakeup granularity.
  */
+#define UFS_POLL_US 2000u
 static uint32_t
 ufs_sleep_us(uint64_t elapsed_us)
 {
-	if (elapsed_us < 2000) return 0;
+	if (elapsed_us < UFS_POLL_US) return 0;
 	if (elapsed_us < 12000) return 125;
 	return 1000;
 }
@@ -395,13 +396,113 @@ enum ufs_observe_scope { OBS_ALL, OBS_STARTUP, OBS_SB, OBS_STARTUP_SB, OBS_SCOPE
 struct ufs_observation {
 	uint64_t count, ticks;
 };
+struct ufs_access {
+	uint64_t locks, wait, max_wait, overlap, clipped;
+	uint64_t pickup, service;
+};
 static struct ufs_mailbox_stats {
-	uint64_t locks, lock_ticks, max_lock;
 	uint64_t matched, unmatched, pickup, service, observe;
 	uint64_t max_pickup, max_service, max_observe;
 	uint64_t usb_posts, usb_pickup;
+	uint64_t extended, extended_answered, reserved_us;
+	struct ufs_access access[OBS_SCOPES];
 	struct ufs_observation path[OBS_SCOPES][4];
 } ufs_mailbox[2];
+
+/* Opt-in Gram experiment. The standard 2 ms poll covers most requests.
+ * A 1 MiB read takes about 2.6 ms on this loader. Only extend a poll
+ * that actually reaches the tail, never across the startup deadline.
+ * Charge its entire extension up front even on an early reply or
+ * deschedule. This bounds extra polling across both directions without
+ * changing preemption, backoff after the ceiling, or the I/O timeout. */
+#define UFS_EXTRA_BUDGET_US 500000u
+static uint32_t ufs_poll_ceiling;
+
+static void
+ufs_poll_configure(void)
+{
+	uint32_t value = 0;
+	/* gram_ufs_poll_us=2500 or 3000 extends the Gram initial poll in microseconds for the first 100 seconds after the storage benchmark, with a shared 500 ms extra budget. */
+	if (ufs_timing && UFS_OWN && !strcmp(hakios_board()->name, "gram") &&
+	    PE_parse_boot_argn("gram_ufs_poll_us", &value, sizeof(value)) &&
+	    (value == 2500 || value == 3000)) {
+		ufs_poll_ceiling = value;
+	}
+}
+
+static bool
+ufs_extend_poll(uint32_t op, uint64_t elapsed_us, uint64_t now, bool *extended)
+{
+	if (elapsed_us < UFS_POLL_US || elapsed_us >= ufs_poll_ceiling || now >= ufs_startup_deadline) return false;
+	if (!*extended) {
+		uint32_t extra = ufs_poll_ceiling - UFS_POLL_US;
+		if (ufs_mailbox[0].reserved_us + ufs_mailbox[1].reserved_us + extra > UFS_EXTRA_BUDGET_US) return false;
+		ufs_mailbox[op].reserved_us += extra;
+		ufs_mailbox[op].extended++;
+		*extended = true;
+	}
+	return true;
+}
+
+/* Under ufs_lock. Match a wait against *other* owners' completed
+ * observation intervals, across reads and writes. Only retain the
+ * delay+switch path. Truncation is explicit; overlapping waiters may
+ * count the same interval, so this is thread time, not elapsed time. */
+#define UFS_DELAY_HISTORY 32u
+static struct ufs_interval {
+	uint64_t start, end;
+} ufs_delays[UFS_DELAY_HISTORY];
+static uint64_t ufs_delay_count, ufs_evicted_end;
+static bool ufs_owner_sb;
+
+static void
+ufs_delay_record(uint64_t observed, uint64_t ticks)
+{
+	if (!ticks) return;
+	struct ufs_interval *d = &ufs_delays[ufs_delay_count++ % UFS_DELAY_HISTORY];
+	ufs_evicted_end = d->end;
+	d->start = observed - ticks;
+	d->end = observed;
+}
+
+static bool
+ufs_in_scope(unsigned scope, bool early, bool sb)
+{
+	if ((scope == OBS_STARTUP || scope == OBS_STARTUP_SB) && !early) return false;
+	if ((scope == OBS_SB || scope == OBS_STARTUP_SB) && !sb) return false;
+	return true;
+}
+
+static void
+ufs_lock_record(struct ufs_mailbox_stats *s, uint64_t start, uint64_t end, bool early, bool sb)
+{
+	uint64_t ticks = end - start, overlap = 0;
+	for (unsigned i = 0; i < UFS_DELAY_HISTORY && i < ufs_delay_count; ++i) {
+		const struct ufs_interval *d = &ufs_delays[(ufs_delay_count - 1 - i) % UFS_DELAY_HISTORY];
+		if (d->end <= start) break;
+		/* The prior owner's interval ended before this acquisition. */
+		overlap += d->end - (d->start > start ? d->start : start);
+	}
+	for (unsigned i = 0; i < OBS_SCOPES; ++i) {
+		if (!ufs_in_scope(i, early, sb)) continue;
+		struct ufs_access *a = &s->access[i];
+		a->locks++;
+		a->wait += ticks;
+		if (ticks > a->max_wait) a->max_wait = ticks;
+		a->overlap += overlap;
+		if (start < ufs_evicted_end) a->clipped++;
+	}
+}
+
+/* Identify the actual submitting process, never the putative source
+ * of queued work on a kernel thread. Include a byte past the name. */
+static bool
+ufs_is_sb(void)
+{
+	char name[sizeof("SpringBoard") + 1];
+	proc_selfname(name, sizeof(name));
+	return strcmp(name, "SpringBoard") == 0;
+}
 
 /* Return can overlap another caller holding ufs_lock. Publish occasional
  * completed snapshots under their own try-lock. Neither side ever waits
@@ -432,14 +533,15 @@ ufs_counter(void)
 static void
 ufs_mailbox_lock(uint32_t op)
 {
+	/* No user callers during the benchmark. One lookup per acquisition,
+	 * before timing the wait and outside the mailbox critical section. */
+	bool sb = ufs_timing && ufs_startup_deadline && ufs_is_sb();
+	bool early = ufs_timing && mach_absolute_time() < ufs_startup_deadline;
 	uint64_t start = ufs_timing ? ufs_counter() : 0;
 	lck_mtx_lock(&ufs_lock);
 	if (ufs_timing) {
-		struct ufs_mailbox_stats *s = &ufs_mailbox[op];
-		uint64_t ticks = ufs_counter() - start;
-		s->locks++;
-		s->lock_ticks += ticks;
-		if (ticks > s->max_lock) s->max_lock = ticks;
+		ufs_owner_sb = sb;
+		ufs_lock_record(&ufs_mailbox[op], start, ufs_counter(), early, sb);
 	}
 }
 
@@ -473,20 +575,17 @@ ufs_mailbox_record(struct ufs_mailbox_stats *s, uint64_t posted, uint32_t picked
 }
 
 static void
-ufs_observe_record(struct ufs_mailbox_stats *s, uint64_t observe, uint64_t started, bool delayed, bool switched)
+ufs_observe_record(struct ufs_mailbox_stats *s, uint64_t observe, uint64_t started, bool delayed, bool switched,
+    uint64_t observed, uint64_t pickup, uint64_t service)
 {
 	if (observe == UINT64_MAX) return;  /* no matched timestamp */
-	/* The submitting process only. Queued work in another thread is
-	 * charged to its actual caller, without inferring the original app.
-	 * One extra byte distinguishes a longer name with this prefix. */
-	char name[sizeof("SpringBoard") + 1];
-	proc_selfname(name, sizeof(name));
-	bool sb = strcmp(name, "SpringBoard") == 0;
+	if (delayed && switched) ufs_delay_record(observed, observe);
 	bool early = started < ufs_startup_deadline;
 	unsigned path = (delayed ? 2 : 0) + (switched ? 1 : 0);
 	for (unsigned i = 0; i < OBS_SCOPES; ++i) {
-		if ((i == OBS_STARTUP || i == OBS_STARTUP_SB) && !early) continue;
-		if ((i == OBS_SB || i == OBS_STARTUP_SB) && !sb) continue;
+		if (!ufs_in_scope(i, early, ufs_owner_sb)) continue;
+		s->access[i].pickup += pickup;
+		s->access[i].service += service;
 		s->path[i][path].count++;
 		s->path[i][path].ticks += observe;
 	}
@@ -545,7 +644,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		return EIO;
 	}
 	uint64_t prior = 0, posted = 0, switches = 0;
-	bool delayed = false;
+	bool delayed = false, extended = false;
 	uint32_t stage = 0;
 	if (ufs_timing) {
 		prior = ufs_page->answer.ticks;
@@ -560,7 +659,8 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	while (ufs_page->answer.answered != seq) {
 		uint64_t us;
 
-		absolutetime_to_nanoseconds(mach_absolute_time() - started, &us);
+		uint64_t now = mach_absolute_time();
+		absolutetime_to_nanoseconds(now - started, &us);
 		us /= 1000;
 		if (us >= UFS_TIMEOUT_MS * 1000ull) {
 			/* no answer: the loader is gone or stuck; nothing more is asked of it */
@@ -572,6 +672,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 			return EIO;
 		}
 		uint32_t pause = ufs_sleep_us(us);
+		if (pause && ufs_poll_ceiling && ufs_extend_poll(op, us, now, &extended)) pause = 0;
 		if (pause) {
 			delayed = true;
 			delay_for_interval(pause, NSEC_PER_USEC);
@@ -597,9 +698,12 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		return EIO;
 	}
 	if (ufs_timing) {
-		uint64_t observe = ufs_mailbox_record(&ufs_mailbox[op], posted, ufs_page->answer.reserved,
-		    ufs_page->answer.ticks - prior, observed, stage);
-		ufs_observe_record(&ufs_mailbox[op], observe, started, delayed, switched);
+		if (extended && !delayed) ufs_mailbox[op].extended_answered++;
+		uint32_t picked_up = ufs_page->answer.reserved;
+		uint64_t service = ufs_page->answer.ticks - prior;
+		uint64_t observe = ufs_mailbox_record(&ufs_mailbox[op], posted, picked_up, service, observed, stage);
+		ufs_observe_record(&ufs_mailbox[op], observe, started, delayed, switched,
+		    observed, picked_up - (uint32_t)posted, service);
 		ufs_sample_publish();
 	}
 	if (op == BLOCK_OP_WRITE) {
@@ -1526,6 +1630,10 @@ ufs_mailbox_report(void)
 	for (unsigned i = 0; i < 2; ++i) {
 		const char *op = i == BLOCK_OP_WRITE ? "write" : "read";
 		const struct ufs_mailbox_stats *s = &snapshot[i];
+		if (ufs_poll_ceiling) {
+			hakios_say("ufs-poll: %s ceiling_us %u extended %llu before_delay %llu reserved_us %llu\n",
+			    op, ufs_poll_ceiling, s->extended, s->extended_answered, s->reserved_us);
+		}
 		hakios_say("ufs-mailbox: %s matched %llu unmatched %llu pickup_us %llu service_us %llu observe_us %llu\n",
 		    op, s->matched, s->unmatched, ufs_loader_ns(s->pickup) / 1000,
 		    ufs_loader_ns(s->service) / 1000, ufs_loader_ns(s->observe) / 1000);
@@ -1533,11 +1641,18 @@ ufs_mailbox_report(void)
 		    "usb_posts %llu usb_pickup_us %llu\n", op, ufs_loader_ns(s->max_pickup) / 1000,
 		    ufs_loader_ns(s->max_service) / 1000, ufs_loader_ns(s->max_observe) / 1000,
 		    s->usb_posts, ufs_loader_ns(s->usb_pickup) / 1000);
+		const struct ufs_access *all = &s->access[OBS_ALL];
 		hakios_say("ufs-mailbox: %s locks %llu lock_wait_us %llu max_lock_wait_us %llu\n",
-		    op, s->locks, ufs_loader_ns(s->lock_ticks) / 1000, ufs_loader_ns(s->max_lock) / 1000);
+		    op, all->locks, ufs_loader_ns(all->wait) / 1000, ufs_loader_ns(all->max_wait) / 1000);
 		/* Each line partitions its own scope. Scopes overlap. */
 		static const char *const scope[OBS_SCOPES] = { "all", "first100", "SpringBoard", "SpringBoard100" };
 		for (unsigned j = 0; j < OBS_SCOPES; ++j) {
+			const struct ufs_access *a = &s->access[j];
+			hakios_say("ufs-access: %s %s locks %llu wait_us %llu max_us %llu owner_delay_switch_us %llu "
+			    "clipped %llu pickup_us %llu service_us %llu\n", op, scope[j], a->locks,
+			    ufs_loader_ns(a->wait) / 1000, ufs_loader_ns(a->max_wait) / 1000,
+			    ufs_loader_ns(a->overlap) / 1000, a->clipped,
+			    ufs_loader_ns(a->pickup) / 1000, ufs_loader_ns(a->service) / 1000);
 			const struct ufs_observation *p = s->path[j];
 			hakios_say("ufs-observe: %s %s spin %llu spin_us %llu spin_switch %llu spin_switch_us %llu "
 			    "delay %llu delay_us %llu delay_switch %llu delay_switch_us %llu\n", op, scope[j],
@@ -2427,7 +2542,10 @@ hakios_ufs_init(void)
 		ufs_timing = check == 2;
 		ufs_bench(check == 2);
 		/* The first 100 seconds of startup exclude benchmark traffic. */
-		if (ufs_timing) clock_interval_to_deadline(100, NSEC_PER_SEC, &ufs_startup_deadline);
+		if (ufs_timing) {
+			clock_interval_to_deadline(100, NSEC_PER_SEC, &ufs_startup_deadline);
+			ufs_poll_configure();
+		}
 		if (check != 2) loader_return();
 	}
 	check = 0;

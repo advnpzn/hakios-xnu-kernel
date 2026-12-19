@@ -297,6 +297,27 @@ during the request. The scopes overlap. The first 100 seconds exclude
 the benchmark, and SpringBoard covers only direct submissions. A switch
 can happen before completion, so these totals cannot measure time off CPU.
 
+`ufs-access` reports mailbox lock wait, maximum wait, pickup and firmware
+service in microseconds by caller and direction. The first 100 seconds
+include lock attempts and submitted requests according to their own start
+times. One acquisition can serve several requests. `owner_delay_switch_us`
+is the part of the wait overlapping earlier holders' observation intervals
+when they both requested a delay and switched threads. Reads and writes
+share this lock. Concurrent waiters can count the same interval, so the
+sum describes waiting threads. A nonzero `clipped` counts waits that reach
+beyond the 32 retained intervals and makes the overlap a lower bound.
+These figures exclude the separate write serialization mutex.
+
+For a comparison, keep `GRAM_IO_CHECK=1` and use the normal 2000 µs poll
+first. On `darwin_metal`, set `GRAM_UFS_POLL_US=3000` for the second run.
+The experiment also accepts 2500. It leaves the benchmark unchanged.
+Only requests still outstanding at 2000 µs during the next 100 seconds can
+extend polling. Each extension reserves its full extra interval from a
+shared 500 ms allowance. The `ufs-poll` lines show reservations and how
+many requests finished before entering timed waits. Preemption, backoff
+after the ceiling, timeout and write verification stay in effect. Omit
+the setting or use zero to restore standard polling.
+
 The I/O check also runs the concurrent memory benchmark, samples
 per-core load every five seconds, requests UFS and DDR clock readings,
 groups neighboring APFS reads, and estimates distinct bundle metadata opens.

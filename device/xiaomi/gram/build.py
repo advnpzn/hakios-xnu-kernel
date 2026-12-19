@@ -151,6 +151,9 @@ def manual_boot(stage):
 def boot_line(board, stage='first'):
     """Keep a single device description. Enable each trial only in its boot arguments."""
     require(stage in STAGES, 'unknown diagnostic stage')
+    poll = os.environ.get('GRAM_UFS_POLL_US', '0')
+    require(poll == '0' or (poll in ('2500', '3000') and stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1'),
+            'GRAM_UFS_POLL_US must be 0 or, for darwin_metal with GRAM_IO_CHECK=1, 2500 or 3000')
     args = defconfig.arguments(PRODUCT['default_defconfig'])
     required = {'rd=md0', 'vtimer_intid=19', 'fbwidth=0', 'fbheight=0', 'bootcpu=7',
                 'ufs=0', 'rtc=0', 'cpufreq=0', 'thermal=1', 'loader_return_after=14'}
@@ -191,6 +194,8 @@ def boot_line(board, stage='first'):
             args['apfs_cheap'] = 'apfs_cheap=0'
         if stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1':
             args['ufs_bench'] = 'ufs_bench=2'
+            if poll != '0':
+                args['gram_ufs_poll_us'] = 'gram_ufs_poll_us=' + poll
             args['membench'] = 'membench=2'
             args['cpuload'] = 'cpuload=5000'
             args['apfs_bundles'] = 'apfs_bundles=1'
