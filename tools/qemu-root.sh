@@ -47,6 +47,9 @@ while [ "$#" -gt 0 ]; do
 			disk=--disk-metal
 		fi
 		if [ "$disk" = --disk-metal ]; then flags+=(-DCONSOLE_DISK_METAL); fi
+		if [ "$disk" = --disk-metal ] && [ "$metal_probe" = 0 ] && [ -f "$metadata/fw/ft8756.bin" ]; then
+			flags+=(-DCONSOLE_GRAM_DISPLAY)
+		fi
 		if [ "$disk" = --disk-metal ] && [ "$metal_probe" = 0 ] && [ -f "$metadata/metal_hardware" ]; then
 			flags+=(-DCONSOLE_METAL_HARDWARE)
 		fi
@@ -122,6 +125,10 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 		if [ "$metal_probe" = 0 ] && [ -f "$metadata/fw/ft8756.bin" ]; then
 			test ! -L "$metadata/fw/ft8756.bin" || exit 2
 			install -m 644 "$metadata/fw/ft8756.bin" "$W/root/fw/"
+			for f in libhakios-backlight.dylib libhakios-brightness.dylib; do
+				test -s "$metadata/$f" && test ! -L "$metadata/$f" || exit 2
+				install -m 755 "$metadata/$f" "$W/root/lib/"
+			done
 		fi
 		install -m 755 "$metadata/ArcturusEngine" "$bundle/ArcturusEngine"
 		install -m 644 "$metadata/Info.plist" "$bundle/Info.plist"

@@ -385,6 +385,23 @@ mount_metal(void)
 	           MNT_RDONLY, (long)ARCTURUS, 0, 0));
 }
 
+#ifdef CONSOLE_GRAM_DISPLAY
+/* Match root26-darwin.sh's display clients. The small read-only image
+ * stays mounted at PREBOOT after the System volume takes over. */
+static int
+gram_display(void)
+{
+	static const char key[] = "kern.exec_inject";
+	static const char display[] =
+	    PREBOOT "/lib/libhakios-backlight.dylib SpringBoard;"
+	    PREBOOT "/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences";
+	if (!ok("display configuration", syscall6(SYS_sysctlbyname, (long)key, sizeof(key) - 1,
+	    0, 0, (long)display, sizeof(display)))) return 0;
+	say("storage: Gram display mode and brightness clients configured\n");
+	return 1;
+}
+#endif
+
 /* Firmware, a real offscreen draw and the IOKit service must all succeed.
  * A late GPU must never change Metal discovery after launchd has started. */
 static void
@@ -452,6 +469,12 @@ storage_boot(void)
 	}
 	if (virt) say("storage: QEMU, read-only virtio disk and volatile Data\n");
 	if (populate_data() && (virt || seed_var())) {
+#ifdef CONSOLE_GRAM_DISPLAY
+		if (virt || !same(board, "gram") || !gram_display()) {
+			say("storage: firmware preflight stopped\n");
+			return;
+		}
+#endif
 #ifdef CONSOLE_DISK_METAL
 		enable_metal();
 #endif

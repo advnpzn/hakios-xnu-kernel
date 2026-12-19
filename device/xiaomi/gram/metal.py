@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import struct
+import subprocess
 import zlib
 
 from configure import require
@@ -36,20 +38,15 @@ def preflight(source):
     return data
 
 
-def check_bundle(binary, plist):
-    """Check native arm64e, iOS platform, linker output and the actual plug-in entry points.
+def check_native(binary, expected_kind):
+    """Check the native arm64e ABI and iOS linker output.
 
     A code signature load command is a packaging check only. Trust is decided by the OS.
     """
-    info = plistlib.loads(plist)
-    require(isinstance(info, dict) and all(info.get(k) == v for k, v in (
-        ('CFBundleExecutable', 'ArcturusEngine'), ('CFBundleIdentifier', 'org.arcturus.engine'),
-        ('CFBundlePackageType', 'BNDL'), ('NSPrincipalClass', 'ArcturusDevice'),
-        ('CFBundleSupportedPlatforms', ['iPhoneOS']))), 'unexpected Arcturus plug-in metadata')
-    require(32 <= len(binary) <= 24 << 20, 'invalid Arcturus binary size')
+    require(32 <= len(binary) <= 24 << 20, 'invalid Mach-O binary size')
     magic, cpu, subtype, kind, count, size = struct.unpack_from('<6I', binary)
-    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0x80000002, 8),
-            'expected a native arm64e MH_BUNDLE')
+    require((magic, cpu, subtype, kind) == (0xfeedfacf, 0x0100000c, 0x80000002, expected_kind),
+            'unexpected Mach-O type or arm64e architecture')
     pos, end = 32, 32 + size
     require(end <= len(binary) and 3 <= count <= size // 8, 'invalid Mach-O command table')
     seen = set()
@@ -67,6 +64,43 @@ def check_bundle(binary, plist):
                 require(offset >= end and 0 < length_data <= len(binary) - offset, 'invalid link-edit range')
         pos += length
     require(pos == end and len(seen) == 3, 'missing iOS build version, signature or chained fixups')
+
+
+def build_display(directory, env):
+    """Build the two shared display libraries with Arcturus's native arm64e toolchain."""
+    source = Path(__file__).resolve().parents[3] / 'components/brightness'
+    theos = Path(env['THEOS'])
+    tools = theos / 'toolchain/linux/iphone/bin'
+    sdk = env.get('DARWIN_SDK') or theos / 'sdks/iPhoneOS16.5.sdk'
+    linker = env.get('DARWIN_LD') or tools / 'ld'
+    ldid = env.get('LDID') or shutil.which('ldid', path=env.get('PATH')) or tools / 'ldid'
+    compiler = Path(env['XNUDEPS']) / 'host/bin/xnu-clang'
+    flags = [compiler, '-arch', 'arm64e', '-isysroot', sdk, '-O1', '-mios-version-min=16.0',
+             f'--ld-path={linker}', '-fblocks', '-dynamiclib', '-framework', 'CoreFoundation', '-lobjc']
+    hashes = {}
+    for module in ('backlight', 'brightness'):
+        name = f'libhakios-{module}.dylib'
+        output = directory / name
+        install = '/private/preboot/lib/' + name
+        options = ['-DHAKIOS_NATIVE_IDLE=1'] if module == 'backlight' else []
+        subprocess.run([*flags, *options, '-install_name', install, source / f'inject_{module}.c',
+                        '-o', output], env=env, check=True)
+        subprocess.run([ldid, '-S', output], env=env, check=True)
+        binary = output.read_bytes()
+        check_native(binary, 6)  # MH_DYLIB
+        require(install.encode() + b'\0' in binary, 'wrong install name for ' + name)
+        hashes['lib/' + name] = hashlib.sha256(binary).hexdigest()
+    return hashes
+
+
+def check_bundle(binary, plist):
+    """Check the Arcturus bundle metadata and plug-in entry points."""
+    info = plistlib.loads(plist)
+    require(isinstance(info, dict) and all(info.get(k) == v for k, v in (
+        ('CFBundleExecutable', 'ArcturusEngine'), ('CFBundleIdentifier', 'org.arcturus.engine'),
+        ('CFBundlePackageType', 'BNDL'), ('NSPrincipalClass', 'ArcturusDevice'),
+        ('CFBundleSupportedPlatforms', ['iPhoneOS']))), 'unexpected Arcturus plug-in metadata')
+    check_native(binary, 8)  # MH_BUNDLE
     for marker in (b'Adreno 618', b'_OBJC_CLASS_$_ArcturusDevice', b'_IOServiceOpen',
                    b'_arcturus_engine_open', b'_air_to_nir', b'_ir3_compiler_create'):
         require(marker + b'\0' in binary, f'missing A618 component {marker.decode()}')

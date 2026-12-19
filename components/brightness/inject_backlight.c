@@ -19,7 +19,8 @@
  * screen dims and goes dark some ten seconds after the last touch. On this phone that came seconds after
  * the first frame (the user interface takes minutes to come up), and the panel cannot really dim. Every
  * timeout of -[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:] (dim, sleep) is a day longer:
- * the screen stays lit until the side button turns it off.
+ * the screen stays lit until the side button turns it off. Builds for panels with
+ * working dimming define HAKIOS_NATIVE_IDLE and leave the system timer alone.
  *
  * The panel follows the display mode as well, through the kernel's backlight (hw.backlight.power,
  * Documentation/backlight.md): a mode named Off makes the panel dark when its ramp is over, one with Dim in
@@ -51,7 +52,9 @@ typedef CFStringRef (*mode_name_fn)(long long);
 static transition_fn original_transition;
 static mode_name_fn mode_name;
 static bool trace;
+#ifndef HAKIOS_NATIVE_IDLE
 static timeout_fn original_timeout;
+#endif
 static SEL complete_sel;
 
 static void
@@ -228,6 +231,7 @@ mode_name_init(void)
 	}
 }
 
+#ifndef HAKIOS_NATIVE_IDLE
 static double
 timeout(id self, SEL selector, double base)
 {
@@ -252,6 +256,7 @@ idle_timer_init(void)
 	method_setImplementation(m, (IMP)timeout);
 	say("hakios: SpringBoard: the idle timer dims and sleeps a day later\n");
 }
+#endif
 
 __attribute__((constructor)) static void
 backlight_init(void)
@@ -262,7 +267,9 @@ backlight_init(void)
 	Method done;
 	char types[32] = "?", done_types[32] = "?", line[256];
 
+#ifndef HAKIOS_NATIVE_IDLE
 	idle_timer_init();
+#endif
 	mode_name_init();
 	complete_sel = sel_registerName("didCompleteTransitionToDisplayMode:withError:");
 	done = interface ? class_getInstanceMethod(interface, complete_sel) : NULL;

@@ -181,6 +181,7 @@ def boot_line(board, stage='first'):
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'
             args['metal_fps'] = 'metal_fps=draws,mainpass'
+            args['bl_trace'] = 'bl_trace=1'
         sample = os.environ.get('GRAM_USTACKS', '')
         if sample:
             names = sample.split(',')
@@ -196,6 +197,10 @@ def boot_line(board, stage='first'):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=0')
                 elif first_boot(stage):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=14')
+            elif manual_boot(stage):
+                # A single UI process can restart between minute samples.
+                args.update(at='ustacks_at=40', interval='ustacks_ms=5000', snapshots='ustacks_count=0',
+                            cpu='cputop=20')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
@@ -398,6 +403,7 @@ def console_root(env, dest, profile, board):
                     '--native-arm64e', log=dest / 'arcturus.log')
                 plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
                 profile['metal'] = metal.stage(Path(tmp), files, plist, shaders, env.get('GRAM_METAL_SEED'))
+                profile['metal']['sha256'].update(metal.build_display(Path(tmp), env))
                 if env.get('GRAM_METAL_CHECK') == '1':
                     probe = (Path(tmp) / 'metal_hardware').read_bytes()
                     profile['metal']['hardware_check'] = metal.hardware_check(probe)

@@ -184,6 +184,13 @@ runs from volatile controller memory. The power and volume keys and
 PM6150 WLED brightness control are enabled, with an initial level of
 600 on the driver's 0 to 1000 scale.
 
+The Huaxing Metal build also packages HakiOS's display-mode and brightness
+libraries on the private RAM root. It uses the same clients as the Darwin
+image builder. The mode bridge goes to SpringBoard. The brightness bridge
+goes to SpringBoard, backboardd and Preferences. This panel supports
+dimming, so the Gram build keeps the system idle timer. The hardware
+check requests brightness traces with `bl_trace=1`.
+
 The GPU shares system RAM. The IOVA window describes addresses available
 for mappings. It does not reserve that much RAM on startup. Live allocations,
 cached buffers, command rings and surfaces contribute to actual memory use.
@@ -217,7 +224,9 @@ rebooting. XNU syncs Data and stops the GPU on this path. This build uses
 The touch queue still delivers contacts. The software
 watchdog, kernel heartbeat and cooling checks still apply. After 180 seconds
 without a host command the loader requests an orderly return. With multiple
-`GRAM_USTACKS` targets, sampling continues once a minute. With
+`GRAM_USTACKS` targets, sampling continues once a minute. With one
+target it samples every five seconds starting at 40 seconds, to follow
+short-lived processes across restarts. With
 `GRAM_IO_CHECK=1`, the live log includes sampled bundle counts.
 
 Give a phone with persistent Data a stable unit identity. Run

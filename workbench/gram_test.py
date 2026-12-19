@@ -303,9 +303,14 @@ class Gram(unittest.TestCase):
 
     def test_metal_hardware_check(self):
         with patch.dict(os.environ, GRAM_METAL_CHECK='1'):
+            self.assertIn('bl_trace=1', build.boot_line(self.board, 'darwin_metal').split())
+            self.assertNotIn('bl_trace=1', build.boot_line(self.board, 'darwin').split())
             self.assertIn('metal_fps=draws,mainpass', build.boot_line(self.board, 'darwin_metal').split())
             self.assertNotIn('metal_fps=', build.boot_line(self.board, 'darwin'))
         self.assertNotIn('metal_fps=', build.boot_line(self.board, 'darwin_metal'))
+        with patch.dict(os.environ, GRAM_USTACKS='SpringBoard', GRAM_MANUAL_BOOT='1'):
+            args = build.boot_line(self.board, 'darwin_metal').split()
+            self.assertTrue({'ustacks_count=0', 'ustacks_at=40', 'ustacks_ms=5000'} <= set(args))
         with patch.dict(os.environ, GRAM_USTACKS='backboardd'):
             self.assertIn('ustacks=backboardd', build.boot_line(self.board, 'darwin_metal').split())
             self.assertNotIn('ustacks=', build.boot_line(self.board, 'first'))
