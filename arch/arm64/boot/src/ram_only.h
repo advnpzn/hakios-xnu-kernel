@@ -8,6 +8,9 @@
 #if defined(RAM_STORAGE_FIRST_BOOT) && !defined(RAM_STORAGE_METAL)
 #error The first-boot window requires the supervised Metal loader.
 #endif
+#if defined(RAM_STORAGE_MANUAL) && (!defined(RAM_STORAGE_METAL) || defined(RAM_STORAGE_FIRST_BOOT))
+#error Manual return requires its own supervised Metal loader.
+#endif
 /*
  * Only for bring-up. The board and geometry come from the selected package.
  * A common framebuffer cannot distinguish devices with the same UEFI layout.
@@ -58,6 +61,9 @@ ram_storage_args(const char *line)
 #ifdef RAM_STORAGE_METAL
 	unsigned gauge = 0, thermal = 0, seconds = 0, watchdog = 0, driverkit = 0, trace = 0, clients = 0, strict = 0;
 	unsigned luma = 0, timing = 0, dvfs = 0, bench = 0;
+#ifdef RAM_STORAGE_MANUAL
+	unsigned cooling = 0;
+#endif
 #endif
 #endif
 	if (!line) return 0;
@@ -96,8 +102,14 @@ ram_storage_args(const char *line)
 			if (!TOKEN_IS("battery=2") || gauge++) return 0;
 		} else if (starts_with(line, "thermal=")) {
 			if (!TOKEN_IS("thermal=1") || thermal++) return 0;
+#ifdef RAM_STORAGE_MANUAL
+		} else if (starts_with(line, "th_board=")) {
+			if (!TOKEN_IS("th_board=1") || cooling++) return 0;
+#endif
 		} else if (starts_with(line, "loader_return_after=")) {
-#ifdef RAM_STORAGE_FIRST_BOOT
+#ifdef RAM_STORAGE_MANUAL
+			if (!TOKEN_IS("loader_return_after=0") || seconds++) return 0;
+#elif defined(RAM_STORAGE_FIRST_BOOT)
 			if (!TOKEN_IS("loader_return_after=900") || seconds++) return 0;
 #else
 			if (!TOKEN_IS("loader_return_after=360") || seconds++) return 0;
@@ -143,6 +155,9 @@ ram_storage_args(const char *line)
 	if (!gpu || !adsp || !sound || !wifi) return 0;
 #ifdef RAM_STORAGE_METAL
 	if (!metal || !clients || !strict || !gauge || !thermal || !seconds || !watchdog || !driverkit || !trace) return 0;
+#ifdef RAM_STORAGE_MANUAL
+	if (!cooling) return 0;
+#endif
 #endif
 #endif
 	return ufs && root && writes == RAM_STORAGE_WRITES &&

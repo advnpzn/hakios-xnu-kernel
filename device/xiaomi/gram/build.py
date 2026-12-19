@@ -131,6 +131,14 @@ def first_boot(stage):
     return choice == '1'
 
 
+def manual_boot(stage):
+    choice = os.environ.get('GRAM_MANUAL_BOOT', '0')
+    require(choice in ('0', '1') and (choice == '0' or
+            (stage == METAL_STAGE and not first_boot(stage))),
+            'GRAM_MANUAL_BOOT=1 requires darwin_metal without GRAM_FIRST_BOOT')
+    return choice == '1'
+
+
 def boot_line(board, stage='first'):
     """Keep a single device description. Enable each trial only in its boot arguments."""
     require(stage in STAGES, 'unknown diagnostic stage')
@@ -143,7 +151,9 @@ def boot_line(board, stage='first'):
     # phone_first includes debug. Keep the timed console on diagnostic boots,
     # but avoid tracing failed syscalls or scrolling the panel during iOS startup.
     args['systrace'] = 'systrace=0'
-    if first_boot(stage):
+    if manual_boot(stage):
+        args['loader_return_after'] = 'loader_return_after=0'
+    elif first_boot(stage):
         args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
@@ -181,7 +191,9 @@ def boot_line(board, stage='first'):
             if len(names) > 1:
                 args.update(at='ustacks_at=75', interval='ustacks_ms=30000', snapshots='ustacks_count=10',
                             cpu='cputop=20')
-                if first_boot(stage):
+                if manual_boot(stage):
+                    args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=0')
+                elif first_boot(stage):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=14')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
@@ -223,7 +235,9 @@ def loader_flags(profile):
             extra += ('-DRAM_STORAGE_METAL=1',)
             if os.environ.get('GRAM_IO_CHECK') == '1':
                 extra += ('-DRAM_STORAGE_CLOCKS=1',)
-            if first_boot(profile['stage']):
+            if manual_boot(profile['stage']):
+                extra += ('-DRAM_STORAGE_MANUAL=1',)
+            elif first_boot(profile['stage']):
                 extra += ('-DRAM_STORAGE_FIRST_BOOT=1',)
     if profile['stage'] in RADIO_STAGES:
         stage, seconds = RADIO_STAGES[profile['stage']]

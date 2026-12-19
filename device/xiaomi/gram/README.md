@@ -207,6 +207,17 @@ Its loader accepts only a 900-second timer. Keep the same battery and
 temperature monitoring throughout. Omit the variable and rebuild for
 subsequent boots. The normal loader rejects the longer interval.
 
+For a supervised session with no elapsed time limit, build the private
+`darwin_metal` image with `GRAM_MANUAL_BOOT=1` and omit `GRAM_FIRST_BOOT`.
+This loader alone requires `loader_return_after=0`. Keep polling the loader
+over USB, monitor board, battery and die temperatures and request `oem stop`
+through the same client when finished. Wait for the returned result before
+rebooting. XNU syncs Data and stops the GPU on this path. The software
+watchdog, kernel heartbeat and cooling checks still apply. After 180 seconds
+without a host command the loader requests an orderly return. With multiple
+`GRAM_USTACKS` targets, sampling continues once a minute. With
+`GRAM_IO_CHECK=1`, the live log includes sampled bundle counts.
+
 Give a phone with persistent Data a stable unit identity. Run
 `python3 tools/identity.py gram >/dev/null` once, then export
 `GRAM_UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hakios/identity/gram"`

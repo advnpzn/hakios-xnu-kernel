@@ -3141,9 +3141,15 @@ hakios_a618_init(void)
 #endif
 	PE_parse_boot_argn("ufs", &ufs, sizeof(ufs));
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
-	PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
+	/* Only the supervised storage loader supplies an explicit zero for
+	 * host-directed return. A missing timeout must not select that mode. */
+	uint32_t watchdog = 0, board_cooling = 0;
+	bool has_timer = PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
+	bool manual = has_timer && seconds == 0 &&
+	    PE_parse_boot_argn("hakios_watchdog", &watchdog, sizeof(watchdog)) && watchdog == 120 &&
+	    PE_parse_boot_argn("th_board", &board_cooling, sizeof(board_cooling)) && board_cooling == 1;
 	a618_system = CONFIG_ADRENO_A618_SYSTEM && CONFIG_IOKIT_GPU && !draw &&
-	    system_gpu == 1 && metal == 1 && all == 1 && strict == 1 && (seconds == 360 || seconds == 900) &&
+	    system_gpu == 1 && metal == 1 && all == 1 && strict == 1 && (manual || seconds == 360 || seconds == 900) &&
 	    ufs == 2 && battery == 2;
 	bool diagnostic = !system_gpu && !metal && !all && !strict && a618_blit >= 1 && a618_blit <= 4 &&
 	    seconds >= 35 && seconds <= 60 && !ufs;
@@ -3151,7 +3157,7 @@ hakios_a618_init(void)
 	    !b->rpmh.cmd_db_pointer || b->rpmh.cmd_db_size < 0x2000 || !b->gpu_pas.memory ||
 	    b->gpu_pas.memory_size != 8192 || b->adreno.intid < 32 || b->adreno.intid >= 1020 ||
 	    !b->adreno.gem_noc || !hakios_board_has(HAKIOS_HAS_BATTERY_PM6150)) {
-		hakios_say("adreno: invalid timed stage or missing board resources\n");
+		hakios_say("adreno: invalid GPU stage or missing board resources\n");
 		return;
 	}
 	started = true;

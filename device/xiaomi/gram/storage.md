@@ -213,7 +213,9 @@ both trampoline libraries and `SystemVersion.plist` with the source. The
 Metal build also checks the plug-in executable, Info.plist and QuartzCore
 shader library. It mounts Data, creates missing directories and links
 from `var.skel` and requests exec of the original
-`/sbin/launchd`. Both stages run with `systrace=0` and a 360-second limit.
+`/sbin/launchd`. Both stages default to `systrace=0` and a 360-second limit.
+For first boot or supervised manual return on Metal, see the
+[Gram product options](README.md#adreno-618).
 The exec request alone cannot establish a working launchd, SpringBoard
 or graphics path. Look for process activity and a visible UI on the panel.
 See the [observations for the tested revision](README.md#boot-from-ufs-on-2026-12-19)

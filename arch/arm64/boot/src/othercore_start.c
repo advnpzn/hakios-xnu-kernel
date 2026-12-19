@@ -99,6 +99,10 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	status = psci_call(PSCI_CPU_ON, mpidr, (uint64_t)(uintptr_t)&other_cpu_entry, (uint64_t)(uintptr_t)&other_cpu_start);
 
 	started = last_pet = last_battery = last_beat_at = READ_SYSREG(CNTVCT_EL0);
+#ifdef RAM_STORAGE_MANUAL
+	/* A self-starting image can reach this point before its first USB command. */
+	host_last_cmd = started;
+#endif
 	block_area.watch.magic = WATCH_MAGIC;
 	block_area.watch.freq = READ_SYSREG(CNTFRQ_EL0);
 	block_area.watch.beats = 0;
@@ -157,7 +161,17 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		 * the kernel does it too, but whether that counts from another core is not known.
 		 * After that a kernel that neither returns nor hangs visibly meets the watchdog.
 		 */
+#ifdef RAM_STORAGE_MANUAL
+		/* A live host supervises this build. On disconnect ask XNU to
+		 * save Data through the same path as oem stop. wdt_pet still
+		 * checks host activity, and a missing heartbeat remains fatal. */
+		if (live && seconds_since(host_last_cmd) >= HOST_SILENCE_SECONDS && !live->stop) {
+			((struct kernel_live *)(uintptr_t)live)->stop = 1;
+		}
+		if (wdt_armed && seconds_since(last_pet) >= 5) {
+#else
 		if (wdt_armed && seconds_since(last_pet) >= 5 && seconds_since(started) < budget + 60) {
+#endif
 			watch_stage(WATCH_WDT, 0);
 			wdt_pet();
 			last_pet = READ_SYSREG(CNTVCT_EL0);

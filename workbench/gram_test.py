@@ -257,11 +257,12 @@ class Gram(unittest.TestCase):
             with patch.dict(os.environ, GRAM_EPOCH=bad), self.assertRaises(ValueError):
                 build.boot_line(self.board, 'darwin_metal')
 
-    def test_first_boot_has_its_own_fixed_timer(self):
+    def test_manual_and_timed_loaders_require_their_own_return_mode(self):
         profile = dict(configure.select('darwin_metal'), system_partition='userdata')
-        for seconds in (360, 900):
+        for seconds in (0, 360, 900):
             parser = self.out / str(seconds)
-            with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_USTACKS='lsd,SpringBoard',
+            with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_MANUAL_BOOT=str(int(seconds == 0)),
+                            GRAM_USTACKS='lsd,SpringBoard',
                             GRAM_IO_CHECK='1', GRAM_EPOCH='1800000000'):
                 line = build.boot_line(self.board, 'darwin_metal')
                 self.assertIn('epoch=1800000000', line.split())
@@ -275,15 +276,25 @@ class Gram(unittest.TestCase):
                 self.assertIn('th_period_ms=100', line.split())
                 self.assertIn('-DRAM_STORAGE_CLOCKS=1', build.loader_flags(profile).split())
                 self.assertIn(f'loader_return_after={seconds}', line.split())
-                self.assertIn('ustacks_count=14' if seconds == 900 else 'ustacks_count=10', line.split())
-                flags = [v for v in build.loader_flags(profile).split() if v.startswith('-DRAM_STORAGE_FIRST_BOOT=')]
-                self.assertEqual(bool(flags), seconds == 900)
+                count = {0: 0, 360: 10, 900: 14}[seconds]
+                self.assertIn(f'ustacks_count={count}', line.split())
+                flags = [v for v in build.loader_flags(profile).split()
+                         if v.startswith(('-DRAM_STORAGE_FIRST_BOOT=', '-DRAM_STORAGE_MANUAL='))]
+                self.assertEqual(flags, {0: ['-DRAM_STORAGE_MANUAL=1'], 360: [],
+                                         900: ['-DRAM_STORAGE_FIRST_BOOT=1']}[seconds])
             subprocess.run(['cc', '-I', ROOT / 'arch/arm64/boot', *flags,
                             ROOT / 'workbench/loader_storage_metal_test.c', '-o', parser], check=True)
             for test in (0, 360, 899, 900, 901, 10000):
                 trial = line.replace(f'loader_return_after={seconds}', f'loader_return_after={test}')
                 self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, test == seconds)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' loader_return_after=900']).returncode, 0)
+            if not seconds:
+                for arg in ('loader_return_after=0', 'th_board=1', 'hakios_watchdog=120', 'battery=2', 'thermal=1'):
+                    self.assertNotEqual(subprocess.run([parser, 'cmdline', line.replace(arg, '')]).returncode, 0)
+        for manual, first, stage in (('1', '1', 'darwin_metal'), ('1', '0', 'darwin'),
+                                     ('1', '0', 'touch'), ('2', '0', 'darwin_metal')):
+            with patch.dict(os.environ, GRAM_MANUAL_BOOT=manual, GRAM_FIRST_BOOT=first), self.assertRaises(ValueError):
+                build.boot_line(self.board, stage)
         for key, target in (('1', 'darwin'), ('1', 'touch'), ('900', 'darwin_metal')):
             with patch.dict(os.environ, GRAM_FIRST_BOOT=key), self.assertRaises(ValueError):
                 build.boot_line(self.board, target)

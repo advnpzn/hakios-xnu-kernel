@@ -28,6 +28,9 @@
 
 extern integer_t thread_kern_get_pri(thread_t thr);    /* the thread's base priority */
 extern void thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run);
+#if defined(__arm64__)
+extern void loader_log_line(const char *line);
+#endif
 
 /* The statistics of the calling process (with the lock held) */
 static struct apfs_lock_proc *
@@ -1136,8 +1139,14 @@ apfs_bundle_sample(struct apfs_mount *am, vnode_t vp)
 	    os_atomic_inc(&am->am_bundle_seen, relaxed);
 	if (count <= 4 || (count <= 65536 && (count & 255) == 0) ||
 	    (!(old & bit) && (seen & 63) == 0)) {
-		printf("apfs: lsd device %d opens %u distinct_min %u parent %llu\n",
+		char line[128];
+		snprintf(line, sizeof(line), "apfs: lsd device %d opens %u distinct_min %u parent %llu\n",
 		    minor(vnode_specrdev(am->am_devvp)), count, seen, node->an_parent);
+		printf("%s", line);
+#if defined(__arm64__)
+		/* Allow the host to see first-boot progress before requesting a return. */
+		loader_log_line(line);
+#endif
 	}
 }
 
