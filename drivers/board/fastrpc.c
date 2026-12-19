@@ -14,7 +14,7 @@
  * "fastrpcglink-apps-dsp", which the DSP opens: a call is a 40-byte message {process, thread, context, handle,
  * scalars, the address and size of its arguments}; the context's low bits say the domain (2: sensors); the answer is
  * 16 bytes {context, value}. The arguments lie in memory of ours that the DSP reads and writes through the SMMU
- * (stream 0x1803: dt qcom,msm_fastrpc_compute_cb10 iommus, Linux's compute-cb@3), at an address whose bits 32 up are
+ * (dt qcom,msm_fastrpc_compute_cb10 iommus, Linux's compute-cb@3), at an address whose bits 32 up are
  * that stream's low bits: a table of each argument's place and length, then the arguments, 128-aligned.
  *
  * What we say, in order (hexagonrpcd's rpcd.c and listener.c):
@@ -46,6 +46,7 @@
 #include <sys/board/motion.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
+#include "fastrpc_route.h"
 
 extern kern_return_t thread_terminate(thread_t thread);
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -83,14 +84,14 @@ sleep_ms(uint32_t ms)
 	delay_for_interval(ms, NSEC_PER_MSEC);
 }
 
-/* ---- the DSP's view of our memory: stream 0x1803 of the SMMU (board/sound.c's way, for another stream) ---- */
+/* ---- the DSP's view of our memory: the sensor domain's stream of the APPS SMMU ---- */
 
 struct block {
 	const char *name;
 	uint32_t phys, size;
 	vm_offset_t base;
 };
-static struct block apps_smmu = { "apps smmu", 0x15000000, 0x2000, 0 };
+static struct block apps_smmu = { "apps smmu", 0, 0x2000, 0 };
 static struct block apps_smmu_second = { "apps smmu", 0, 0x1000, 0 };
 static struct block apps_smmu_context = { "apps smmu, the sensors' context", 0, 0x1000, 0 };
 
@@ -152,8 +153,8 @@ put(struct block *b, uint32_t offset, uint32_t value)
 #define SMMU_FSR_ALL            0xc00001fe
 #define PTE                     (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)       /* as board/sound.c's */
 
-#define FRPC_STREAM             0x1803
-#define FRPC_STREAM_BITS        (3ull << 32)    /* the stream's low bits (0x1803 & 0xf), where the DSP takes them from */
+static struct fastrpc_route route;
+#define FRPC_STREAM             route.stream
 #define FRPC_ADDRESSES          0x40000000ull   /* where our memory is in the stream's space */
 #define POOL_PAGES              1024            /* 4 MB: the calls' arguments, and what the DSP asks for */
 #define CALL_BYTES              (512 * 1024)    /* the first of it: one call's arguments at a time */
@@ -316,7 +317,7 @@ space_off(void)
 static uint64_t
 dsp_address(vm_offset_t at)
 {
-	return FRPC_STREAM_BITS | (FRPC_ADDRESSES + (at - pool));
+	return route.context | (FRPC_ADDRESSES + (at - pool));
 }
 
 static void
@@ -1144,6 +1145,11 @@ hakios_fastrpc_dsp_up(void)
 	if (!PE_parse_boot_argn("sensors", &on, sizeof(on)) || on == 0 || frpc.runs) {
 		return;
 	}
+	if (!fastrpc_sensor_route(hakios_board(), &route)) {
+		tell("fastrpc: missing APPS SMMU or a dedicated sensor stream in soc.dtsi\n");
+		return;
+	}
+	apps_smmu.phys = route.apps;
 	frpc.wanted = true;
 	frpc.runs = true;
 	if (kernel_thread_start(frpc_thread, NULL, &thread) != KERN_SUCCESS) {

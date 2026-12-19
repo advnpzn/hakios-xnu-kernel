@@ -42,6 +42,9 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `gnss-qmi-loc` | `apcs { }`; `rpmh { }`: `cmd-db-pointer` | `mpss-pas { }`: `memory`, `memory-size`, `segments`, `rmtfs-size` | `sm7125_radio=3 starts the satellite receiver` |
 | `wifi-wcn3990` | `apcs { }`: `wcn`, `wcn-iova`; `rpmh { }`: `cmd-db-pointer`; `smmu { }`: `wifi-stream` | `wcn3990 { }`: `msa`, `msa-size`, `supplies`, `millivolts`, `rf-clock` | `sm7125_radio=6 scans, sm7125_radio=8 joins a configured network` |
 
+For ADSP transport diagnostics, `apcs { }` with `smem-lock`, `adsp-glink-bit` and `adsp-smp2p-bit`
+can replace `ipc { }`. The APCS path accepts only `adsp_step=1` through `adsp_step=3`.
+
 DCS and software brightness use `backlight { }`. The PM6150L additionally needs `backlight-wled5`.
 The thermal floors (`thermal { }`), the PMIC clock (`rtc { }` with `spmi { }`) and an optional writable
 partition (`storage { }`) come from their sections. `display-scan` also follows a video panel.

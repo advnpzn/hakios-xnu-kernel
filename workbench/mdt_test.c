@@ -178,6 +178,70 @@ whole(void)
 }
 
 static void
+packed(void)
+{
+	uint64_t size = header(4, 200);
+	struct elf_segment hash = { .offset = 4096, .file_size = 200, .memory_size = 4096, .flags = HASHES, .align = 4096 };
+	uint32_t hashes;
+
+	segment(0, 0, 7u << 24, 0, TABLE_END(4), 0);
+	memcpy(file + TABLE_END(1), &hash, sizeof(hash));
+	CHECK(mdt_header_packed(file, 4, size, &hashes) && hashes == 200, "original hash offset, contiguous split metadata");
+	CHECK(!mdt_header_packed(file, 4, size - 1, &hashes), "truncated hashes");
+	CHECK(!mdt_header_packed(file, 4, size + 1, &hashes), "trailing data");
+	segment(0, 0, 7u << 24, 0, TABLE_END(4) - 1, 0);
+	CHECK(!mdt_header_packed(file, 4, size, &hashes), "wrong metadata length");
+	segment(0, 0, 7u << 24, 0, TABLE_END(4), 0);
+	hash.offset = 8192;
+	memcpy(file + TABLE_END(1), &hash, sizeof(hash));
+	CHECK(!mdt_header_packed(file, 4, size, &hashes), "wrong aligned offset");
+	hash.offset = 4096;
+	memcpy(file + TABLE_END(1), &hash, sizeof(hash));
+	hashes_at(2, 4096, 200);
+	CHECK(!mdt_header_packed(file, 4, size, &hashes), "duplicate hash descriptor");
+}
+
+static void
+relocation(void)
+{
+	uint32_t origin, span;
+	const uint32_t base = 0x91100000, size = 0x02800000, start = 0x90b00000, flag = MDT_RELOCATABLE;
+
+	header(5, 0);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "no loadable segment");
+	segment(1, MDT_LOAD, HASHES, 0, 12, 12);
+	segment(2, MDT_LOAD, flag, start + size - 4, 0, 4);
+	segment(3, MDT_LOAD, flag, start, 3, 4);
+	segment(4, MDT_LOAD, flag, start + 4, 1, 4);
+	CHECK(mdt_pas_layout(file, 5, base, size, &origin, &span) && origin == start && span == size,
+	    "unsorted, 4-byte adjacent segments, exact fit; hash excluded");
+	CHECK(mdt_pas_layout(file, 5, 0x80000000, size, &origin, &span) && origin == start, "downward relocation too");
+	CHECK(!mdt_pas_layout(file, 5, base, size - 4096, &origin, &span), "one page short");
+	CHECK(!mdt_pas_layout(file, 5, 0xfffff000, size, &origin, &span), "reservation end wraps");
+	segment(2, MDT_LOAD, flag, start + size - 4, 0, 8);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "one word beyond reservation");
+	segment(2, MDT_LOAD, flag, start + 4, 0, 4);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "overlap");
+	segment(2, MDT_LOAD, flag, start + 8, 5, 4);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "file extends past memory");
+	segment(2, MDT_LOAD, flag, start + 8, 1, 0);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "non-empty file without destination memory");
+	segment(2, MDT_LOAD, flag, start + 8, 0, 3);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "partial destination word");
+	segment(2, MDT_LOAD, 0, start + 8, 0, 4);
+	CHECK(!mdt_pas_layout(file, 5, base, size, &origin, &span), "mixed relocation flags");
+	header(3, 0);
+	segment(2, MDT_LOAD, 0, start, 4, 4);
+	CHECK(!mdt_pas_layout(file, 3, base, size, &origin, &span), "fixed image below base");
+	CHECK(mdt_pas_layout(file, 3, start, size, &origin, &span) && origin == start && span == 4096,
+	    "fixed at original base, rounded up for PAS");
+	segment(2, MDT_LOAD, flag, 0xfffff000, 0, 4096);
+	CHECK(mdt_pas_layout(file, 3, 0xfffff000, 4096, &origin, &span) && span == 4096, "exclusive end at 4 GiB");
+	segment(2, MDT_LOAD, flag, 0xfffff000, 0, 4100);
+	CHECK(!mdt_pas_layout(file, 3, base, size, &origin, &span), "source end wraps");
+}
+
+static void
 apart(void)
 {
 	CHECK(mdt_apart(0, 0x1000, 0x1000, 0x1000) && mdt_apart(0x1000, 0x1000, 0, 0x1000), "end to end, either way round");
@@ -192,7 +256,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "headers", headers }, { "segments", segments }, { "within", within }, { "whole", whole }, { "boundaries", boundaries },
-		{ "apart", apart },
+		{ "apart", apart }, { "packed", packed }, { "relocation", relocation },
 	};
 
 	if (argc < 2) {

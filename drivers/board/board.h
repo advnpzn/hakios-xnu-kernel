@@ -201,6 +201,7 @@ struct hakios_board {
 	/* The APCS mailbox predates IPCC. Its SMEM and doorbell are shared by GLINK and SMP2P. */
 	struct {
 		uint32_t mailbox, aop, smem, smem_size, wcn, wcn_iova;
+		uint32_t smem_lock, adsp_glink_bit, adsp_smp2p_bit;
 	} apcs;
 	struct {
 		uint32_t msa, msa_size;
@@ -245,7 +246,7 @@ struct hakios_board {
 	struct {
 		uint32_t apps;
 		/* the streams parts' DMA comes in on: ID and mask (the device tree's iommus); 0, 0: not said */
-		uint16_t audio_stream[2], wifi_stream[2], camera_stream[2];
+		uint16_t audio_stream[2], wifi_stream[2], camera_stream[2], fastrpc_stream[2];
 	} smmu;
 
 	/* the camera subsystem's blocks (soc: camera { }) */

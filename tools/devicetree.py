@@ -155,7 +155,9 @@ def first_reg(node):
 
 
 def unit_address(node):
-    return int(node.name.split('@', 1)[1], 16) if '@' in node.name and re.fullmatch(r'[0-9a-fA-F]+', node.name.split('@', 1)[1]) else None
+    # Atoll vendor trees include a literal 0x in some node names (e.g. apps-smmu@0x15000000).
+    unit = node.name.partition('@')[2]
+    return int(unit, 16) if re.fullmatch(r'(?:0x)?[0-9a-fA-F]+', unit) else None
 
 
 def only_reg(node):
@@ -467,6 +469,41 @@ def pm6150l_wled(tree):
     return dict(route, type='pm6150l-wled', wled_strings=mask[0] << 4)
 
 
+def atoll_adsp_apcs(tree, ipc):
+    """Only accept the shared outgoing APCS mailbox if AOP, GLINK and SMP2P all identify it."""
+    smem = ('smem', 'smem_size', 'smem_lock')
+    if 'ipcc' in ipc or not all(key in ipc for key in smem):
+        return None
+    mailbox, qmp, glink, smp2p = None, None, None, None
+    for node in tree.walk():
+        compatible = strings(node.props.get('compatible'))
+        if 'qcom,atoll-apcs-hmss-global' in compatible:
+            mailbox = node
+        if 'qcom,qmp-mbox' in compatible and strings(node.props.get('label')) == ['aop']:
+            qmp = node
+        if cells(node.props.get('qcom,remote-pid')) == [2]:
+            if node.name == 'adsp' and node.parent and 'qcom,glink' in strings(node.parent.props.get('compatible')):
+                glink = node
+            if 'qcom,smp2p' in compatible and cells(node.props.get('qcom,smem')) == [443, 429]:
+                smp2p = node
+    if not all((mailbox, qmp, glink, smp2p)):
+        return None
+    base, size = only_reg(mailbox)
+    regs = reg_ranges(qmp)
+    if not base or size < 16 or not regs or len(regs) != 2 or regs[0][1] != 4096 or regs[1] != (base + 12, 4) or \
+            strings(qmp.props.get('reg-names')) != ['msgram', 'irq-reg-base'] or cells(qmp.props.get('qcom,irq-mask')) != [1]:
+        return None
+    route = {key: ipc[key] for key in smem}
+    route.update(mailbox=base, aop=regs[0][0])
+    for node, key in ((glink, 'adsp_glink_bit'), (smp2p, 'adsp_smp2p_bit')):
+        spec = node.props.get('mboxes', '')
+        bits = cells(spec)
+        if referred(tree, spec) is not mailbox or len(bits) != (1 if '&' in spec else 2) or not 1 <= bits[-1] <= 31:
+            return None
+        route[key] = bits[-1]
+    return route if route['adsp_glink_bit'] != route['adsp_smp2p_bit'] else None
+
+
 def from_dts(text, panel=None):
     """What a device tree says of a board, and what it leaves open. Returns (soc_values, board_values, notes)."""
     tree = parse_dts(text)
@@ -539,7 +576,7 @@ def from_dts(text, panel=None):
                 # give the pins themselves
                 soc['pins'] = {'tlmm': base + 0x100000 if size >= 0x1000000 else base}
         # the SMMU of everything but the GPU: the vendor names it, Linux's is the iommu that is not Adreno's
-        if unit_address(node) and (re.fullmatch(r'apps-smmu@[0-9a-fA-F]+', node.name) or 'apps_smmu' in node.labels or (
+        if unit_address(node) and (node.name.startswith('apps-smmu@') or 'apps_smmu' in node.labels or (
                 node.name.startswith('iommu@') and any(re.fullmatch(r'qcom,(.*-)?smmu-500|arm,mmu-500', c) for c in compatible)
                 and not any('adreno' in c for c in compatible))):
             soc.setdefault('smmu', {'apps': unit_address(node)})
@@ -618,6 +655,10 @@ def from_dts(text, panel=None):
         # the SMMU streams the parts' DMA comes in on: the audio DSP's reads of our memory, the Wi-Fi DSP's, the IFEs'
         if 'qcom,msm-audio-ion' in compatible and first_stream(node):
             streams.setdefault('audio_stream', first_stream(node))
+        # The sensors PD uses the ADSP's CB10. CB11 and CB12 also say adsprpc-smd.
+        if node.name == 'qcom,msm_fastrpc_compute_cb10' and 'qcom,msm-fastrpc-compute-cb' in compatible and \
+                strings(node.props.get('label')) == ['adsprpc-smd'] and first_stream(node):
+            streams.setdefault('fastrpc_stream', first_stream(node))
         if strings(node.props.get('qcom,firmware-name')) == ['wpss'] and first_stream(node):
             streams.setdefault('wifi_stream', first_stream(node))
         if (node.name == 'msm_cam_smmu_ife' or 'msm_cam_smmu_ife' in node.labels) and first_stream(node):
@@ -754,6 +795,8 @@ def from_dts(text, panel=None):
     wanted = ('aoss', 'ipcc', 'smem', 'smem_size', 'smem_lock')
     if all(key in ipc for key in wanted):
         soc['ipc'] = {key: ipc[key] for key in wanted}
+    elif (apcs := atoll_adsp_apcs(tree, ipc)):
+        soc['apcs'] = apcs
     elif ipc:
         notes.append('the way to the other processors was not all found (missing: ' +
                      ', '.join(k for k in wanted if k not in ipc) + '): [ipc] is left out; fill it in from '

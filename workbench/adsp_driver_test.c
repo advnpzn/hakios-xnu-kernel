@@ -19,13 +19,20 @@ extern char log_text[];
 /* ---- the made-up SoC's blocks (workbench/devices/phone-video: ipc { }) ---------------------------------------- */
 
 #define IPCC_AT         0x00408000u
+#define APCS_AT         0x17c00000u
 #define AOSS_AT         0x0c300000u
 #define SMEM_BYTES      0x200000u
+#define IMAGE_AT        0x91100000u
 
 /* IPCC: the doorbells recorded, the one at the front named until it is cleared */
 static uint32_t pending[16];
 static unsigned pending_count;
-static uint32_t aoss_regs[0x400 / 4];
+static uint32_t aoss_regs[0x1000 / 4];
+static uint32_t apcs_value, apcs_writes, invalid_io;
+static uint32_t dsp_ram[0x1000 / 4 + 2]; /* one guard word at each end */
+static uint8_t test_mdt[52 + 32 * 4 + 16];
+static const uint8_t test_load[] = { 0x78, 0x56, 0x34, 0x12 };
+static bool have_image;
 
 static uint8_t *smem_bytes;                     /* the shared memory: the driver reads it as memory and through rd() */
 
@@ -47,9 +54,10 @@ hakios_test_rd(vm_offset_t address)
 	if (address == IPCC_AT + 0x10) {                                /* (IPCC_RECEIVED) */
 		return pending_count ? pending[0] : 0xffffffffu;
 	}
-	if (address >= AOSS_AT && address < AOSS_AT + 0x400) {
+	if (address >= AOSS_AT && address < AOSS_AT + sizeof(aoss_regs)) {
 		return aoss_regs[(address - AOSS_AT) / 4];
 	}
+	invalid_io++;
 	return 0;
 }
 
@@ -59,6 +67,24 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 	if (in_smem(address)) {
 		memcpy((void *)address, &value, 4);
 		return;
+	}
+	if (address == APCS_AT + 12) {
+		apcs_writes++;
+		apcs_value = value;
+		if (value == 1) {
+			/* QMP acknowledgement of link and channel after an AOP kick */
+			aoss_regs[0x28 / 4] = aoss_regs[0x24 / 4];
+			aoss_regs[0x14 / 4] = aoss_regs[0x2c / 4];
+			aoss_regs[0x30 / 4] = aoss_regs[0x18 / 4];
+		}
+		return;
+	}
+	if (address >= AOSS_AT && address < AOSS_AT + sizeof(aoss_regs)) {
+		aoss_regs[(address - AOSS_AT) / 4] = value;
+		return;
+	}
+	if (address < IPCC_AT || address >= IPCC_AT + 0x1000) {
+		invalid_io++;
 	}
 	if (address == IPCC_AT + 0x1c) {                                /* (IPCC_CLEAR): that one heard, the next named */
 		for (unsigned i = 0; i < pending_count; i++) {
@@ -78,6 +104,9 @@ void ml_io_unmap(vm_offset_t address __unused, vm_size_t size __unused) { }
 vm_offset_t
 ml_io_map_unmappable(vm_offset_t phys __unused, vm_size_t size, unsigned int flags __unused)
 {
+	if (phys == IMAGE_AT && size == 4096) {
+		return (vm_offset_t)(dsp_ram + 1);
+	}
 	return size == SMEM_BYTES ? (vm_offset_t)smem_bytes : 0;
 }
 
@@ -89,6 +118,16 @@ void hakios_rpmh_lock(void) { }
 void hakios_rpmh_unlock(void) { }
 const uint8_t *hakios_image_file(const char *dir __unused, const char *name __unused, uint64_t *size __unused, int *disk __unused)
 {
+	if (have_image && strcmp(dir, "fw") == 0) {
+		if (strcmp(name, "adsp.mdt") == 0) {
+			*size = sizeof(test_mdt);
+			return test_mdt;
+		}
+		if (strcmp(name, "adsp.b02") == 0 || strcmp(name, "adsp.b03") == 0) {
+			*size = name[7] == '2' ? 3 : 4;
+			return test_load;
+		}
+	}
 	return NULL;
 }
 struct hakios_battery_state;
@@ -115,6 +154,7 @@ void loader_return(void) { }
 #define KERNEL 1
 #define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
+#include "board/fastrpc_route.h"
 #define get adsp_get
 #include "board/adsp.c"
 #undef get
@@ -132,8 +172,7 @@ phone(void)
 	board = "phone-video";
 	boot_args = "";
 	fake_delay_divisor = 5;
-	aoss.phys = hakios_board()->ipc.aoss;
-	ipcc.phys = hakios_board()->ipc.ipcc;
+	CHECK(adsp_bind_ipc(hakios_board()), "IPCC route");
 	need(&aoss);                            /* (as steps 3 and 7 leave them) */
 	need(&ipcc);
 	pause_ms = 0;
@@ -572,10 +611,92 @@ intent_told_again(void)
 	CHECK(sending.error == ENOBUFS, "and not sent when the DSP refuses it: %d", sending.error);
 }
 
+static void
+apcs_transport(void)
+{
+	struct hakios_board b = {
+		.apcs = { .mailbox = APCS_AT, .aop = AOSS_AT, .smem = 0x80900000, .smem_size = SMEM_BYTES,
+		    .smem_lock = 0x1f43000, .adsp_glink_bit = 8, .adsp_smp2p_bit = 10 }
+	};
+	pause_ms = 0;
+	b.apcs.adsp_smp2p_bit = 32;
+	CHECK(!adsp_bind_ipc(&b), "out of range APCS bit");
+	b.apcs.adsp_smp2p_bit = 8;
+	CHECK(!adsp_bind_ipc(&b), "overlapping APCS bits");
+	b.apcs.adsp_smp2p_bit = 10;
+	b.ipc.ipcc = IPCC_AT;
+	CHECK(!adsp_bind_ipc(&b), "ambiguous APCS and IPCC");
+	b.ipc.ipcc = 0;
+	CHECK(adsp_bind_ipc(&b), "APCS route");
+	shared_memory();
+	CHECK(step_survey() && smem_phys == b.apcs.smem && smem_lock.phys == b.apcs.smem_lock,
+	    "SMEM routed to the APCS partition and lock");
+	CHECK(!step_mailbox() && apcs_writes == 0, "invalid QMP magic cannot ring AOP");
+	aoss_regs[QMP_MAGIC / 4] = QMP_MAGIC_VALUE;
+	aoss_regs[QMP_VERSION / 4] = 1;
+	aoss_regs[QMP_THEIR_LINK / 4] = QMP_UP;
+	aoss_regs[QMP_OUR_BOX / 4] = 0x800;
+	aoss_regs[QMP_OUR_BOX_SIZE / 4] = 0x100;
+	CHECK(step_mailbox() && our_box == 0x800 && apcs_writes == 3 && apcs_value == 1, "AOP QMP handshake over bit zero");
+	CHECK(step_mailbox() && apcs_writes == 3, "already open QMP has no extra kicks");
+	ring_dsp(IPCC_GLINK);
+	CHECK(apcs_value == (1u << 8), "GLINK only");
+	ring_dsp(IPCC_SMP2P);
+	CHECK(apcs_value == (1u << 10), "SMP2P only");
+	doorbells();
+	CHECK(!invalid_io && !ipcc.base && apcs_writes == 5, "APCS route never reads IPCC or accesses an unknown register");
+}
+
+static void
+sensor_stream(void)
+{
+	struct fastrpc_route path;
+	struct hakios_board b = { .soc = "sm7125", .smmu = { .apps = 0x15000000, .fastrpc_stream = { 0x1003, 0 } } };
+
+	CHECK(fastrpc_sensor_route(&b, &path) && path.apps == 0x15000000 && path.stream == 0x1003 &&
+	    path.context == 3ull << 32, "sensor stream ID and FastRPC upper bits");
+	b.smmu.fastrpc_stream[1] = 1;
+	CHECK(!fastrpc_sensor_route(&b, &path), "do not match more than one sensor stream");
+	b.smmu.fastrpc_stream[1] = 0;
+	b.smmu.fastrpc_stream[0] = 0;
+	CHECK(!fastrpc_sensor_route(&b, &path), "no fallback to another SoC");
+	phone();
+	CHECK(fastrpc_sensor_route(hakios_board(), &path) && path.stream == 0x1803 && path.context == 3ull << 32,
+	    "legacy SM7325 CB10");
+}
+
+static void
+relocated_image(void)
+{
+	const struct elf_segment parts[4] = {
+		{ .flags = 7u << 24, .file_size = 52 + 32 * 4 },
+		{ .flags = 2u << 24, .offset = 4096, .align = 4096, .file_size = 16, .memory_size = 4096 },
+		{ .type = MDT_LOAD, .flags = MDT_RELOCATABLE, .paddr = 0x90b00000, .memory_size = 4, .file_size = 3 },
+		{ .type = MDT_LOAD, .flags = MDT_RELOCATABLE, .paddr = 0x90b00004, .memory_size = 4092, .file_size = 4 }
+	};
+	pause_ms = 0;
+	adsp_memory = IMAGE_AT;
+	adsp_memory_size = 4096;
+	have_image = true;
+	memcpy(test_mdt, "\177ELF\1\1\1", 7);
+	test_mdt[28] = MDT_ELF_HEADER;
+	test_mdt[42] = MDT_SEGMENT;
+	test_mdt[44] = 4;
+	memcpy(test_mdt + MDT_ELF_HEADER, parts, sizeof(parts));
+	memset(dsp_ram, 0xff, sizeof(dsp_ram));
+	CHECK(step_firmware() && image.segments == 2 && image.size == 4096 && image.segment[1].at == 4,
+	    "preflight split files with relocated, four-byte aligned segments");
+	CHECK(step_image(), "copy and read back");
+	CHECK(dsp_ram[0] == ~0u && dsp_ram[1025] == ~0u, "guard words untouched");
+	CHECK(dsp_ram[1] == 0x345678 && dsp_ram[2] == 0x12345678, "partial last word and contiguous next load");
+	CHECK(dsp_ram[3] == 0 && dsp_ram[1024] == 0, "zero-fill to carveout end");
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
 } scenarios[] = {
+	{ "apcs_transport", apcs_transport }, { "sensor_stream", sensor_stream }, { "relocated_image", relocated_image },
 	{ "intent_answer_own_channel", intent_answer_own_channel },
 	{ "intent_told_again", intent_told_again },
 	{ "dsp_gives_up", dsp_gives_up },

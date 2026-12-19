@@ -347,6 +347,16 @@ class PasReservations(unittest.TestCase):
         self.assertIn('QFPROM', str(problems))
         self.assertIn('MPSS', str(problems))
 
+    def test_adsp_reservation(self):
+        board = {'adsp': dict(memory=0x91100000, memory_size=0x02800000)}
+        soc = {'apcs': dict(smem=0x93900000, smem_size=0x200000)}
+        problems = boards.Problems()
+        boards.check_pas('phone', board, soc, problems)
+        self.assertEqual(problems, [])
+        board['adsp']['memory_size'] += 4096
+        boards.check_pas('phone', board, soc, problems)
+        self.assertIn('overlaps adsp', str(problems))
+
 
 class Check(Sandbox):
     def test_tiled_spi_needs_a_known_distinct_pad_for_every_wire(self):
@@ -633,6 +643,28 @@ class Check(Sandbox):
                     self.assertIn(reason, self.problems())
         path.write_text(listed + '/ {\n\trtc {\n\t\tperipheral = <0x061>;\n\t\tname = "the PMK8350\'s RTC";\n\t};\n};\n')
         self.assertIn('.rtc = { .peripheral = 0x061, .name = "the PMK8350\'s RTC" },', boards.table_text(*boards.load()))
+
+    def test_apcs_adsp_route(self):
+        self.soc('\tthermal {', '''
+    apcs {
+        mailbox = <0x17c00000>; aop = <0xc300000>;
+        smem = <0x80900000>; smem-size = <0x200000>; smem-lock = <0x1f43000>;
+        adsp-glink-bit = <8>; adsp-smp2p-bit = <10>;
+    };
+    smmu { apps = <0x15000000>; fastrpc-stream = <0x1003 0>; wifi-stream = <0xc0 1>; };
+    thermal {''')
+        self.assertEqual(self.problems(), '')
+        table = boards.table_text(*boards.load())
+        self.assertIn('.adsp_glink_bit = 0x8, .adsp_smp2p_bit = 0xa', table)
+        self.assertIn('.fastrpc_stream = { 0x1003, 0x0 }', table)
+        self.soc('adsp-smp2p-bit = <10>', 'adsp-smp2p-bit = <8>')
+        self.assertIn('distinct GLINK and SMP2P', self.problems())
+        self.soc('adsp-smp2p-bit = <8>', 'adsp-smp2p-bit = <32>')
+        self.assertIn('distinct GLINK and SMP2P', self.problems())
+        self.soc('0x1003 0', '0x1003 1')
+        self.assertIn('zero mask', self.problems())
+        self.soc('0x1003 1', '0xc1 0')
+        self.assertIn('FastRPC stream overlaps wifi-stream', self.problems())
 
     def test_an_audio_dsp_is_described(self):
         path = self.dir / 'devices/phone/board.dts'
@@ -1201,6 +1233,20 @@ class Generate(Sandbox):
                 qcom,qmp-aop@c300000 { compatible = "qcom,qmp-mbox"; reg = <0xc300000 0x400>; };
             }; };'''
         self.assertEqual(devicetree.from_dts(dumped)[0]['ipc'], expected)
+        # Atoll routes the outgoing ADSP signals and AOP through one APCS register.
+        atoll = dumped.replace('compatible = "qcom,ipcc"; reg = <0x408000 0x1000>;',
+                               'compatible = "qcom,atoll-apcs-hmss-global"; reg = <0x17c00000 0x10000>; phandle = <0x62>;')
+        atoll = atoll.replace('reg = <0xc300000 0x400>; };', '''
+            label = "aop"; reg = <0xc300000 0x1000 0x17c0000c 4>; reg-names = "msgram", "irq-reg-base";
+            qcom,irq-mask = <1>; };
+            qcom,glink { compatible = "qcom,glink"; adsp { qcom,remote-pid = <2>; mboxes = <0x62 8>; }; };
+            qcom,smp2p-adsp { compatible = "qcom,smp2p"; qcom,remote-pid = <2>; qcom,smem = <443 429>;
+                mboxes = <0x62 10>; };''')
+        self.assertEqual(devicetree.from_dts(atoll)[0]['apcs'],
+                         dict(mailbox=0x17c00000, aop=0xc300000, smem=0x80900000, smem_size=0x200000,
+                              smem_lock=0x1f43000, adsp_glink_bit=8, adsp_smp2p_bit=10))
+        for change, bad in (('0x17c0000c', '0x17c00010'), ('0x62 10', '0x63 10'), ('0x62 10', '0x62 8')):
+            self.assertNotIn('apcs', devicetree.from_dts(atoll.replace(change, bad))[0])
         # Linux's: the lock's node has the registers, the mailbox is an "aoss-qmp"
         linux = '''/ {
             reserved-memory { smem_mem: memory@80900000 { reg = <0 0x80900000 0 0x200000>; no-map; }; };
@@ -2004,6 +2050,19 @@ class DeviceTree(Sandbox):
         # ... and a tree without a GPU node says nothing of it
         soc, board, notes = devicetree.from_dts('/ { soc { clock-controller@3d90000 { compatible = "qcom,x-gpucc"; }; }; };')
         self.assertFalse(any('GPU' in note for note in notes), notes)
+
+    def test_sensor_cb10_route(self):
+        text = '''/ {
+            apps-smmu@0x15000000 { compatible = "qcom,qsmmu-v500"; reg = <0x15000000 0x100000 0x15182000 0x20>; };
+            qcom,msm_fastrpc_compute_cb11 { compatible = "qcom,msm-fastrpc-compute-cb"; label = "adsprpc-smd";
+                iommus = <0x1e 0x1004 0x00>; };
+            qcom,msm_fastrpc_compute_cb10 { compatible = "qcom,msm-fastrpc-compute-cb"; label = "adsprpc-smd";
+                iommus = <0x1e 0x1003 0x00>; };
+        };'''
+        soc, _, _ = devicetree.from_dts(text)
+        self.assertEqual(soc['smmu'], {'apps': 0x15000000, 'fastrpc_stream': [0x1003, 0]})
+        soc, _, _ = devicetree.from_dts(text.replace('adsprpc-smd', 'cdsprpc-smd'))
+        self.assertNotIn('fastrpc_stream', soc['smmu'])
 
     def test_the_smmu_streams_and_the_touch_range_are_found(self):
         parts = """

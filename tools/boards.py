@@ -100,14 +100,15 @@ SOC_SCHEMA = {
     'spmi': {'core': (int, True), 'cnfg': (int, True), 'observer': (int, True), 'channels': (int, False),
              'ee': (int, False), 'channel_map': (int, False), 'bus': (int, False)},
     'apcs': {'mailbox': (int, True), 'aop': (int, True), 'smem': (int, True), 'smem_size': (int, True),
-             'wcn': (int, False), 'wcn_iova': (int, False)},
+             'wcn': (int, False), 'wcn_iova': (int, False), 'smem_lock': (int, False),
+             'adsp_glink_bit': (int, False), 'adsp_smp2p_bit': (int, False)},
     'adreno': {'pdc_seq': (int, False), 'gem_noc': (int, False), 'intid': (int, False),
                'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
                'smmu': (int, True), 'pdc': (int, True), 'qfprom': (int, True), 'tsens': (int, False)},
     'pins': {'tlmm': (int, True)},
     'tiled_pins': {'bases': ([int], True), 'gpio_tiles': ([int], True)},
     'smmu': {'apps': (int, True), 'audio_stream': ([int], False), 'wifi_stream': ([int], False),
-             'camera_stream': ([int], False)},
+             'camera_stream': ([int], False), 'fastrpc_stream': ([int], False)},
     'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
                **{key: (int, True) for key in CAMCC_OFFSETS + CAMCC_SOURCES},
                **{key: ([int], True) for key in CAMCC_LISTS + tuple(CAMCC_PLLS)}},
@@ -365,6 +366,8 @@ def features_of_header():
 
 # what of [clocks] the display's registers need before they can be touched: asked for by what touches them
 DISPLAY_CLOCKS = ('gcc_disp_ahb_cbcr', 'dispcc', 'dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr')
+ADSP_APCS = ('smem_lock', 'adsp_glink_bit', 'adsp_smp2p_bit')
+SMMU_STREAMS = ('audio_stream', 'wifi_stream', 'camera_stream', 'fastrpc_stream')
 
 
 def clocks_missing(soc, keys=DISPLAY_CLOCKS):
@@ -378,6 +381,8 @@ def feature_needs(feature, board, soc):
     soc_file = 'soc.dtsi'
     needs = []
     for section in FEATURE_NEEDS.get(feature, ()):
+        if feature == 'adsp' and section == 'ipc' and all(key in soc.get('apcs', {}) for key in ADSP_APCS):
+            continue
         if section not in soc:
             needs.append(f'[{section}] in {soc_file}')
     for part, keys in EXTRA_SOC_KEYS.get(feature, {}).items():
@@ -464,6 +469,9 @@ def features_text():
                            for section, keys in part.items()) or 'nothing' for part in (of_soc, of_board)]
         out.append(f'| `{feature}` | {cells[0]} | {cells[1]} | `{FEATURE_BOOTARGS.get(feature, "")}` |')
     out += ['',
+            'For ADSP transport diagnostics, `[apcs]` with `smem_lock`, `adsp_glink_bit` and `adsp_smp2p_bit`',
+            'can replace `[ipc]`. The APCS path accepts only `adsp_step=1` through `adsp_step=3`.',
+            '',
             'DCS and software brightness use `[backlight]`. The PM6150L additionally needs `backlight-wled5`.',
             'The thermal floors (`[thermal]`), the PMIC clock (`[rtc]` with `[spmi]`) and an optional writable',
             'partition (`[storage]`) come from their sections. `display-scan` also follows a video panel.',
@@ -505,6 +513,8 @@ def status_text(name, board, soc):
         needs = feature_needs(feature, board, soc)
         part = feature.split('-')[0] in PART_DRIVERS
         how = FEATURE_BOOTARGS.get(feature)
+        if feature == 'adsp' and soc.get('apcs', {}).get('adsp_glink_bit'):
+            how = 'adsp_step=1..3 for APCS diagnostics only, PAS startup unavailable'
         if feature in listed:
             line(feature, 'on' + (': STILL NEEDS ' + ', '.join(needs) if needs else f' ({how})' if how else ''))
         elif feature == 'virtio':
@@ -696,12 +706,29 @@ def load_soc(path, problems):
         if any(not 0 <= v < 0x100000 or v & 3 for v in offsets):
             problems.add(f'{shown(path)} [camera]', 'the clocks\' places are registers\' offsets in their clock controller: '
                          'multiples of 4, below 0x100000')
+    apcs = data.get('apcs')
+    if isinstance(apcs, dict) and any(key in apcs for key in ADSP_APCS):
+        lock, glink, smp2p = (apcs.get(key, 0) for key in ADSP_APCS)
+        if not lock or lock & 4095 or not 1 <= glink <= 31 or not 1 <= smp2p <= 31 or glink == smp2p:
+            problems.add(f'{shown(path)} [apcs]', 'ADSP needs a page-aligned smem_lock and distinct GLINK and SMP2P '
+                         'mailbox bits 1..31 (0 rings AOP)')
+        if 'ipc' in data:
+            problems.add(f'{shown(path)} [apcs]', 'choose one ADSP transport: APCS or IPCC')
     smmu = data.get('smmu')
     if isinstance(smmu, dict):
-        for key in ('audio_stream', 'wifi_stream', 'camera_stream'):
+        for key in SMMU_STREAMS:
             if key in smmu and (len(smmu[key]) != 2 or any(not 0 <= v <= 0x7fff for v in smmu[key])):
                 problems.add(f'{shown(path)} [smmu]', f'{key} is a stream ID and its mask (the device tree\'s iommus), '
                              'two numbers of 15 bits')
+        if 'fastrpc_stream' in smmu and len(smmu['fastrpc_stream']) == 2:
+            stream, mask = smmu['fastrpc_stream']
+            if not stream or mask:
+                problems.add(f'{shown(path)} [smmu]', 'FastRPC needs one nonzero stream ID and a zero mask')
+            for key in SMMU_STREAMS:
+                if key != 'fastrpc_stream' and key in smmu and len(smmu[key]) == 2:
+                    other, other_mask = smmu[key]
+                    if (stream ^ other) & ~other_mask == 0:
+                        problems.add(f'{shown(path)} [smmu]', f'FastRPC stream overlaps {key}')
     return data
 
 
@@ -716,7 +743,7 @@ def check_pas(rel, board, soc, problems):
         if {first, second} <= features:
             problems.add(rel, f'choose only one of {first} and {second}')
     ranges = []
-    for part, section, key in ((board, 'gpu_pas', 'memory'), (board, 'mpss_pas', 'memory'),
+    for part, section, key in ((board, 'gpu_pas', 'memory'), (board, 'mpss_pas', 'memory'), (board, 'adsp', 'memory'),
                                (board, 'wcn3990', 'msa'), (soc, 'apcs', 'smem'), (soc, 'rpmh', 'cmd_db')):
         if not isinstance(part.get(section), dict):
             continue
@@ -1329,7 +1356,7 @@ def table_text(socs, boards):
                     '\t\t},']
         if 'smmu' in soc:
             streams = ''.join(f', .{key} = {{ {soc["smmu"][key][0]:#x}, {soc["smmu"][key][1]:#x} }}'
-                              for key in ('audio_stream', 'wifi_stream', 'camera_stream') if key in soc['smmu'])
+                              for key in SMMU_STREAMS if key in soc['smmu'])
             out.append(f'\t\t.smmu = {{ .apps = {soc["smmu"]["apps"]:#010x}{streams} }},')
         ipc = soc.get('ipc')
         if ipc:

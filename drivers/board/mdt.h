@@ -19,6 +19,7 @@ struct elf_segment {
 #define MDT_SEGMENT             32                              /* one entry of the table */
 #define MDT_LOAD                1                               /* a segment's type: one that is loaded */
 #define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)      /* the segment that is the block of hashes */
+#define MDT_RELOCATABLE         (1u << 27)
 
 /*
  * How many segments the header file describes, when it is one: a 32-bit little-endian ELF whose table of
@@ -77,6 +78,59 @@ mdt_apart(uint32_t a, uint32_t a_size, uint32_t b, uint32_t b_size)
 }
 
 /*
+ * Plan a PAS image before fetching any segments. The caller checked count with mdt_segment_count().
+ * A relocatable image uses offsets from its lowest load address, even if the first entry is higher.
+ * Fixed images must already start at the reservation. Keep both exclusive ends wide, including the
+ * page rounding for PAS_MEM_SETUP. Only offsets from *origin are used for copying into the reservation.
+ */
+static inline bool
+mdt_pas_layout(const uint8_t *header, uint32_t count, uint32_t base, uint32_t capacity, uint32_t *origin, uint32_t *span)
+{
+	struct elf_segment s, prior;
+	uint64_t end = 0, extent;
+	uint32_t lowest = ~0u;
+	bool relocatable = false;
+
+	if (base == 0 || (base | capacity) & 0xfff || (uint64_t)base + capacity > (1ull << 32)) {
+		return false;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		mdt_segment(header, i, &s);
+		if (!mdt_loaded(&s)) {
+			if (s.type == MDT_LOAD && !MDT_HASH(s.flags) && s.file_size) {
+				return false;
+			}
+			continue;
+		}
+		bool relocate = (s.flags & MDT_RELOCATABLE) != 0;
+		uint64_t limit = (uint64_t)s.paddr + s.memory_size;
+		if ((end && relocate != relocatable) || limit > (1ull << 32) || s.file_size > s.memory_size ||
+		    ((s.paddr | s.memory_size) & 3)) {
+			return false;
+		}
+		for (uint32_t j = 0; j < i; j++) {
+			mdt_segment(header, j, &prior);
+			if (mdt_loaded(&prior) && !mdt_apart(s.paddr, s.memory_size, prior.paddr, prior.memory_size)) {
+				return false;
+			}
+		}
+		relocatable = relocate;
+		lowest = s.paddr < lowest ? s.paddr : lowest;
+		end = limit > end ? limit : end;
+	}
+	if (end == 0 || (!relocatable && lowest != base) || (lowest & 0xfff)) {
+		return false;
+	}
+	extent = (end - lowest + 0xfff) & ~0xfffull;
+	if (extent > capacity) {
+		return false;
+	}
+	*origin = lowest;
+	*span = (uint32_t)extent;
+	return true;
+}
+
+/*
  * Is the header file the ELF header, the table and the block of hashes, and nothing else: one segment of hashes
  * and only one, of some bytes, whose place in the file is right after the table, and the file ending with it?
  * `hashes': its size, or 0.
@@ -97,6 +151,38 @@ mdt_header_whole(const uint8_t *header, uint32_t count, uint64_t size, uint32_t 
 	*hashes = seen == 1 ? found.file_size : 0;
 	return seen == 1 && found.file_size != 0 && found.offset == MDT_ELF_HEADER + (uint64_t)MDT_SEGMENT * count &&
 	       MDT_ELF_HEADER + (uint64_t)MDT_SEGMENT * count + found.file_size == size;
+}
+
+/*
+ * Some split MDTs retain the hash block's page-aligned offset in the original ELF. The .mdt
+ * itself packs it directly behind the table. Verify the two metadata descriptors and the exact
+ * packed file size. The caller passes the original bytes unchanged to PAS.
+ */
+static inline bool
+mdt_header_packed(const uint8_t *header, uint32_t count, uint64_t size, uint32_t *hashes)
+{
+	struct elf_segment meta, hash, s;
+	uint64_t table = MDT_ELF_HEADER + (uint64_t)MDT_SEGMENT * count;
+
+	*hashes = 0;
+	if (count < 3 || table >= size) {
+		return false;
+	}
+	mdt_segment(header, 0, &meta);
+	mdt_segment(header, 1, &hash);
+	if (meta.type || meta.offset || meta.file_size != table || meta.memory_size || ((meta.flags >> 24) & 7) != 7 ||
+	    hash.type || !MDT_HASH(hash.flags) || hash.align != 4096 || hash.offset != ((table + 4095) & ~4095ull) ||
+	    !hash.file_size || hash.file_size > hash.memory_size || table + hash.file_size != size) {
+		return false;
+	}
+	for (uint32_t i = 2; i < count; i++) {
+		mdt_segment(header, i, &s);
+		if (MDT_HASH(s.flags)) {
+			return false;
+		}
+	}
+	*hashes = hash.file_size;
+	return true;
 }
 
 #endif /* HAKIOS_MDT_H */
