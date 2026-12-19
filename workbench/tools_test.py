@@ -75,10 +75,11 @@ class Links(Sandbox):
         self.assertIn('docs/other.md:1: link to docs/guide.md', complained)
 
     def test_a_path_in_backticks_must_exist(self):
-        self.write('README.md', 'Run `tools/gone.py`, not `tools/thing.py`.\n')
+        self.write('README.md', 'Run `tools/gone.py`, not `tools/thing.py`.\nSee `graphics/arcturus/gone.m`.\n')
         code, _, complained = self.run_tool(self.links)
         self.assertEqual(code, 1)
         self.assertIn('README.md:1: `tools/gone.py` is not in the repository', complained)
+        self.assertIn('README.md:2: `graphics/arcturus/gone.m` is not in the repository', complained)
         self.assertNotIn('thing.py', complained)
 
     def test_what_the_builds_make_may_be_named_before_it_is_made(self):
