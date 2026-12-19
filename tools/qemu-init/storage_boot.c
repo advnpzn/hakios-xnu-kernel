@@ -18,7 +18,7 @@ storage_boot(void)
 {
 	static const char marker[] = "HakiOS storage v1\n";
 	static const char target[] = "/flash private/preboot";
-	const char *argv[] = { INIT, NULL }, *env[] = { "PATH=/sbin:/bin", NULL };
+	const char *argv[] = { INIT, NULL }, *env[] = { NULL };
 	char data[sizeof(marker)];
 	long fd, n;
 	long rc = syscall6(SYS_mount, (long)"apfs", (long)"/flash", MNT_RDONLY,
