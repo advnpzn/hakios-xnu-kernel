@@ -148,6 +148,7 @@ def boot_line(board, stage='first'):
         if stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1':
             args['ufs_bench'] = 'ufs_bench=2'
             args['apfs_bundles'] = 'apfs_bundles=1'
+            args['apfs_writers'] = 'apfs_writers=1'
             args['apfs_cheap'] = 'apfs_cheap=0'
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'

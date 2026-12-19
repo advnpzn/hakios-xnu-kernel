@@ -50,6 +50,7 @@
 #include <libkern/OSAtomic.h>
 #include <os/atomic_private.h>
 #include <mach/vm_param.h>
+#include <pexpert/pexpert.h>
 #include <sys/attr.h>
 #include <sys/buf.h>
 #include <sys/content_protection.h>
@@ -120,6 +121,7 @@ struct apfs_rwmount {
 	/* write(2) payload excludes mmap stores. File strategy I/O includes
 	 * pageouts, while transaction writes go directly via rw_dev_write. */
 	uint64_t             rm_write_payload, rm_strategy_bytes, rm_transaction_bytes, rm_pressure;
+	uint32_t             rm_trace_writers, rm_writer_reports;
 	/* where the time goes (microseconds, counts): kern.apfs_rw */
 	uint64_t             rm_t_dread, rm_n_dread, rm_t_dwrite, rm_n_dwrite, rm_t_flush, rm_n_flush;
 	uint64_t             rm_t_make, rm_n_make, rm_t_vcreate, rm_n_vcreate, rm_t_remove, rm_n_remove;
@@ -140,6 +142,8 @@ struct apfs_rwnode {
 	struct apfs_rwnode  *n_next;            /* the hash chain */
 	struct apfs_rwmount *n_mount;
 	uint64_t             n_id;
+	uint64_t             n_submitted;
+	pid_t                n_opener;         /* latest writable open, which may differ from the pager */
 	enum vtype           n_type;
 	vnode_t              n_vp;
 	uint32_t             n_vid;
@@ -1349,8 +1353,12 @@ apfs_rw_clonefile(struct vnop_clonefile_args *ap)
 /* ---- attributes ---- */
 
 static int
-apfs_rw_open(__unused struct vnop_open_args *ap)
+apfs_rw_open(struct vnop_open_args *ap)
 {
+	struct apfs_rwnode *node = NODE(ap->a_vp);
+	if (node->n_mount->rm_trace_writers && (ap->a_mode & FWRITE)) {
+		os_atomic_store(&node->n_opener, vfs_context_pid(ap->a_context), relaxed);
+	}
 	return 0;
 }
 
@@ -1722,11 +1730,27 @@ apfs_rw_blockmap(struct vnop_blockmap_args *ap)
 static int
 apfs_rw_strategy(struct vnop_strategy_args *ap)
 {
-	struct apfs_rwmount *rm = NODE(buf_vnode(ap->a_bp))->n_mount;
+	vnode_t vp = buf_vnode(ap->a_bp);
+	struct apfs_rwnode *node = NODE(vp);
+	struct apfs_rwmount *rm = node->n_mount;
 
 	/* (buf_strategy takes the arguments, not the buffer: it maps the logical block with VNOP_BLOCKMAP if need be) */
 	uint64_t t0 = mach_absolute_time();
 	uint64_t written = buf_flags(ap->a_bp) & B_READ ? 0 : buf_count(ap->a_bp);
+	/* No paths, buffer access, allocation or mount lock in the pager. Log at
+	 * 4 MiB and subsequent doublings per vnode, before handing the buffer off. */
+	if (written && rm->rm_trace_writers) {
+		uint64_t before = os_atomic_add_orig(&node->n_submitted, written, relaxed);
+		uint64_t after = before + written;
+		if (after >= 4 * 1024 * 1024 && (!before || __builtin_clzll(before) != __builtin_clzll(after)) &&
+		    os_atomic_inc_orig(&rm->rm_writer_reports, relaxed) < 128) {
+			char name[32] = { 0 };
+			proc_selfname(name, sizeof(name));
+			printf("apfs-rw: file %llu openpid %d submit %s[%d] bytes %llu size %llu\n",
+			    (unsigned long long)node->n_id, os_atomic_load(&node->n_opener, relaxed), name,
+			    proc_selfpid(), (unsigned long long)after, (unsigned long long)ubc_getsize(vp));
+		}
+	}
 	int error = buf_strategy(rm->rm_devvp, ap);
 
 	if (!error && written) os_atomic_add(&rm->rm_strategy_bytes, written, relaxed);
@@ -2435,6 +2459,9 @@ apfs_rw_mount(mount_t mp, vnode_t devvp, const char *path, int volume, vfs_conte
 		return ENXIO;
 	}
 	rm = kalloc_type(struct apfs_rwmount, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	/* Boot-arg apfs_writers=1: sample large file write submissions by inode and process without paths. */
+	(void)PE_parse_boot_argn("apfs_writers", &rm->rm_trace_writers, sizeof(rm->rm_trace_writers));
+	rm->rm_trace_writers = rm->rm_trace_writers == 1;
 	lck_rw_init(&rm->rm_lock, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_nlock, &apfs_rw_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&rm->rm_cmtx, &apfs_rw_grp, LCK_ATTR_NULL);

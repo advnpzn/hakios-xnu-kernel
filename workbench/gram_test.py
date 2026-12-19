@@ -246,6 +246,7 @@ class Gram(unittest.TestCase):
                 self.assertIn('ufs_bench=2', line.split())
                 self.assertIn('apfs_cheap=0', line.split())
                 self.assertIn('apfs_bundles=1', line.split())
+                self.assertIn('apfs_writers=1', line.split())
                 self.assertIn('th_board=1', line.split())
                 self.assertIn('th_period_ms=100', line.split())
                 self.assertIn('-DRAM_STORAGE_CLOCKS=1', build.loader_flags(profile).split())

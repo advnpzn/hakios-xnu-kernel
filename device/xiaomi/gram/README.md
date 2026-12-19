@@ -218,8 +218,11 @@ installed storage stack. The flash's theoretical bandwidth needs a separate
 link and device measurement.
 
 The I/O check also requests the firmware's UFS and DDR clock readings,
-groups neighboring APFS reads, and counts distinct bundle metadata opens
-without logging file paths. The clock survey uses the firmware's frequency
+groups neighboring APFS reads, and estimates distinct bundle metadata opens.
+On writable volumes it samples file traffic at 4 MiB and each doubling,
+up to 128 reports per mount. The most recent writable opener and the
+process submitting a buffer may differ, especially during pageout.
+Neither diagnostic logs paths. The clock survey uses the firmware's frequency
 counter before starting XNU. A missing reading leaves that clock unverified.
 
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
