@@ -207,6 +207,12 @@ Its loader accepts only a 900-second timer. Keep the same battery and
 temperature monitoring throughout. Omit the variable and rebuild for
 subsequent boots. The normal loader rejects the longer interval.
 
+For a temporary Darwin boot, export `GRAM_EPOCH=$(date +%s)` when
+packaging and keep that value for verification. Refresh it for each
+new boot. XNU uses this time in seconds when the firmware clock is
+unavailable or stale. Without a usable time it can fall back to the
+kernel build date on every restart. This leaves the PMIC RTC untouched.
+
 Use `GRAM_IO_CHECK=1` to measure the loader's storage path before
 launchd. `ufs_bench=2` reads up to 68 MiB of consecutive blocks from
 System in disjoint runs at 4 KiB through 4 MiB per request. The rates
@@ -217,7 +223,8 @@ flushes, readback and both checksums. These are measurements of the
 installed storage stack. The flash's theoretical bandwidth needs a separate
 link and device measurement.
 
-The I/O check also requests the firmware's UFS and DDR clock readings,
+The I/O check also runs the concurrent memory benchmark, samples
+per-core load every five seconds, requests UFS and DDR clock readings,
 groups neighboring APFS reads, and estimates distinct bundle metadata opens.
 On writable volumes it samples file traffic at 4 MiB and each doubling,
 up to 128 reports per mount. The most recent writable opener and the

@@ -236,13 +236,23 @@ class Gram(unittest.TestCase):
                     subprocess.run([parser, 'cmdline', line], check=True)
                     self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' ufs_write=0']).returncode, 0)
 
+    def test_optional_darwin_wall_time(self):
+        with patch.dict(os.environ, GRAM_EPOCH=''):
+            self.assertNotIn('epoch=', build.boot_line(self.board, 'darwin_metal'))
+        for bad in ('0', '-1700000000', '0123456789', '1700000000000', '1' * 9 + '٢', '1700000000 gpu=0'):
+            with patch.dict(os.environ, GRAM_EPOCH=bad), self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
+
     def test_first_boot_has_its_own_fixed_timer(self):
         profile = dict(configure.select('darwin_metal'), system_partition='userdata')
         for seconds in (360, 900):
             parser = self.out / str(seconds)
             with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_USTACKS='lsd,SpringBoard',
-                            GRAM_IO_CHECK='1'):
+                            GRAM_IO_CHECK='1', GRAM_EPOCH='1800000000'):
                 line = build.boot_line(self.board, 'darwin_metal')
+                self.assertIn('epoch=1800000000', line.split())
+                self.assertIn('membench=2', line.split())
+                self.assertIn('cpuload=5000', line.split())
                 self.assertIn('ufs_bench=2', line.split())
                 self.assertIn('apfs_cheap=0', line.split())
                 self.assertIn('apfs_bundles=1', line.split())

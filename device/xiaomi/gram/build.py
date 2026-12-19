@@ -145,8 +145,15 @@ def boot_line(board, stage='first'):
         args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
+        epoch = os.environ.get('GRAM_EPOCH', '')
+        if epoch:
+            require(len(epoch) == 10 and epoch.isascii() and epoch.isdecimal() and epoch[0] != '0',
+                    'GRAM_EPOCH must be a ten-digit Unix timestamp in seconds')
+            args['epoch'] = 'epoch=' + epoch
         if stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1':
             args['ufs_bench'] = 'ufs_bench=2'
+            args['membench'] = 'membench=2'
+            args['cpuload'] = 'cpuload=5000'
             args['apfs_bundles'] = 'apfs_bundles=1'
             args['apfs_writers'] = 'apfs_writers=1'
             args['apfs_cheap'] = 'apfs_cheap=0'
