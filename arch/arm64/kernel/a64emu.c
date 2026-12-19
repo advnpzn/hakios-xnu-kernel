@@ -53,16 +53,21 @@ static struct __attribute__((aligned(128))) {
 
 /* Read the existing counters at the profiler's cadence without adding
  * another operation to each exception. No process addresses are exposed. */
-uint64_t hakios_emulated_total(void);
+uint64_t hakios_emulated_total(uint64_t *memory, uint64_t *conversions, uint64_t *barriers);
 uint64_t
-hakios_emulated_total(void)
+hakios_emulated_total(uint64_t *memory, uint64_t *conversions, uint64_t *barriers)
 {
-	uint64_t n = 0;
+	uint64_t n = 0, by_kind[EMU_KINDS] = { 0 };
 	for (unsigned cpu = 0; cpu < MAX_CPUS; ++cpu) {
 		for (unsigned i = 0; i < EMU_KINDS; ++i) {
-			n += __atomic_load_n(&emu_count[cpu].n[i], __ATOMIC_RELAXED);
+			uint64_t value = __atomic_load_n(&emu_count[cpu].n[i], __ATOMIC_RELAXED);
+			by_kind[i] += value;
+			n += value;
 		}
 	}
+	*memory = by_kind[EMU_RCPC2];
+	*conversions = by_kind[EMU_FJCVTZS];
+	*barriers = by_kind[EMU_SB];
 	return n;
 }
 

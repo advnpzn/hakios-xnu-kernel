@@ -358,10 +358,16 @@ each_instruction(void)
 		trap();
 	}
 	CHECK(emu_lines == 4, "%u lines for 2000 SB", emu_lines);
-	CHECK(hakios_emulated_total() == 2000, "single core total");
+	uint64_t mem, fp, barriers;
+	CHECK(hakios_emulated_total(&mem, &fp, &barriers) == 2000 && barriers == 2000 && !mem && !fp,
+	    "single core total");
 	test_cpu = MAX_CPUS - 1;
 	thread_at(0xd50330ff);
-	CHECK(trap() && emu_lines == 5 && hakios_emulated_total() == 2001, "independent counter and aggregate");
+	CHECK(trap() && emu_lines == 5 && hakios_emulated_total(&mem, &fp, &barriers) == 2001 &&
+	    barriers == 2001, "independent counter and aggregate");
+	thread_at(0xd9401001);
+	CHECK(trap() && hakios_emulated_total(&mem, &fp, &barriers) == 2002 && mem == 1 &&
+	    barriers == 2001 && fp == 0, "ordinary memory operation");
 	test_cpu = 0;
 }
 
