@@ -74,6 +74,59 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 	return parts;
 }
 
+#ifdef RAM_STORAGE_DATA
+/* One outstanding request on the restricted storage service. All clocks
+ * below use the loader's counter and exclude idle time between requests.
+ * A verification read belongs to its write, never to client reads. */
+static const uint64_t block_sizes[] = {4096, 16384, 65536, 262144, 1048576, BLOCK_BUFFER_SIZE};
+struct block_sample {
+	uint64_t calls, bytes, ticks, longest;
+};
+static struct {
+	struct block_sample sample[2][sizeof(block_sizes) / sizeof(block_sizes[0])];
+	uint64_t read, write, flush, verify, crc;
+} block_profile;
+
+static void
+block_record(uint32_t op, uint64_t bytes, uint64_t ticks)
+{
+	for (unsigned i = 0; i < sizeof(block_sizes) / sizeof(block_sizes[0]); ++i) {
+		if (bytes > block_sizes[i]) continue;
+		struct block_sample *s = &block_profile.sample[op == BLOCK_OP_WRITE][i];
+		s->calls++;
+		s->bytes += bytes;
+		s->ticks += ticks;
+		if (ticks > s->longest) s->longest = ticks;
+		break;
+	}
+}
+
+static void
+block_report(void)
+{
+	uint64_t hz = READ_SYSREG(CNTFRQ_EL0);
+	if (!hz) return;
+	print("ufs-io: hz %d crc32_hw %d read_ticks %d write_ticks %d flush_ticks %d verify_ticks %d crc_ticks %d\n",
+	    hz, (uint64_t)ufs_crc32_hw(), block_profile.read, block_profile.write, block_profile.flush,
+	    block_profile.verify, block_profile.crc);
+	for (unsigned op = 0; op < 2; op++) {
+		for (unsigned i = 0; i < sizeof(block_sizes) / sizeof(block_sizes[0]); ++i) {
+			const struct block_sample *s = &block_profile.sample[op][i];
+			if (s->calls)
+				print("ufs-io: %s up_to %d calls %d bytes %d ticks %d longest %d\n",
+				    op ? "write" : "read", block_sizes[i], s->calls, s->bytes, s->ticks, s->longest);
+		}
+	}
+}
+#define BLOCK_TIME(field, operation) do { \
+	uint64_t block_begin = READ_SYSREG(CNTVCT_EL0); \
+	operation; \
+	block_profile.field += READ_SYSREG(CNTVCT_EL0) - block_begin; \
+} while (0)
+#else
+#define BLOCK_TIME(field, operation) do { operation; } while (0)
+#endif
+
 static void
 block_start(void)
 {
@@ -92,6 +145,9 @@ block_start(void)
 	uint64_t nunits = 0;
 
 	block_enabled = 0;
+#ifdef RAM_STORAGE_DATA
+	memset(&block_profile, 0, sizeof(block_profile));
+#endif
 	memset(&block_shared, 0, sizeof(block_shared));
 	block_parts_kept = 0;
 	block_tables();
@@ -447,20 +503,22 @@ block_poll(void)
 
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);
-				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				BLOCK_TIME(crc, want = ufs_crc32(block_buffer, bytes));
+				BLOCK_TIME(write, s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer));
 				if (!EFI_ERROR(s)) {
 					/*
 					 * (out of the device's own cache first, and its answer taken: a flush that failed and a read
 					 * back from that cache would have said "written" of blocks that are not on the flash)
 					 */
-					s = bio->flush_blocks(bio);
+					BLOCK_TIME(flush, s = bio->flush_blocks(bio));
 				}
 				if (!EFI_ERROR(s)) {
-					s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+					BLOCK_TIME(verify, s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer));
 					flush_dcache((uint64_t)(uintptr_t)block_buffer,
 					    (uint64_t)(uintptr_t)block_buffer + bytes);
-					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
+					uint32_t got = 0;
+					if (!EFI_ERROR(s)) BLOCK_TIME(crc, got = ufs_crc32(block_buffer, bytes));
+					if (!EFI_ERROR(s) && got != want) {
 						print("ufs: %d blocks from %d of darwin read back DIFFERENT\n",
 						    count, lba);
 						s = 0x800000000000000AULL;      /* EFI_VOLUME_CORRUPTED */
@@ -486,7 +544,7 @@ block_poll(void)
 				s = 0x8000000000000002ULL;
 				bytes = 0;
 			} else {
-				s = bio->read_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer);
+				BLOCK_TIME(read, s = bio->read_blocks(bio, bio->media->media_id, io_lba, bytes, block_buffer));
 				/* what the controller wrote is in memory; drop whatever this core held of the buffer */
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
 				    (uint64_t)(uintptr_t)block_buffer + bytes);
@@ -496,12 +554,16 @@ block_poll(void)
 		}
 	}
 	block_shared.answer.status = (int64_t)s;
-	block_shared.answer.ticks += READ_SYSREG(CNTVCT_EL0) - started;
+	uint64_t elapsed = READ_SYSREG(CNTVCT_EL0) - started;
+	block_shared.answer.ticks += elapsed;
 	if (EFI_ERROR(s)) {
 		block_shared.answer.failed++;
 	} else {
 		block_shared.answer.served++;
 		block_shared.answer.bytes += bytes;
+#ifdef RAM_STORAGE_DATA
+		block_record(op, bytes, elapsed);
+#endif
 	}
 	__asm__ volatile ("dmb sy" ::: "memory");
 	block_shared.answer.answered = request;
@@ -509,3 +571,4 @@ block_poll(void)
 	    (uint64_t)(uintptr_t)&block_shared.answer + sizeof(block_shared.answer));
 	watch_stage(was_stage, 0);
 }
+#undef BLOCK_TIME

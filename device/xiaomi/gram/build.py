@@ -145,6 +145,8 @@ def boot_line(board, stage='first'):
         args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
+        if stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1':
+            args['ufs_bench'] = 'ufs_bench=2'
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'
             args['metal_fps'] = 'metal_fps=draws,mainpass'

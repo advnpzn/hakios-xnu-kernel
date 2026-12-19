@@ -880,6 +880,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (block_write_requested) {
 		print("ufs: %d writes into darwin, %d bytes, read back the same; %d refused\n", block_writes,
 		    block_write_bytes, block_writes_refused);
+#ifdef RAM_STORAGE_DATA
+		block_report();
+#endif
 	}
 	/* ... and its other cores should all be off again: the next kernel cannot start one that is not -- the core it ran on as
 	 * well, when that was not this one (it turns itself off after it has come back: a moment is given to it) */

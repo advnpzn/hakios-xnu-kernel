@@ -55,6 +55,7 @@
 #include <vm/memory_types.h>
 #include "kernel.h"
 #include "ufshc.h"
+#include "log.h"
 
 #include "board.h"             /* storage { }: the one partition a write may reach */
 
@@ -180,6 +181,7 @@ static uint32_t ufs_bsize[BLOCK_MAX_PARTS];   /* the block size each device is c
 static int ufs_bmajor = -1, ufs_cmajor = -1;
 static bool ufs_ready, ufs_dead;
 static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us;
+static uint64_t ufs_write_wait_us, ufs_write_copy_us;
 static uint64_t ufs_async, ufs_async_inline, ufs_queue_most;  /* requests that do not wait (ufs_workers) */
 static uint64_t ufs_copy_us;                    /* copying out of the loader's buffer */
 static uint64_t ufs_small, ufs_medium, ufs_large; /* requests of <= 4 KB, <= 64 KB, more */
@@ -391,8 +393,12 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		 * The data into the buffer and out of this core's cache before the request is raised:
 		 * core 0 drops its own lines of the buffer and hands it to UEFI's driver.
 		 */
+		uint64_t ns;
+		started = mach_absolute_time();
 		memcpy(ufs_buffer, src, (size_t)bytes);
 		FlushPoC_DcacheRegion((vm_offset_t)ufs_buffer, (size_t)bytes);
+		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
+		ufs_write_copy_us += ns / 1000;
 		ufs_last_part = ~0u;
 	}
 	ufs_page->ask.part = part;
@@ -447,6 +453,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 
 		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
 		ufs_wait_us += ns / 1000;
+		if (op == BLOCK_OP_WRITE) ufs_write_wait_us += ns / 1000;
 	}
 	status = ufs_page->answer.status;
 	if (status != 0) {
@@ -513,7 +520,7 @@ hakios_ufs_report(const char *when)
 	ufshc_report(when);
 	absolutetime_to_nanoseconds(ufs_page->answer.ticks, &loader_ns);
 	printf("ufs: %s: %llu requests (%llu of 4 KB or less, %llu to 64 KB, %llu more; %llu right after "
-	    "the one before), %llu errors, %llu bytes; waiting %llu ms, of it in ReadBlocks %llu ms; "
+	    "the one before), %llu errors, %llu bytes; waiting %llu ms, of it in the loader %llu ms; "
 	    "copying %llu ms\n", when, ufs_requests, ufs_small, ufs_medium, ufs_large, ufs_sequential,
 	    ufs_errors, ufs_bytes, ufs_wait_us / 1000, loader_ns / 1000000, ufs_copy_us / 1000);
 	if (ufs_async != 0 || ufs_async_inline != 0) {
@@ -1349,6 +1356,11 @@ hakios_var_save_on_return(void)
 {
 	/* the data volume on the flash (apfs_rw.c): its last changes committed, while the system is still whole */
 	apfs_rw_sync_all();
+	if (ufs_ready && ufs_write_part >= 0) {
+		hakios_say("ufs: shutdown: read %llu bytes %llu calls wait %llu us copy %llu us, write %llu bytes %llu calls "
+		    "wait %llu us copy %llu us, errors %llu\n", ufs_bytes, ufs_requests, ufs_wait_us - ufs_write_wait_us,
+		    ufs_copy_us, ufs_write_bytes, ufs_writes, ufs_write_wait_us, ufs_write_copy_us, ufs_errors);
+	}
 	uint32_t ms = VAR_SAVE_MS;
 	uint64_t waited = 0;
 
@@ -1447,7 +1459,7 @@ ufs_check(void *arg, __unused wait_result_t wr)
  * for its answer (noticing the request, answering), and copying out of its buffer.
  */
 static void
-ufs_bench(__unused void *arg, __unused wait_result_t wr)
+ufs_bench(bool brief)
 {
 	static const uint32_t sizes[] = { 4096, 16384, 65536, 262144, 1048576, 4194304 };
 	uint8_t *dst = kalloc_data(ufs_buffer_size, Z_WAITOK);
@@ -1461,25 +1473,34 @@ ufs_bench(__unused void *arg, __unused wait_result_t wr)
 	}
 	if (dst == NULL || part == BLOCK_MAX_PARTS) {
 		printf("ufs: bench: no partition darwin, or no memory\n");
+		if (dst != NULL) kfree_data(dst, ufs_buffer_size);
 		return;
 	}
 	for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++) {
 		uint64_t total = sizes[z] <= 16384 ? (16ULL << 20) : (128ULL << 20), done = 0, n = 0;
+		if (brief) total = sizes[z] <= 16384 ? (2ULL << 20) : (16ULL << 20);
+		if (sizes[z] > ufs_buffer_size || base > ufs_part_bytes(part) || total > ufs_part_bytes(part) - base) break;
 		uint64_t wait0 = ufs_wait_us, copy0 = ufs_copy_us, loader0 = ufs_page->answer.ticks;
 		uint64_t started = mach_absolute_time(), ns, loader_ns;
 		int error = 0;
 
 		while (done < total && error == 0) {
 			error = ufs_read(part, base + done, dst, sizes[z]);
+			if (error) break;
 			done += sizes[z];
 			n++;
 		}
 		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
 		absolutetime_to_nanoseconds(ufs_page->answer.ticks - loader0, &loader_ns);
-		printf("ufs: bench: %7u bytes a request: %4llu MB/s, %llu requests, %llu us each: "
+		if (error || !n) {
+			hakios_say("ufs: bench: read failed at block size %u, error %d\n", sizes[z], error);
+			break;
+		}
+		uint64_t wait = ufs_wait_us - wait0, service = loader_ns / 1000;
+		hakios_say("ufs: bench: %7u bytes a request: %4llu MB/s, %llu requests, %llu us each: "
 		    "ReadBlocks %llu, the rest of waiting %llu, copying %llu%s\n", sizes[z],
 		    ns ? (done * 1000ULL) / ns : 0, n, ns / 1000 / n, loader_ns / 1000 / n,
-		    (ufs_wait_us - wait0 - loader_ns / 1000) / n, (ufs_copy_us - copy0) / n,
+		    (wait > service ? wait - service : 0) / n, (ufs_copy_us - copy0) / n,
 		    error ? " (an error)" : "");
 		base += total;
 	}
@@ -2205,10 +2226,10 @@ hakios_ufs_init(void)
 		    ufs_var_native ? "by this kernel's own driver, into that window only" : "through the loader");
 	}
 
+	/* ufs_bench=1 measures reads then returns to the loader. ufs_bench=2 samples up to 68 MiB before normal startup. */
 	if (PE_parse_boot_argn("ufs_bench", &check, sizeof(check)) && check != 0) {
-		/* right here, in bsd_init's thread, and then back to the loader: nothing else is wanted */
-		ufs_bench(NULL, THREAD_AWAKENED);
-		loader_return();
+		ufs_bench(check == 2);
+		if (check != 2) loader_return();
 	}
 	check = 0;
 	if (PE_parse_boot_argn("ufs_check", &check, sizeof(check)) && check == 2) {

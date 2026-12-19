@@ -207,6 +207,16 @@ Its loader accepts only a 900-second timer. Keep the same battery and
 temperature monitoring throughout. Omit the variable and rebuild for
 subsequent boots. The normal loader rejects the longer interval.
 
+Use `GRAM_IO_CHECK=1` to measure the loader's storage path before
+launchd. `ufs_bench=2` reads up to 68 MiB of consecutive blocks from
+System in disjoint runs at 4 KiB through 4 MiB per request. The rates
+include the mailbox and memory copy. The `ufs-io` return report groups
+all completed requests by size. Divide the tick counts by the reported
+counter frequency for seconds of service. Write service includes cache
+flushes, readback and both checksums. These are measurements of the
+installed storage stack. The flash's theoretical bandwidth needs a separate
+link and device measurement.
+
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
 for the OSM CPU clocks. The hardware check also prints the available rows.
 

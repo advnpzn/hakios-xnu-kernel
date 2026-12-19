@@ -240,8 +240,10 @@ class Gram(unittest.TestCase):
         profile = dict(configure.select('darwin_metal'), system_partition='userdata')
         for seconds in (360, 900):
             parser = self.out / str(seconds)
-            with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_USTACKS='lsd,SpringBoard'):
+            with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_USTACKS='lsd,SpringBoard',
+                            GRAM_IO_CHECK='1'):
                 line = build.boot_line(self.board, 'darwin_metal')
+                self.assertIn('ufs_bench=2', line.split())
                 self.assertIn(f'loader_return_after={seconds}', line.split())
                 self.assertIn('ustacks_count=14' if seconds == 900 else 'ustacks_count=10', line.split())
                 flags = [v for v in build.loader_flags(profile).split() if v.startswith('-DRAM_STORAGE_FIRST_BOOT=')]

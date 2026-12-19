@@ -531,7 +531,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `ufs_bench` | ufs_bench=1: what one request through the loader costs, by size. |
+| `ufs_bench` | ufs_bench=1 measures reads then returns to the loader. ufs_bench=2 samples up to 68 MiB before normal startup. |
 | `ufs_check` | ufs_check=1 reads, once at start, the partitions there are images of in the ROM's firmware-update/ (bluetooth, xbl, tz, ...) through the same path and prints an FNV-1a hash of as many bytes as each image has: tools/ufs-survey.py compares those with the images and with what the loader read itself bef… |
 | `ufs_native` | ufs_native=1: through this kernel's own driver instead, its own transfer list in the controller for the run, if all is as expected; 2: only look; 3: a dry run -- the list in and out again, and in once more for the end of the run to take out, no command sent. |
 | `ufs_native_bench` | ufs_native_bench=1 (with ufs_native=1): what the flash gives with N reads in flight -- N threads each reading at random places of darwin, a size at a time -- MB/s and microseconds a read, for 1, 2, 4, 8, 16 and 31 threads. |

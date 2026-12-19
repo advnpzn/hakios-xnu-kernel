@@ -837,6 +837,20 @@ its_devices(void)
 
 /* the report: the writing line when the store takes writes, none when it does not */
 static void
+startup_reads(void)
+{
+	loader("ufs_write=1 ufs_bench=2");
+	hakios_ufs_init();
+	/* The test's mailbox holds 64 KiB. Only the first three sizes fit. */
+	CHECK(!writes_asked && asked_n == 512 + 128 + 256 && n("ufs_bytes") == (20ull << 20),
+	    "unexpected benchmark traffic: %u requests, %u writes", asked_n, writes_asked);
+	CHECK(asked[0].op == BLOCK_OP_READ && asked[0].part == DARWIN && asked[0].lba == 0 &&
+	    logged("ufs: bench:") && !n("ufs_errors"), "sequential benchmark: %s", log_text);
+	hakios_var_save_on_return();
+	CHECK(logged("ufs: shutdown: read") && !writes_asked, "read-only benchmark");
+}
+
+static void
 the_report(void)
 {
 	loader("ufs_write=1");
@@ -1094,6 +1108,7 @@ main(int argc, char **argv)
 		{ "a_request_that_waits", a_request_that_waits, 1 }, { "reference_names", reference_names, 1 }, { "the_writes_own_checks", the_writes_own_checks, 1 },
 		{ "reads_short_of_a_block", reads_short_of_a_block, 1 }, { "reads_that_follow", reads_that_follow, 1 }, { "its_devices", its_devices, 1 },
 		{ "the_report", the_report, 1 }, { "the_report_read_only", the_report_read_only, 1 }, { "one_past_the_last", one_past_the_last, 1 },
+		{ "startup_reads", startup_reads, 1 },
 	};
 
 	if (argc < 2) {
