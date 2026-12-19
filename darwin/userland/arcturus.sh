@@ -86,7 +86,9 @@ if [ "$native" = 0 ]; then pac_strip "$OBJ/ArcturusEngine"; fi
 "$LDID" -S "$OBJ/ArcturusEngine"
 if [ "$native" = 1 ] && [ "$CHIP" = 618 ] && [ "${GRAM_METAL_CHECK:-0}" = 1 ]; then
 	# Objective-C++ for the engine's own AIR fixtures. Only the plug-in links a driver.
-	"${link[@]}" -x objective-c++ -std=c++17 -Wall -Werror -framework Foundation -framework Metal -lobjc -lc++ \
+	"${LLVM_AS:-llvm-as}" "$M/tools/kernels/imageblock_fill.ll" -o "$OBJ/imageblock_fill.bc"
+	python3 -I "$M/tools/bc-header.py" "$OBJ/imageblock_fill.bc" imageblock_fill > "$OBJ/imageblock_fill_bc.hpp"
+	"${link[@]}" -I"$OBJ" -x objective-c++ -std=c++17 -Wall -Werror -framework Foundation -framework Metal -lobjc -lc++ \
 		"$M/runtime/validation/metal_hardware.m" -o "$OBJ/metal_hardware"
 	"$LDID" -S "$OBJ/metal_hardware"
 fi

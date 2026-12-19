@@ -635,6 +635,40 @@ TEST(c_api_texture_dispatch) {
     arcturus_engine_close(d);
 }
 
+// Match metal_hardware's orange fill. This checks submission with two empty texture
+// slots. Only the hardware check executes the shader and verifies its pixels.
+TEST(c_api_dispatches_lowered_imageblock_fill_at_texture_two) {
+    if (!arcturus_engine_has_compiler()) return;
+    auto bc = readFile("out/host/kernels/imageblock_fill.bc");
+    CHECK(!bc.empty());
+    auto* k = arcturus_engine_kernel_compile_bitcode(bc.data(), bc.size());
+    CHECK(k);
+    if (!k) return;
+    CHECK_EQ(arcturus_engine_kernel_threadgroup_memory(k), 0u);
+    CHECK(arcturus_engine_kernel_max_threads(k) >= 64);
+    auto* d = arcturus_engine_open_fake();
+    auto* q = arcturus_engine_queue_new(d);
+    auto* out = arcturus_engine_texture_new(d, 2, 115, 96, 40, 3);  // RGBA16Float, shader read and write
+    CHECK(out);
+    const unsigned groups[3] = {4, 8, 1}, threads[3] = {16, 4, 1};
+    arcturus_engine_texture* textures[] = {nullptr, nullptr, out};
+    auto* cb = arcturus_engine_cb_new(q);
+    CHECK_EQ(arcturus_engine_cb_dispatch2(cb, k, groups, threads, nullptr, nullptr, 0, textures, 2, nullptr, 0), -1);
+    CHECK(strstr(arcturus_engine_error(), "no texture bound at index 2") != nullptr);
+    arcturus_engine_cb_free(cb);
+    cb = arcturus_engine_cb_new(q);
+    CHECK_EQ(arcturus_engine_cb_dispatch2(cb, k, groups, threads, nullptr, nullptr, 0, textures, 3, nullptr, 0), 0);
+    arcturus_engine_cb_commit(cb, nullptr, nullptr);
+    arcturus_engine_cb_wait(cb);
+    CHECK(arcturus_engine_cb_status(cb) == ARCTURUS_ENGINE_COMPLETED);
+    CHECK(arcturus_engine_cb_error(cb)[0] == 0);
+    arcturus_engine_cb_free(cb);
+    arcturus_engine_texture_free(out);
+    arcturus_engine_queue_free(q);
+    arcturus_engine_close(d);
+    arcturus_engine_kernel_free(k);
+}
+
 // --- programs and draws through C ------------------------------------------------------------------------------------------
 
 TEST(c_api_program_and_draw) {

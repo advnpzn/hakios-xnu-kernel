@@ -7,6 +7,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include "../../validation/fixtures/fill_id_bc.hpp"
+#include "imageblock_fill_bc.hpp"
 #include "../../validation/fixtures/tri_pos_vs_bc.hpp"
 #include "../../validation/fixtures/tri_color_fs_bc.hpp"
 
@@ -120,6 +121,58 @@ static int check_compute(id<MTLDevice> device, id<MTLCommandQueue> queue)
     [output release];
     [state release];
     LOG("compute fill_id readback 1024/1024 passed\n");
+    return 0;
+}
+
+/* The compiler turns this specific full-group fill into independent stores.
+ * Exercise the ordinary compute encoder, with no tile pass or scratch memory. */
+static int check_imageblock_fill(id<MTLDevice> device, id<MTLCommandQueue> queue)
+{
+    LOG("dispatching explicit imageblock fill\n");
+    id<MTLFunction> kernel = [GramAIR function:@"orange" type:MTLFunctionTypeKernel device:device
+        bytes:imageblock_fill_bc length:sizeof(imageblock_fill_bc)];
+    NSError *error = nil;
+    id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:kernel error:&error];
+    if (!state) LOG("imageblock fill pipeline: %s\n", error.localizedDescription.UTF8String);
+    CHECK(state && state.maxTotalThreadsPerThreadgroup >= 64 && !state.staticThreadgroupMemoryLength);
+
+    // Leave a guard to the right and below the grid. All values are exact half floats.
+    const unsigned w = 96, h = 40, gridW = 64, gridH = 32;
+    const uint16_t orange[4] = {0x3c00, 0x3800, 0, 0x3c00};   // 1, 0.5, 0, 1
+    const uint16_t guard = 0x3400;                             // 0.25
+    uint16_t pixels[h][w][4];
+    for (auto &row : pixels) for (auto &pixel : row) for (auto &v : pixel) v = guard;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+        width:w height:h mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    id<MTLTexture> target = [device newTextureWithDescriptor:desc];
+    CHECK(target);
+    MTLRegion region = MTLRegionMake2D(0, 0, w, h);
+    [target replaceRegion:region mipmapLevel:0 withBytes:pixels bytesPerRow:sizeof(pixels[0])];
+    id<MTLCommandBuffer> cmd = queue.commandBuffer;
+    id<MTLComputeCommandEncoder> enc = cmd.computeCommandEncoder;
+    CHECK(enc);
+    [enc setComputePipelineState:state];
+    [enc setTexture:target atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(gridW / 16, gridH / 4, 1) threadsPerThreadgroup:MTLSizeMake(16, 4, 1)];
+    [enc endEncoding];
+    CHECK(!finish(cmd));
+    memset(pixels, 0xa5, sizeof(pixels));
+    [target getBytes:pixels bytesPerRow:sizeof(pixels[0]) fromRegion:region mipmapLevel:0];
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+        for (unsigned c = 0; c < 4; ++c) {
+            const uint16_t expected = x < gridW && y < gridH ? orange[c] : guard;
+            if (pixels[y][x][c] != expected) {
+                LOG("imageblock fill at (%u,%u) channel %u got %#x expected %#x\n", x, y, c, pixels[y][x][c], expected);
+                return 1;
+            }
+        }
+    }
+    [target release];
+    [state release];
+    LOG("explicit imageblock fill readback %u/%u and %u guard pixels passed\n",
+        gridW * gridH, gridW * gridH, w * h - gridW * gridH);
     return 0;
 }
 
@@ -373,6 +426,7 @@ static int run(void)
     CHECK(!check_variants(device));
     CHECK(!check_compute(device, queue));
     CHECK(!check_render(device, queue));
+    CHECK(!check_imageblock_fill(device, queue));
     [queue release];
     [device release];
     return 0;
