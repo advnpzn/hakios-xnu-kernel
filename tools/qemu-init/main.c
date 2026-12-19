@@ -477,7 +477,11 @@ start_with_stack(long *stack)
 	}
 	say("\n");
 	say("================================================================\n");
+#ifdef CONSOLE_DISK_SYSTEM
+	say("  user space: /sbin/gram-init, pid ");
+#else
 	say("  user space: /sbin/launchd, pid ");
+#endif
 	say_number((uint64_t)syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0));
 	say(", a program of this repository\n");
 	say("================================================================\n");
@@ -492,6 +496,10 @@ start_with_stack(long *stack)
 #ifdef CONSOLE_STORAGE
 	extern void storage_status(void);
 	storage_status();
+#endif
+#if defined(CONSOLE_DISK_BOOT) || defined(CONSOLE_DISK_SYSTEM)
+	extern void storage_boot(void);
+	storage_boot();
 #endif
 #if defined(CONSOLE_RADIO_STAGE) || defined(CONSOLE_A618)
 	extern void board_status(void);

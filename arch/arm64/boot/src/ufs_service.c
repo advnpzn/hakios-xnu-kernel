@@ -88,6 +88,10 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 	return parts;
 }
 
+#ifdef RAM_STORAGE_DATA
+#include "storage_layout.h"
+#endif
+
 static void
 block_start(void)
 {
@@ -202,6 +206,18 @@ block_start(void)
 		if (target == BLOCK_MAX_PARTS) return;
 		struct loader_block_part chosen = block_shared.part[target];
 		efi_block_io *bio = block_bios[target];
+#ifdef RAM_STORAGE_DATA
+		if (block_write_part != (int)target || !block_storage_layout(bio, chosen.blocks)) {
+			print("storage: unverified system or data window, refusing disk boot\n");
+			block_write_part = -1;
+			return;
+		}
+		/* The BSD driver already knows the bounds of darwin and darwin_var.
+		 * Alias this handle only on the page, never rename a GPT entry. */
+		memset(chosen.name, 0, sizeof(chosen.name));
+		memcpy(chosen.name, "darwin", 7);
+		block_write_part = 0;
+#endif
 		memset(block_shared.part, 0, sizeof(block_shared.part));
 		block_shared.part[0] = chosen;
 		block_bios[0] = bio;
@@ -261,6 +277,7 @@ block_start(void)
 	}
 #endif
 	/* the kernel's own transfer list: this loader's area, if the controller is as UEFI keeps it */
+#ifndef RAM_STORAGE_PARTITION
 	if (hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
 		memset(hc_area, 0, sizeof(hc_area));
 		flush_dcache((uint64_t)(uintptr_t)hc_area, (uint64_t)(uintptr_t)hc_area + sizeof(hc_area));
@@ -277,6 +294,7 @@ block_start(void)
 	} else if (hc_requested) {
 		print("ufs: the kernel's own transfer list is not offered: the controller is not as UEFI keeps it\n");
 	}
+#endif
 	hc_refused_reads = 0;
 	hc_log_skips = 0;
 	/* per run, like the two above: this loader stays resident across runs, and a tally carried
@@ -423,7 +441,7 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
-#ifdef LOADER_RAM_ONLY
+#if defined(LOADER_RAM_ONLY) && !defined(RAM_STORAGE_DATA)
 			s = EFI_ERROR_BIT | 8; /* EFI_WRITE_PROTECTED */
 			bytes = 0;
 			block_writes_refused++;

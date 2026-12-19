@@ -6,6 +6,8 @@
 #
 #   tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]
 #   --storage LABEL: mount the selected UEFI partition read only and report system files.
+#   --disk-boot: build a small root that switches to a read-only UFS system.
+#   --disk-system: build the separate on-disk root with the APFS data test.
 #   --a618: print fixed offscreen draw results from the GPU driver.
 #   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
 #   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
@@ -23,9 +25,20 @@ flags=(-fno-stack-protector -Wall -Wextra)
 shift
 local_fw=
 program_only=0
+disk=
+option_count=$#
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
+	--disk-boot|--disk-system)
+		[ "$option_count" = 1 ] || { echo "disk mode must be used alone" >&2; exit 2; }
+		disk=$1
+		if [ "$disk" = --disk-boot ]; then
+			flags+=(-DCONSOLE_DISK_BOOT)
+		else
+			flags+=(-DCONSOLE_DISK_SYSTEM)
+		fi
+		;;
 	--storage)
 		shift
 		[[ "$1" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || { echo "invalid system label" >&2; exit 2; }
@@ -45,7 +58,7 @@ while [ "$#" -gt 0 ]; do
 		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
 			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
 		;;
-	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL]" >&2; exit 2 ;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL | --disk-boot | --disk-system]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -66,6 +79,14 @@ printf '%s\n' "This root was made by tools/qemu-root.sh: an APFS image of nothin
 	"/sbin/launchd, which is tools/qemu-init/, and /dev, where the kernel mounts devfs." > "$W/root/etc/motd"
 python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/root/sbin/launchd" > /dev/null
 chmod 755 "$W/root/sbin/launchd"
+if [ "$disk" = --disk-boot ]; then
+	mkdir -p "$W/root/flash"
+elif [ "$disk" = --disk-system ]; then
+	mkdir -p "$W/root/private/preboot" "$W/root/private/var"
+	mv "$W/root/sbin/launchd" "$W/root/sbin/gram-init"
+	printf 'HakiOS storage v1\n' > "$W/root/etc/hakios-storage"
+	printf 'Open XNU UFS system. /sbin/gram-init runs the APFS persistence check.\n' > "$W/root/etc/motd"
+fi
 if [ "$program_only" = 1 ]; then
 	[ -z "$local_fw" ] || { echo "qemu-root: --program-only excludes --local-fw" >&2; exit 2; }
 	cp "$W/root/sbin/launchd" "$out"

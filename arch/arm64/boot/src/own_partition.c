@@ -7,7 +7,11 @@
 static int
 block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const struct loader_block_part *bp)
 {
+#ifdef RAM_STORAGE_DATA
+	static const char name[] = RAM_NAME(RAM_STORAGE_PARTITION);
+#else
 	static const char name[] = "darwin";
+#endif
 	const char *why = NULL;
 
 	for (unsigned i = 0; i < sizeof(name); i++) {
@@ -31,12 +35,21 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 		why = "its blocks are not what they were";
 	} else if (bio->media->read_only) {
 		why = "UEFI gives it out read only";
+#ifdef RAM_STORAGE_DATA
+	} else if (bp->flags || !bio->media->logical || !bio->media->present || bio->media->removable ||
+	    !bio->read_blocks || !bio->write_blocks || !bio->flush_blocks || (info->attributes & (1ULL << 60))) {
+		why = "no writable logical UEFI partition";
+	} else if (BLOCK_WRITE_FIRST != RAM_STORAGE_DATA || BLOCK_WRITE_FIRST >= bp->blocks) {
+		why = "unexpected data window";
+#endif
 	}
 	if (why != NULL) {
 		print("ufs: darwin: no write will be served: %s\n", why);
 		return 0;
 	}
+#ifndef RAM_STORAGE_DATA
 	print("ufs: darwin (LBA %d..%d of unit 0): its blocks from %d on may be written this run\n",
 	    info->start_lba, info->end_lba, BLOCK_WRITE_FIRST);
+#endif
 	return 1;
 }

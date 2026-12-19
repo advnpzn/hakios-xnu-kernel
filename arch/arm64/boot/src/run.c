@@ -251,7 +251,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		    c[11] <= '9';
 	}
 #ifdef RAM_STORAGE_PARTITION
-	if (!ram_storage_args(pi.cmdline) || ufs_requested != 2 || block_write_requested || block_probe_requested || hc_requested) {
+	if (!ram_storage_args(pi.cmdline) || ufs_requested != 2 || block_write_requested != RAM_STORAGE_WRITES ||
+	    block_probe_requested || hc_requested) {
 		print("storage: wrong mode for this loader\n");
 		return 0;
 	}

@@ -1,4 +1,7 @@
-/* Part of the loader (included by loader.c, not compiled alone): optional USB diagnostics with storage services off. */
+/* Part of the loader (included by loader.c): USB diagnostics with an optional bounded UFS service. */
+#if defined(RAM_STORAGE_DATA) && (!defined(LOADER_RAM_ONLY) || !defined(RAM_STORAGE_PARTITION))
+#error The data window requires the restricted single-partition loader.
+#endif
 /*
  * Only for bring-up. The board and geometry come from the selected package.
  * A common framebuffer cannot distinguish devices with the same UEFI layout.
@@ -30,15 +33,20 @@ ram_reboot_word(const struct platform *platform, uint64_t base, uint32_t w, uint
 #ifdef RAM_RADIO_STAGE
 #error A private radio root cannot use a storage loader.
 #endif
+#ifdef RAM_STORAGE_DATA
+#define RAM_STORAGE_ACCESS "system read only, data writable"
+#define RAM_STORAGE_WRITES 1
+#else
 #define RAM_STORAGE_ACCESS "read only"
+#define RAM_STORAGE_WRITES 0
+#endif
 
-/* A loader exposing a named GPT partition accepts one UEFI-backed read
- * service. The host cannot supply the page address, write mode or a
- * native controller override. Keep the ordinary diagnostic command set. */
+/* Keep the access mode a build choice. Reject duplicates, direct controller
+ * access, alternate roots and requests to format an existing volume. */
 static int
 ram_storage_args(const char *line)
 {
-	unsigned ufs = 0, root = 0;
+	unsigned ufs = 0, root = 0, writes = 0, system = 0, data = 0;
 	if (!line) return 0;
 	while (*line) {
 		while (*line == ' ') line++;
@@ -52,6 +60,14 @@ ram_storage_args(const char *line)
 			if (!TOKEN_IS("ufs=2") || ufs++) return 0;
 		} else if (starts_with(line, "rd=")) {
 			if (!TOKEN_IS("rd=md0") || root++) return 0;
+#ifdef RAM_STORAGE_DATA
+		} else if (TOKEN_IS("ufs_write=1")) {
+			if (writes++) return 0;
+		} else if (TOKEN_IS("root_apfs=ufs_darwin")) {
+			if (system++) return 0;
+		} else if (TOKEN_IS("var_apfs=1")) {
+			if (data++) return 0;
+#endif
 		} else if (starts_with(line, "ufs_") || starts_with(line, "root_apfs=") ||
 		    starts_with(line, "var_apfs=") || starts_with(line, "var_store=")) {
 			return 0;
@@ -59,7 +75,8 @@ ram_storage_args(const char *line)
 #undef TOKEN_IS
 		line = end;
 	}
-	return ufs && root;
+	return ufs && root && writes == RAM_STORAGE_WRITES &&
+	       system == RAM_STORAGE_WRITES && data == RAM_STORAGE_WRITES;
 }
 #endif
 

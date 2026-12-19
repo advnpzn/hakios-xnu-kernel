@@ -57,12 +57,19 @@ class Gram(unittest.TestCase):
                 args = build.boot_line(self.board, stage).split()
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
                 count = {'bench2': 2, 'bench7': 7, 'storage': 7}.get(stage, 1)
-                if stage in configure.GPU_STAGES or stage in configure.RADIO_STAGES:
+                if stage in (*configure.GPU_STAGES, *configure.RADIO_STAGES, *configure.DISK_STAGES):
                     count = 7
                 seconds = 50 if stage == 'touch_live' or stage in configure.GPU_STAGES else 14
                 flags = build.loader_flags(profile)
                 if stage == 'storage':
                     seconds = 30
+                if stage in configure.DISK_STAGES:
+                    seconds = 45
+                    self.assertIn('-DRAM_STORAGE_DATA=3145728', flags)
+                    self.assertTrue({'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1'} <= set(args))
+                else:
+                    self.assertNotIn('RAM_STORAGE_DATA', flags)
+                    self.assertFalse(any(a.startswith(('ufs_write=', 'root_apfs=', 'var_apfs=')) for a in args))
                 access = stage in configure.STORAGE_STAGES
                 self.assertEqual('-DRAM_STORAGE_PARTITION=userdata' in flags, access)
                 if stage in configure.RADIO_STAGES:

@@ -22,7 +22,8 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
-from configure import (BENCH_CPUS, GPU_STAGES, LOCAL_STAGES, NAME, PRODUCT, RADIO_STAGES,  # noqa: E402
+import storage  # noqa: E402
+from configure import (BENCH_CPUS, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, NAME, PRODUCT, RADIO_STAGES,  # noqa: E402
                        STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
@@ -79,7 +80,10 @@ def read_package(profile, directory):
     require(mkboot.uefi_board(NAME) == (NAME, board['uefi']), 'UEFI packer selected another board')
     require(board['loader']['fb_base'] == int(PRODUCT['framebuffer'], 0) and
             board['uefi']['header_version'] == PRODUCT['boot']['header_version'], 'wrong firmware layout')
-    require('storage' not in board, 'diagnostics cannot include a writable partition')
+    if profile['stage'] in DISK_STAGES:
+        profile['storage'] = storage.check_window(board.get('storage'))
+    else:
+        require('storage' not in board, 'only a disk build uses a private storage package')
     require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150', 'touch-ft8756'} <= set(board['features']) and
             board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
             and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
@@ -109,7 +113,7 @@ def boot_line(board, stage='first'):
     require(set(boards.boot_arguments(board)) == required, 'unexpected RAM diagnostic defaults')
     for token in boards.boot_arguments(board, STAGES[stage]):
         args[defconfig.key(token)] = token
-    cpus = 7 if stage in GPU_STAGES or stage in RADIO_STAGES or stage == 'storage' else BENCH_CPUS.get(stage, 1)
+    cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
 
@@ -121,6 +125,10 @@ def check_headers(profile, path):
     require(len(records) == 1 and f'.description = "{profile["description"]}",' in records[0] and
             '.features = ' + (features or '0') + ',' in records[0], 'wrong generated board row')
     require((path / 'platforms.h').read_text().count('&platform_' + NAME + ',') == 1, 'wrong platform count')
+    if profile['stage'] in DISK_STAGES:
+        layout = profile['storage']
+        require(all(f'.{key} = {value}ULL' in records[0] for key, value in layout.items()),
+                'wrong UFS window in kernel header')
     config = (path / 'kconfig.h').read_text()
     for setting in ('QCOM_UFS 1', 'APFS_CHECK 1', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1',
                     'ADRENO_A618 1', 'MODEM_SM7125 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
@@ -134,6 +142,8 @@ def loader_flags(profile):
         label = profile.get('system_partition')
         require(label == 'userdata', 'missing Gram system partition selection')
         extra = ('-DRAM_STORAGE_PARTITION=' + label,)
+        if profile['stage'] in DISK_STAGES:
+            extra += (f'-DRAM_STORAGE_DATA={storage.DATA_FIRST}',)
     if profile['stage'] in RADIO_STAGES:
         stage, seconds = RADIO_STAGES[profile['stage']]
         extra = (f'-DRAM_RADIO_STAGE={stage}', f'-DRAM_RADIO_SECONDS={seconds}')
@@ -256,7 +266,9 @@ def gpu_firmware(directory, size):
 
 def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
-    if profile['stage'] in STORAGE_STAGES:
+    if profile['stage'] in DISK_STAGES:
+        args += ['--disk-boot']
+    elif profile['stage'] in STORAGE_STAGES:
         args += ['--storage', profile['system_partition']]
     with tempfile.TemporaryDirectory() as tmp:
         if profile['stage'] in GPU_STAGES:
@@ -276,7 +288,7 @@ def console_root(env, dest, profile, board):
 
 def build(profile, options):
     if profile['stage'] in LOCAL_STAGES and not options.headers_only:
-        require(options.uefi and not options.zip, 'local firmware requires make bootimage DEVICE=gram without --zip')
+        require(options.uefi and not options.zip, 'local firmware or storage requires make bootimage DEVICE=gram without --zip')
     base = options.out.resolve() / profile['stage']
     pkg = package_dir()
     env = environment(profile, pkg.parent)
@@ -311,6 +323,10 @@ def build(profile, options):
             console_root(env, dest, profile, board)
             entries.append(('ramdisk', (dest / 'console.apfs').read_bytes()))
             files.append('console.apfs')
+            if profile['stage'] in DISK_STAGES:
+                # Separate executable. Only the bootstrap goes into the RAM payload.
+                run(env, 'tools/qemu-root.sh', dest / 'system.apfs', '--disk-system', log=dest / 'system.log')
+                files.append('system.apfs')
         payload(dest, 'run.bin', [*entries, ('cmdline', cmdline.encode() + b'\0')])
         files += ['kernel', 'run.bin']
     if firmware:
