@@ -117,6 +117,9 @@ struct apfs_rwmount {
 	struct apfs_rwnode **rm_hash;
 	uint32_t             rm_mount_time, rm_last_mtime;
 	uint64_t             rm_commits, rm_commit_us, rm_commit_us_max, rm_ops, rm_fsyncs, rm_purged;
+	/* write(2) payload excludes mmap stores. File strategy I/O includes
+	 * pageouts, while transaction writes go directly via rw_dev_write. */
+	uint64_t             rm_write_payload, rm_strategy_bytes, rm_transaction_bytes, rm_pressure;
 	/* where the time goes (microseconds, counts): kern.apfs_rw */
 	uint64_t             rm_t_dread, rm_n_dread, rm_t_dwrite, rm_n_dwrite, rm_t_flush, rm_n_flush;
 	uint64_t             rm_t_make, rm_n_make, rm_t_vcreate, rm_n_vcreate, rm_t_remove, rm_n_remove;
@@ -242,6 +245,7 @@ rw_dev_write(void *ctx, uint64_t off, const void *buf, size_t len)
 	uint64_t t0 = mach_absolute_time();
 	int error = rw_dev_io(ctx, true, off, __DECONST(void *, buf), len);
 
+	if (!error) os_atomic_add(&rm->rm_transaction_bytes, (uint64_t)len, relaxed);
 	rm->rm_t_dwrite += rw_us(t0);
 	rm->rm_n_dwrite++;
 	return error;
@@ -422,6 +426,7 @@ rw_may_change(struct apfs_rwmount *rm, uint64_t blocks)
 		const char *site = rm->rm_hold_site;
 		int error;
 
+		rm->rm_pressure++;
 		rw_unlock(rm);
 		error = rw_commit(rm, false);
 		rw_lock_at(rm, site);
@@ -1630,6 +1635,7 @@ apfs_rw_write(struct vnop_write_args *ap)
 		t0 = mach_absolute_time();
 		rw_begin(rm);
 		e = rw_changed(rm, apfs_fs_written(&rm->rm_v, node->n_id, (uint64_t)MAX(size, end)), "a write's length and time");
+		rm->rm_write_payload += (uint64_t)(end - off);
 		rm->rm_t_wmeta += rw_us(t0);
 		rm->rm_n_wmeta++;
 		rw_unlock(rm);
@@ -1716,14 +1722,16 @@ apfs_rw_blockmap(struct vnop_blockmap_args *ap)
 static int
 apfs_rw_strategy(struct vnop_strategy_args *ap)
 {
-	struct apfs_rwnode *node = NODE(buf_vnode(ap->a_bp));
+	struct apfs_rwmount *rm = NODE(buf_vnode(ap->a_bp))->n_mount;
 
 	/* (buf_strategy takes the arguments, not the buffer: it maps the logical block with VNOP_BLOCKMAP if need be) */
 	uint64_t t0 = mach_absolute_time();
-	int error = buf_strategy(node->n_mount->rm_devvp, ap);
+	uint64_t written = buf_flags(ap->a_bp) & B_READ ? 0 : buf_count(ap->a_bp);
+	int error = buf_strategy(rm->rm_devvp, ap);
 
-	node->n_mount->rm_t_strategy += rw_us(t0);
-	node->n_mount->rm_n_strategy++;
+	if (!error && written) os_atomic_add(&rm->rm_strategy_bytes, written, relaxed);
+	rm->rm_t_strategy += rw_us(t0);
+	rm->rm_n_strategy++;
 	return error;
 }
 
@@ -2573,6 +2581,7 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 	int error;
 	bool again;
 	uint64_t commits, usec, longest, ops, fsyncs, start = mach_absolute_time(), ns;
+	uint64_t payload, pressure;
 
 	do {
 		error = rw_commit(rm, true);
@@ -2584,10 +2593,15 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 		longest = rm->rm_commit_us_max;
 		ops = rm->rm_ops;
 		fsyncs = rm->rm_fsyncs;
+		payload = rm->rm_write_payload;
+		pressure = rm->rm_pressure;
 		rw_unlock_shared(rm);
 		lck_mtx_unlock(&rm->rm_cmtx);
 	} while (again);
 	absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
+	printf("apfs-rw: payload %llu bytes, strategy %llu bytes, transaction %llu bytes, pressure %llu\n",
+	    (unsigned long long)payload, (unsigned long long)os_atomic_load(&rm->rm_strategy_bytes, relaxed),
+	    (unsigned long long)os_atomic_load(&rm->rm_transaction_bytes, relaxed), (unsigned long long)pressure);
 	printf("apfs-rw: return: %llu ops, %llu fsyncs, %llu commits, %llu ms total, %llu ms longest, "
 	    "%llu ms final sync, error %d\n", (unsigned long long)ops, (unsigned long long)fsyncs,
 	    (unsigned long long)commits, (unsigned long long)(usec / 1000), (unsigned long long)(longest / 1000),
