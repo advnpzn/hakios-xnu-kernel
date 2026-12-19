@@ -1838,40 +1838,57 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  
  static void handle_kernel_breakpoint(arm_saved_state_t *, uint64_t);
  
-@@ -766,6 +767,8 @@ is_platform_error(uint64_t esr)
+@@ -766,6 +767,37 @@ is_platform_error(uint64_t esr)
  	       is_table_walk_error(fault_code);
  }
  
 +extern void loader_log_line(const char *line);
 +
++/* Keep the early boot log bounded even on SMP. Once full, leave the
++ * counter read-only. A write on every trap bounces this line between
++ * clusters and eventually wraps, re-enabling the diagnostic. */
++#define HK_USER_FAULT_LIMIT 16u
++static uint32_t hk_user_faults;
++
++static __attribute__((cold, noinline)) void
++hk_log_early_user_fault(arm_saved_state_t *state, uint64_t esr, vm_offset_t far)
++{
++	uint32_t seen;
++	do {
++		seen = os_atomic_load(&hk_user_faults, relaxed);
++		if (seen >= HK_USER_FAULT_LIMIT) {
++			return;
++		}
++	} while (!os_atomic_cmpxchg(&hk_user_faults, seen, seen + 1, relaxed));
++
++	char line[200];
++	uint64_t ia = 0, ga = 0;
++#if HAS_STD_PAC        /* hakios: no key registers on an ARMv8.2 core */
++	__asm__ volatile ("mrs %0, APIAKeyLo_EL1" : "=r" (ia));
++	__asm__ volatile ("mrs %0, APGAKeyLo_EL1" : "=r" (ga));
++#endif
++	snprintf(line, sizeof(line), "hakios: user exception esr=0x%llx far=0x%lx pc=0x%llx lr=0x%llx sp=0x%llx ia key %s\n",
++	    esr, far, get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_sp(state), ia ? "set" : "zero");
++	loader_log_line(line);
++	(void)ga;
++}
++
  void
  sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused bool did_initiate_panic_lockdown)
  {
-@@ -804,6 +807,23 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -804,6 +836,11 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  #endif
  	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
  
-+	if (is_user && class != ESR_EC_SVC_64) {
-+		/* hakios: the first user-mode faults, on one line each, before they become signals */
-+		static uint32_t hk_user_faults;
-+		if (hk_user_faults++ < 16) {
-+			char line[200];
-+			uint64_t ia = 0, ga = 0;
-+#if HAS_STD_PAC        /* hakios: no key registers on an ARMv8.2 core */
-+			__asm__ volatile ("mrs %0, APIAKeyLo_EL1" : "=r" (ia));
-+			__asm__ volatile ("mrs %0, APGAKeyLo_EL1" : "=r" (ga));
-+#endif
-+			snprintf(line, sizeof(line), "hakios: user exception esr=0x%llx far=0x%lx pc=0x%llx lr=0x%llx sp=0x%llx ia key %s\n",
-+			    esr, far, get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_sp(state), ia ? "set" : "zero");
-+			loader_log_line(line);
-+			(void)ga;
-+		}
++	if (is_user && class != ESR_EC_SVC_64 &&
++	    __improbable(os_atomic_load(&hk_user_faults, relaxed) < HK_USER_FAULT_LIMIT)) {
++		hk_log_early_user_fault(state, esr, far);
 +	}
 +
  #if CONFIG_SPTM
  	// Lockdown should only be initiated for kernel exceptions
  	assert(!(is_user && did_initiate_panic_lockdown));
-@@ -1010,6 +1030,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+@@ -1010,6 +1047,10 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
  			break;
  		}
  #endif /* CONFIG_XNUPOST */
@@ -1882,7 +1899,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  		handle_uncategorized(&context->ss);
  		break;
  
-@@ -2989,7 +3013,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
+@@ -2989,7 +3030,10 @@ handle_simd_trap(arm_saved_state_t *state, uint64_t esr)
  	uint32_t                   instr     = 0;
  
  	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
@@ -1894,7 +1911,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
  	}
  
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
-@@ -3236,12 +3263,23 @@ sleh_interrupt_handler_epilogue(void)
+@@ -3236,12 +3280,23 @@ sleh_interrupt_handler_epilogue(void)
  	recount_leave_interrupt();
  }
  
