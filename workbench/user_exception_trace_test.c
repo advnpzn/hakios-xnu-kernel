@@ -56,7 +56,6 @@ struct fake_thread {
 #define TH_RUN                  0x04
 #define kThreadWaitPortReceive  0x02
 #define kThreadWaitPortSend     0x04
-static uint32_t thread_get_block_hint(thread_t thread) { return thread->block_hint; }
 static uint64_t thread_last_run_time(thread_t thread) { return thread->last_run_time; }
 static struct fake_task the_task, kernel_task_itself;
 static struct fake_thread the_thread;

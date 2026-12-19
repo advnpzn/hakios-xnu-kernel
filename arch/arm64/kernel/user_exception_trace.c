@@ -306,7 +306,7 @@ ustacks_task(task_t task, struct proc *proc)
 			 * walk the wait queue as a stopped stackshot does. */
 			if ((snap[count].state & (TH_WAIT | TH_RUN)) == TH_WAIT) {
 				uint64_t last = thread_last_run_time(thread);
-				first_hint = thread_get_block_hint(thread);
+				first_hint = (uint32_t)thread->block_hint;
 				uint64_t now = mach_absolute_time();
 				if (last && last < now && last == thread_last_run_time(thread) &&
 				    (thread->state & (TH_WAIT | TH_RUN)) == TH_WAIT && first_switches == thread->c_switch) {
