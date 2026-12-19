@@ -5,6 +5,8 @@ first lines; `make` lists the common ones.
 
 | Tool | What it does |
 | --- | --- |
+| `opencore.sh` | Runs the OpenCore helper in `boot/opencore` with this checkout as the kernel source. |
+| `package.py` | Lists devices or collects the kernel, loader and OpenCore files under `out/target/product/`. |
 | `boards.py` | The boards as data. Validates board and SoC files (`check`), says what a board has on and what it can turn on next (`status`), takes a package being started through the steps of `Documentation/porting.md` and says what is left before its first boot, the template's words left in a comment among it (`doctor`), starts a board from a phone's Android device tree (`new`), writes the tables the code is built with (`gen`, which takes every package or none). The tools that work on one phone (`image.py`, `mkboot.py`, `phone-ready.py`, `./bench`) take its packages through `boards.usable()`: another package that fails the check is left out with a note. |
 | `boards.py compare BOARD --dts FILE` | A board and its SoC file against an Android device tree: each value as in the tree, different, or not in any tree. For checking a file written by hand, or one that is years old, against the phone's own tree. |
 | `devicetree.py` | What `boards.py new --dts` reads from a device tree: the blocks' addresses, the panel's brightness control, the cores, the keys. A module, not a command. |

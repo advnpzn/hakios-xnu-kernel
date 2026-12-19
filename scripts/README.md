@@ -5,6 +5,7 @@ starting something new, making a release. The tools the builds and the checks ru
 
 | Script | What it does |
 | --- | --- |
+| `package.sh` | Runs the selected builds and passes the device and profile to `tools/package.py`. |
 | `setup-ubuntu.sh [--check] [WHAT...]` | Installs, or only looks for, what the repository needs of an Ubuntu machine, by what it is for: `check`, `kernel`, `loader`, `qemu`, `phone`. |
 | `setup-macos.sh [--check|--install]` | Checks the Xcode SDK and Homebrew tools for a native macOS kernel build; `--install` adds missing Homebrew packages. |
 | `tests-for.py FILE...`, `tests-for.py --changed [REF]` | What to run after changing a file: its parts of `MAINTAINERS`, their tests (each with the command that runs it alone) and documents; `--run` runs them and says which passed. |

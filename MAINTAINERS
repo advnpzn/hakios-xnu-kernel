@@ -175,10 +175,10 @@ F:	drivers/iokit/BoardGPU.cpp
 F:	drivers/iokit/MiniIOSurface.cpp
 F:	drivers/iokit/MiniIOSurface.h
 F:	drivers/iokit/MiniIOMobileFramebuffer.cpp
-F:	components/metal/
+F:	graphics/arcturus/
 T:	workbench/adreno_driver_test.c
 T:	workbench/board_test.c
-T:	components/metal/plugin/Makefile (make -C components/metal/plugin test)
+T:	graphics/arcturus/Makefile (make -C graphics/arcturus test)
 D:	Documentation/metal-glass.md
 D:	Documentation/metal-plugin.md
 K:	gpu-a660; gpu=, metal=
@@ -191,6 +191,8 @@ K:	haptic-aw86927; haptic=
 
 IMAGES
 F:	tools/image.py
+F:	tools/package.py
+F:	scripts/package.sh
 F:	arch/arm64/boot/mkboot.py
 F:	arch/arm64/boot/mkpayload.py
 F:	arch/arm64/boot/mkidentity.py
@@ -235,6 +237,8 @@ D:	kernel/patches/README.md
 D:	Documentation/building.md
 
 LOADER
+F:	boot/opencore/
+F:	tools/opencore.sh
 F:	arch/arm64/boot/loader.c
 F:	arch/arm64/boot/efi.h
 F:	arch/arm64/boot/src/
