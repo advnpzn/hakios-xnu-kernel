@@ -129,6 +129,7 @@ static int said_while_reported(const char *format, ...) __attribute__((format(pr
 #define hakios_say said_while_reported
 #define memcpy copy_while_updated
 #define mach_absolute_time driver_clock
+#define CONFIG_BATTERY_PM6150 0  /* this model provides only the UEFI page */
 #include "board/battery.c"
 #undef mach_absolute_time
 #undef memcpy

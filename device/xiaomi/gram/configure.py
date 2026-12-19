@@ -10,6 +10,8 @@ HARDWARE = PRODUCT['hardware']
 BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
 STAGES = {
     'first': (),
+    'gauge': ('battery=1',),
+    'therm': ('battery=2',),
     'probe': ('buttons=1', 'backlight=1'),
     'light': ('backlight=2', 'bl_level=600'),
     **{name: (f'cpus={count}',) for name, count in BENCH_CPUS.items()},

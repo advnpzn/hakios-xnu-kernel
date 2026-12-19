@@ -366,6 +366,45 @@ def pon_priority(node):
     return int('qcom,system-reset' in node.props)
 
 
+def pm6150_qg(tree):
+    """Read only a complete, unambiguous PM6150 route. The AP-owned ADC channel is measured separately."""
+    def enabled(node):
+        return strings(node.props.get('status')) in ([], ['ok'], ['okay'])
+
+    def child(node, prefix):
+        found = [n for n in node.children if n.name.split('@')[0] == prefix and enabled(n)]
+        if len(found) == 1:
+            base, size = only_reg(found[0])
+            if base and size == 0x100 and base <= 0xff00 and not base & 0xff:
+                return base >> 8
+        return None
+
+    gauges = [n for n in tree.walk() if 'qcom,qpnp-qg' in strings(n.props.get('compatible')) and enabled(n)]
+    if len(gauges) != 1:
+        return None
+    gauge = gauges[0]
+    slave, name = pmic_of(gauge)
+    if name != 'PM6150' or slave is None or not 0 <= slave < 16 or not enabled(gauge.parent):
+        return None
+    chargers = [n for n in gauge.parent.children if 'qcom,qpnp-smb5' in strings(n.props.get('compatible')) and enabled(n)]
+    adc = referred(tree, gauge.props.get('io-channels'))
+    if len(chargers) != 1 or not adc or adc.parent != gauge.parent or not enabled(adc) or \
+            'qcom,spmi-adc5' not in strings(adc.props.get('compatible')) or \
+            strings(gauge.props.get('io-channel-names'))[:1] != ['batt-therm']:
+        return None
+    base = reg_named(adc, 'adc5-usr-base')
+    therm = [n for n in adc.children if cells(n.props.get('reg')) == [0x4a] and enabled(n)]
+    if not base or base > 0xff00 or base & 0xff or len(therm) != 1 or 'qcom,ratiometric' not in therm[0].props or \
+            cells(therm[0].props.get('qcom,hw-settle-time')) != [200] or \
+            cells(gauge.props.get('io-channels'))[1:2] != [0x4a]:
+        return None
+    parts = dict(gauge=child(gauge, 'qcom,qgauge'), charger=child(chargers[0], 'qcom,chgr'),
+                 usb=child(chargers[0], 'qcom,usb'), adc=base >> 8)
+    if None in parts.values() or len(set(parts.values())) != len(parts):
+        return None
+    return dict({key: slave << 8 | value for key, value in parts.items()}, thermistor=0x4a)
+
+
 def pm6150l_wled(tree):
     """Read the PMIC's address and strings, never assume a channel or ownership."""
     candidates = [n for n in tree.walk() if 'qcom,pm6150l-spmi-wled' in strings(n.props.get('compatible'))
@@ -697,6 +736,9 @@ def from_dts(text, panel=None):
     if len(radio_pins) == 3 and len(set(radio_pins.values())) == 3:
         board.setdefault('wifi', {})['pins'] = [radio_pins[key] for key in ('enable', 'bt_reset', 'bt_sw_ctrl')]
     choose_bus(buses, uses, soc, board, keys, clock, notes)
+    if (qg := pm6150_qg(tree)):
+        board['battery'] = qg
+        notes.append('PM6150 QG: measure ADC5 channel and ownership before enabling the battery feature.')
     if keys:
         board['buttons'] = keys
     if clock:

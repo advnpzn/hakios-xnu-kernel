@@ -30,6 +30,17 @@
 	// this board.
 	features = <>;
 
+	// For battery-pm6150, use the wired PM6150 peripherals (slave << 8 | peripheral).
+	// Confirm the ADC5 user channel and owner from the running arbiter.
+	// battery {
+		// gauge = <0x048>;
+		// charger = <0x010>;
+		// usb = <0x013>;
+		// adc = <0x031>;
+		// adc-channel = <168>;
+		// thermistor = <0x4a>;
+	// };
+
 	// The panel's light (Documentation/backlight.md).
 	// List backlight-wled5 for a verified PM6150L WLED5 route and an SPMI v5 arbiter.
 	backlight {

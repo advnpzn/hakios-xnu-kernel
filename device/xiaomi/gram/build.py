@@ -78,7 +78,7 @@ def read_package(profile, directory):
     require(board['loader']['fb_base'] == int(PRODUCT['framebuffer'], 0) and
             board['uefi']['header_version'] == PRODUCT['boot']['header_version'], 'wrong firmware layout')
     require('storage' not in board, 'diagnostics cannot include a writable partition')
-    require({'buttons-pmic', 'backlight-wled5'} <= set(board['features']) and
+    require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150'} <= set(board['features']) and
             board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
             and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
     profile['features'] = board['features']
@@ -107,7 +107,7 @@ def check_headers(profile, path):
             '.features = ' + (features or '0') + ',' in records[0], 'wrong generated board row')
     require((path / 'platforms.h').read_text().count('&platform_' + NAME + ',') == 1, 'wrong platform count')
     config = (path / 'kconfig.h').read_text()
-    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
+    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
         require('#define CONFIG_' + setting + '\n' in config, f'expected CONFIG_{setting}')
 
 

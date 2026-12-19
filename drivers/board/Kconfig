@@ -121,6 +121,14 @@ config BATTERY_FROM_LOADER
 	  What Qualcomm's UEFI reports of the battery, read by the loader and given to Darwin's power source
 	  (board/battery.c, battery=1). Any phone whose UEFI has those protocols.
 
+config BATTERY_PM6150
+	bool "PM6150 QG and ADC5 battery thermistor"
+	default y
+	select QCOM_SPMI
+	help
+	  Read stable voltage and current pairs without configuring the charger
+	  (battery=1). Optionally sample the ADC5 user channel (battery=2).
+
 config QCOM_THERMAL
 	bool "Temperatures (TSENS) and holding the processors and the panel back when hot"
 	default y

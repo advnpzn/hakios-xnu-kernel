@@ -100,8 +100,8 @@ hakios_drivers_init(void)
 	if (CONFIG_QCOM_RTC) {
 		hakios_rtc_init();  /* the PMIC's clock, read once for process 1: hw.rtc_seconds (rtc=0: not read) */
 	}
-	if (CONFIG_BATTERY_FROM_LOADER) {
-		hakios_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */
+	if (CONFIG_BATTERY_FROM_LOADER || CONFIG_BATTERY_PM6150) {
+		hakios_battery_init();  /* boot-arg battery=1: read the loader's cache or the wired gauge */
 	}
 	if (CONFIG_QCOM_UFS) {
 		hakios_ufs_init();  /* the phone's storage, read only */

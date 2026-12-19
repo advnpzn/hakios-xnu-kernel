@@ -59,11 +59,13 @@ K:	backlight { }; backlight=
 BATTERY
 F:	drivers/board/battery.c
 F:	drivers/board/battery_core.h
+F:	drivers/board/pm6150_qg.h
 F:	drivers/board/plug_watch_core.h
 F:	drivers/iokit/BoardBattery.cpp
 T:	workbench/battery_driver_test.c
+T:	workbench/pm6150_qg_test.c
 T:	workbench/plug_watch_test.c
-K:	battery-uefi; battery=
+K:	battery-uefi, battery-pm6150; battery=
 
 BLUETOOTH
 F:	drivers/board/bt_uart.c

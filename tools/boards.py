@@ -136,6 +136,8 @@ BOARD_SCHEMA = {
                   'wled_channel': (int, False), 'wled_strings': (int, False),
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False)},
+    'battery': {'gauge': (int, True), 'charger': (int, True), 'usb': (int, True),
+                'adc': (int, True), 'adc_channel': (int, True), 'thermistor': (int, True)},
     'thermal': {'floor_mhz': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
@@ -189,7 +191,7 @@ KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
      if '_' in key} | {key for key in CAMERA_SENSOR if '_' in key}, key=len, reverse=True)) + r')(?![\w(=])')
 # what a feature needs of the SoC file: a board cannot list a feature its SoC has no addresses for
 FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
-                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',), 'backlight-wled5': ('spmi',),
+                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',), 'backlight-wled5': ('spmi',), 'battery-pm6150': ('spmi',),
                  'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'),
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
@@ -202,7 +204,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'backlight-wled5')
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'backlight-wled5', 'battery-pm6150')
 WLED_ROUTE = ('wled_control', 'wled_sink', 'wled_channel', 'wled_strings')
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
 # first where there is one. (Documentation/boot-args.md has every argument; a test holds these names to it.)
@@ -212,6 +214,7 @@ FEATURE_BOOTARGS = {
     'cpufreq-epss': 'cpufreq=1',
     'ddr-rpmh': 'ddr=1 looks; ddr=2 with cpufreq=1 votes',
     'battery-uefi': 'battery=1',
+    'battery-pm6150': 'battery=1 reads QG, battery=2 also samples ADC5',
     'buttons-pmic': 'buttons=1',
     'backlight-wled5': 'backlight=1 looks, backlight=2 sets brightness',
     'adsp': 'adsp=1',
@@ -238,7 +241,8 @@ PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'came
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
-                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'backlight-wled5': 'backlight'}
+                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'backlight-wled5': 'backlight',
+                          'battery-pm6150': 'battery'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
@@ -419,9 +423,9 @@ def features_text():
                            for section, keys in part.items()) or 'nothing' for part in (of_soc, of_board)]
         out.append(f'| `{feature}` | {cells[0]} | {cells[1]} | `{FEATURE_BOOTARGS.get(feature, "")}` |')
     out += ['',
-            'The brightness (`[backlight]`), the thermal floors (`[thermal]`), the PMIC\'s clock (`[rtc]`, which',
-            'needs `[spmi]` in the SoC file) and the partition that may be written (`[storage]`) are not',
-            'features: a board has them by giving the section. `display-scan` follows a video panel\'s readout as well.',
+            'DCS and software brightness use `[backlight]`. The PM6150L additionally needs `backlight-wled5`.',
+            'The thermal floors (`[thermal]`), the PMIC clock (`[rtc]` with `[spmi]`) and an optional writable',
+            'partition (`[storage]`) come from their sections. `display-scan` also follows a video panel.',
             '`touch-ft5x06` needs `[rpmh]` in the SoC file as well when its `[touch_i2c]` names a regulator',
             '(`io_supply`, `analog_supply` with `analog_millivolts`): a supply that is always on is not named.',
             '',
@@ -688,6 +692,16 @@ def load(problems=None):
         boards[name] = data
         if not well_formed:
             continue
+        if 'battery' in data:
+            bat = data['battery']
+            where = f'{rel} [battery]'
+            ids = [bat.get(k, 0) for k in ('gauge', 'charger', 'usb', 'adc')]
+            if any(not 0 < v <= 0xfff or v & 0xff == 0 for v in ids) or len(set(ids)) != 4:
+                problems.add(where, 'expected four distinct SPMI peripherals')
+            if not 0 <= bat.get('adc_channel', -1) < 512 or bat.get('thermistor') != 0x4a:
+                problems.add(where, 'expected an ADC5 arbiter channel and the 100 kOhm battery thermistor input (0x4a)')
+        if {'battery-uefi', 'battery-pm6150'} <= set(data.get('features', [])):
+            problems.add(rel, 'choose one battery source')
         light = data.get('backlight', {})
         if light.get('type') == 'pm6150l-wled':
             where = f'{rel} [backlight]'
@@ -1066,6 +1080,9 @@ def table_text(socs, boards):
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
                        f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
+        if 'battery' in board:
+            fields = ', '.join(f'.{k} = {board["battery"][k]:#x}' for k in BOARD_SCHEMA['battery'])
+            out.append(f'\t\t.battery = {{ {fields} }},')
         kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT',
                 'pm6150l-wled': 'HAKIOS_BACKLIGHT_WLED5'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
@@ -1666,6 +1683,9 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
                                                      f'{v:#010x}' if v >= 0x10000 else str(v)))
         out.end()
 
+    if 'battery' in board:
+        section(('PM6150 QG. Add adc-channel after confirming the channel and owner on the phone.',),
+                'battery', board['battery'].items(), commented=True)
     keys = board.get('buttons', {})
     if 'pon' in keys and 'volume_up' in keys:
         section(('The keys on the PMICs, for the feature "buttons-pmic": SPMI slave << 8 | the high byte of the',

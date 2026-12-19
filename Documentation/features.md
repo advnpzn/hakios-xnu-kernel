@@ -35,10 +35,11 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `touch-ft5x06` | `pins { }` | `touch-i2c { }`: `sda`, `scl`, `interrupt`, `reset`, `address`, `contacts`, `coordinates` | `touchscreen=-1 looks; touchscreen=1` |
 | `bluetooth-wcn6750` | `pins { }`; `clocks { }`; `rpmh { }` | `bt-wcn6750 { }`: `serial-engine`, `wrapper` | `bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin` |
 | `backlight-wled5` | `spmi { }`: `channels` | `backlight { }`: `type`, `wled-control`, `wled-sink`, `wled-channel`, `wled-strings` | `backlight=1 looks, backlight=2 sets brightness` |
+| `battery-pm6150` | `spmi { }`: `channels` | `battery { }`: `gauge`, `charger`, `usb`, `adc`, `adc-channel`, `thermistor` | `battery=1 reads QG, battery=2 also samples ADC5` |
 
-The brightness (`backlight { }`), the thermal floors (`thermal { }`), the PMIC's clock (`rtc { }`, which
-needs `spmi { }` in the SoC file) and the partition that may be written (`storage { }`) are not
-features: a board has them by giving the section. `display-scan` follows a video panel's readout as well.
+DCS and software brightness use `backlight { }`. The PM6150L additionally needs `backlight-wled5`.
+The thermal floors (`thermal { }`), the PMIC clock (`rtc { }` with `spmi { }`) and an optional writable
+partition (`storage { }`) come from their sections. `display-scan` also follows a video panel.
 `touch-ft5x06` needs `rpmh { }` in the SoC file as well when its `touch-i2c { }` names a regulator
 (`io-supply`, `analog-supply` with `analog-millivolts`): a supply that is always on is not named.
 

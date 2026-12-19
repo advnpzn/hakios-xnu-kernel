@@ -11,6 +11,11 @@ A device is described by data, in two files of its package:
 `arch/arm64/boot/dts/_template/README.md` is the form of a package's README, which `tools/boards.py new` copies
 into a new package.
 
+The `battery { }` section for `battery-pm6150` names the gauge, charger,
+USB and ADC5 user peripherals by SPMI ID. Confirm `adc-channel` and its
+owner on hardware. `thermistor` identifies the 100 kΩ ratiometric input.
+The loader cache and the local gauge are alternative battery sources.
+
 ## The format
 
 Both files are written as a device tree source is: the syntax of the phone's Android tree, the one a

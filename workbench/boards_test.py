@@ -320,6 +320,24 @@ class Sandbox(unittest.TestCase):
 
 
 class Check(Sandbox):
+    def test_qg_route_is_separate_from_charger_control(self):
+        self.board('"cpufreq-epss"', '"cpufreq-epss", "battery-pm6150"')
+        self.assertIn('battery { }', self.problems())
+        self.board('\tthermal {', '\tbattery {\n\t\tgauge = <0x48>;\n\t\tcharger = <0x10>;\n\t\tusb = <0x13>;\n'
+                   '\t\tadc = <0x31>;\n\t\tadc-channel = <168>;\n\t\tthermistor = <0x4a>;\n\t};\n\tthermal {')
+        self.soc('\tthermal {', '\tspmi {\n\t\tcore = <0xc440000>;\n\t\tcnfg = <0xc40a000>;\n'
+                 '\t\tobserver = <0xe600000>;\n\t\tchannels = <0xc600000>;\n\t\tee = <0>;\n\t};\n\tthermal {')
+        self.assertEqual(self.problems(), '')
+        self.assertIn('.gauge = 0x48, .charger = 0x10, .usb = 0x13, .adc = 0x31, .adc_channel = 0xa8',
+                      boards.table_text(*boards.load()))
+        for good, bad, message in [('<0x31>', '<0x10>', 'distinct SPMI'), ('<0x4a>', '<0x4b>', 'thermistor'),
+                                   ('<168>', '<512>', 'ADC5 arbiter'), ('<0x48>', '<0x1000>', 'distinct SPMI'),
+                                   ('"battery-pm6150"', '"battery-pm6150", "battery-uefi"', 'choose one battery')]:
+            with self.subTest(bad=bad):
+                self.board(good, bad)
+                self.assertIn(message, self.problems())
+                self.board(bad, good)
+
     def test_wled_routing_is_explicit_and_checked(self):
         self.board('"cpufreq-epss"', '"cpufreq-epss", "backlight-wled5"')
         self.assertIn('the PM6150L WLED route', self.problems())
@@ -1460,6 +1478,31 @@ class Generate(Sandbox):
 
 
 class DeviceTree(Sandbox):
+    def test_qg_needs_the_connected_battery_thermistor(self):
+        source = """/ {
+            qcom,pm6150@2 {
+                compatible = "qcom,spmi-pmic"; reg = <2 0>;
+                adc@3100 {
+                    compatible = "qcom,spmi-adc5"; reg = <0x3100 0x100>;
+                    reg-names = "adc5-usr-base"; phandle = <42>;
+                    bat_therm { reg = <0x4a>; qcom,ratiometric; qcom,hw-settle-time = <200>; };
+                };
+                qcom,qpnp-smb5 {
+                    compatible = "qcom,qpnp-smb5";
+                    qcom,chgr@1000 { reg = <0x1000 0x100>; };
+                    qcom,usb@1300 { reg = <0x1300 0x100>; };
+                };
+                qg { compatible = "qcom,qpnp-qg"; io-channels = <42 0x4a>; io-channel-names = "batt-therm";
+                    qcom,qgauge@4800 { reg = <0x4800 0x100>; };
+                };
+            };
+        };"""
+        self.assertEqual(devicetree.from_dts(source)[1]['battery'],
+                         dict(gauge=0x248, charger=0x210, usb=0x213, adc=0x231, thermistor=0x4a))
+        for bad in (source * 2, source.replace('42 0x4a', '42 0x4b'), source.replace('ratiometric', 'other'),
+                    source.replace('200>', '50>'), source.replace('adc@3100 {', 'adc@3100 { status = "disabled";')):
+            self.assertNotIn('battery', devicetree.from_dts(bad)[1])
+
     def test_atoll_tiled_pins_and_audio_subsystem_are_not_a_linear_gpio_bank(self):
         blocks = [
             'pinctrl@3400000 { compatible = "qcom,atoll-pinctrl"; gpio-controller; '

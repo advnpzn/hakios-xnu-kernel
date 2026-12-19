@@ -1,0 +1,168 @@
+/*
+ * PM6150 QG and ADC5. Reference register layout and scales in the SM6250
+ * qg-reg.h, qg-util.c, qcom-spmi-adc5.c and qcom-vadc-common.c.
+ * All bus addresses come from the package. Never hold the gauge or program
+ * the charger. Only the explicitly requested ADC5 user conversion writes.
+ */
+#ifndef HAKIOS_PM6150_QG_H
+#define HAKIOS_PM6150_QG_H
+
+#include "spmi.h"
+
+#define QG_NO_TEMP (-2730)
+
+struct qg_bus {
+	vm_offset_t gauge, usb, charger, adc, writer;
+	bool adc_fault;
+};
+
+struct qg_reading {
+	int mv, ma, tenths;
+	unsigned usb, state, flags;
+};
+
+static bool
+qg_get(vm_offset_t channel, uint8_t offset, uint8_t *bytes, unsigned count)
+{
+	const char *err;
+
+	hakios_spmi_lock();
+	err = hakios_spmi_read(channel, offset, bytes, count);
+	hakios_spmi_unlock();
+	return err == NULL;
+}
+
+static bool
+qg_open(struct qg_bus *bus, const struct hakios_qg *cfg, bool therm)
+{
+	struct hakios_spmi arb;
+	bool ours;
+	int n;
+
+	*bus = (struct qg_bus){0};
+	if (!cfg || !cfg->gauge || !cfg->charger || !cfg->usb || !hakios_spmi_map(&arb) ||
+	    arb.version < ARB_VERSION_5 || arb.version >= ARB_VERSION_7) {
+		return false;
+	}
+	int g = hakios_spmi_find(&arb, cfg->gauge, NULL);
+	int u = hakios_spmi_find(&arb, cfg->usb, NULL);
+	int c = hakios_spmi_find(&arb, cfg->charger, NULL);
+	if (g < 0 || u < 0 || c < 0 || g == u || g == c || u == c) {
+		return false;
+	}
+	bus->gauge = hakios_spmi_observer(&arb, g);
+	bus->usb = hakios_spmi_observer(&arb, u);
+	bus->charger = hakios_spmi_observer(&arb, c);
+	if (!therm) {
+		return true;
+	}
+	n = hakios_spmi_find(&arb, cfg->adc, &ours);
+	if (n < 0 || n != cfg->adc_channel || !ours || n == g || n == c || n == u || cfg->thermistor != 0x4a) {
+		return false;
+	}
+	bus->adc = hakios_spmi_observer(&arb, n);
+	bus->writer = hakios_spmi_map_write(&arb, n);
+	return bus->writer != 0;
+}
+
+/* 100 kOhm NTC, 1.875 V reference, 0x70e4 full scale. The calibrated part of
+ * the table spans 0..60 C. Neither a short nor an open circuit is a reading. */
+static int
+qg_ntc(uint16_t code)
+{
+	static const uint16_t mv[] = {
+		1475, 1438, 1400, 1360, 1318, 1276, 1232, 1187, 1142, 1097, 1051, 1005, 960,
+		915, 871, 828, 786, 745, 705, 666, 629, 594, 560, 527, 497, 467, 439, 413, 388, 365, 343
+	};
+	uint32_t v = code * 1875u / 0x70e4u;
+
+	for (unsigned j = 1; j < sizeof(mv) / sizeof(mv[0]); j++) {
+		if (mv[j - 1] >= v && v >= mv[j]) {
+			return (int)((j - 1) * 20 + 20 * (mv[j - 1] - v) / (mv[j - 1] - mv[j]));
+		}
+	}
+	return QG_NO_TEMP;
+}
+
+static bool
+qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
+{
+	uint8_t check;
+	const char *err;
+
+	if (!bus->writer || !((reg == 0x44 && (value == 0x4a || value == 0x4b)) ||
+	    (reg == 0x45 && (value == 1 || value == 2)) || (reg == 0x46 && (value == 0 || value == 0x80)) ||
+	    (reg == 0x47 && value == 0x80))) {
+		return false;
+	}
+	hakios_spmi_lock();
+	err = hakios_spmi_write(bus->writer, reg, value);
+	hakios_spmi_unlock();
+	return !err && (reg == 0x47 || (qg_get(bus->adc, reg, &check, 1) && check == value));
+}
+
+/* Only use an idle ADC5 user peripheral left on battery ID with the expected
+ * calibration and settle time. Restore all changed controls even on failure.
+ * A failed transfer or timeout during a conversion disables further writes. */
+static int
+qg_temperature(struct qg_bus *bus)
+{
+	static const uint8_t idle[] = { 0x18, 0x80, 0x4b, 1, 0, 0 };
+	uint8_t type[2], control[6], status, data[2] = {0};
+	bool ok = false, restored;
+
+	if (!bus->writer || bus->adc_fault || !qg_get(bus->adc, 4, type, 2) || type[0] != 8 || type[1] != 0x28 ||
+	    !qg_get(bus->adc, 0x42, control, 6) || memcmp(control, idle, 6) ||
+	    !qg_get(bus->adc, 8, &status, 1) || (status & 2)) {
+		return QG_NO_TEMP;
+	}
+	if (qg_set(bus, 0x44, 0x4a) && qg_set(bus, 0x45, 2) && qg_set(bus, 0x46, 0x80) &&
+	    qg_set(bus, 0x47, 0x80)) {
+		for (unsigned j = 0; j < 80; j++) {
+			delay(200);
+			if (!qg_get(bus->adc, 8, &status, 1)) {
+				break;
+			}
+			if ((status & 3) == 1) {
+				ok = qg_get(bus->adc, 0x50, data, 2);
+				break;
+			}
+		}
+	}
+	restored = qg_set(bus, 0x46, 0);
+	restored = qg_set(bus, 0x45, control[3]) && restored;
+	restored = qg_set(bus, 0x44, control[2]) && restored;
+	bus->adc_fault = !ok || !restored;
+	return bus->adc_fault ? QG_NO_TEMP : qg_ntc((uint16_t)(data[0] | (data[1] << 8)));
+}
+
+/* Read the four-byte voltage/current pair twice. A changing pair, the
+ * hardware's invalid code and implausible cell voltages are all unknown. */
+static bool
+qg_sample(struct qg_bus *bus, struct qg_reading *out)
+{
+	uint8_t type[2], present, usb, state, flags, bytes[4], check[4];
+
+	*out = (struct qg_reading){ .mv = -1, .tenths = QG_NO_TEMP };
+	if (!bus->gauge || !qg_get(bus->gauge, 4, type, 2) || type[0] != 0x0d ||
+	    (type[1] != 3 && type[1] != 4) || !qg_get(bus->gauge, 8, &present, 1) || !(present & 1) ||
+	    !qg_get(bus->usb, 0x10, &usb, 1) || !qg_get(bus->charger, 6, &state, 1) ||
+	    !qg_get(bus->charger, 0x0d, &flags, 1) || !qg_get(bus->gauge, 0xc0, bytes, 4) ||
+	    !qg_get(bus->gauge, 0xc0, check, 4) || memcmp(bytes, check, 4)) {
+		return false;
+	}
+	uint16_t v = bytes[0] | (bytes[1] << 8);
+	uint16_t i = bytes[2] | (bytes[3] << 8);
+	int mv = (int)((uint64_t)v * 194637u / 1000000u);
+	if (v == 0x8000 || i == 0x8000 || mv < 2700 || mv > 4600) {
+		return false;
+	}
+	out->mv = mv;
+	out->ma = (int)((int64_t)(int16_t)i * (type[1] == 3 ? 152588 : 305176) / 1000000);
+	out->usb = !!(usb & 0x10);
+	out->state = state & 7;
+	out->flags = flags;
+	out->tenths = qg_temperature(bus);
+	return true;
+}
+#endif

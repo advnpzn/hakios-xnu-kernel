@@ -189,7 +189,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `battery` | The battery, as the phone's resident UEFI reports it (feature battery-uefi). |
+| `battery` | The battery from UEFI or the local PM6150 gauge. |
 | `battery_shared_pa` | battery_shared_pa=ADDRESS: the page the loader shares the charger's state in (the loader gives it) |
 | `battery_shown` | battery_shown=N (a test): iOS is shown N percent whatever the cell says, the rest (voltage, current, the charger, the temperature) as it is -- for iOS's own low-battery alert at 19, an alert to look at on purpose (the Metal plug-in's binning once left one out of most frames while a finger moved on i… |
 | `battery_time` | battery_time=0: nothing is averaged and nothing of it is said to Darwin, whose power source is then as it was before this (no TimeRemaining, AvgTimeToEmpty or AvgTimeToFull at all). |

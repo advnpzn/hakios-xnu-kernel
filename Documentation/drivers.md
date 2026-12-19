@@ -76,6 +76,7 @@ global surfaces.
 | `bsd/dev/board/bench.c` | Measurements: how fast the cores get at memory, how busy each core is. | — / `membench=`, `cpuload=` | any |
 | `bsd/dev/board/thermal.c` | Reads TSENS; holds CPU groups and the panel back when hot. | `thermal { }` / `thermal=` | data |
 | `bsd/dev/board/battery.c` | The battery as the UEFI's charger drivers report it to the loader. | `battery-uefi` / `battery=1` | any phone whose loader provides it |
+| `bsd/dev/board/pm6150_qg.h` in `battery.c` | Local gauge voltage and current, USB status and optional thermistor. | `battery-pm6150` / `battery=1` reads QG, `battery=2` adds ADC5 | PM6150 with verified `battery { }` and `spmi { }` routing. No charger control or charge estimate. |
 | `bsd/dev/board/cputop.c` | Which processes use the CPU (`cputop=S`). | — | any |
 
 The frequency table of a group is read as Linux's `qcom-cpufreq-hw.c` reads it for the source and the multiplier, up

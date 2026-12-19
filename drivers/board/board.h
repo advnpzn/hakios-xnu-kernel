@@ -68,6 +68,7 @@ enum {
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
+	HAKIOS_HAS_BATTERY_PM6150 = 1u << 24,  /* the local QG and optional ADC5 battery thermistor */
 	HAKIOS_HAS_BACKLIGHT_WLED5 = 1u << 23,  /* a PM6150L WLED5 driving an LCD, as backlight { } says */
 };
 
@@ -77,6 +78,12 @@ enum {
 	HAKIOS_BACKLIGHT_DCS  = 1,              /* MIPI DCS 0x51 through the SoC's DSI controller */
 	HAKIOS_BACKLIGHT_SOFT = 2,              /* the display driver darkens the picture */
 	HAKIOS_BACKLIGHT_WLED5 = 3,             /* PM6150L, running 12-bit modulator */
+};
+
+struct hakios_qg {
+	uint16_t gauge, charger, usb;	/* SPMI peripheral IDs */
+	uint16_t adc, adc_channel;	/* ADC5 user peripheral and its AP-owned channel */
+	uint8_t thermistor;		/* ratiometric ADC input */
 };
 
 struct hakios_wled5 {
@@ -138,6 +145,8 @@ struct hakios_board {
 		uint32_t raw_restore;           /* what the panel is left at for the loader */
 		struct hakios_wled5 wled;       /* board.dts backlight { } wled-* routing */
 	} backlight;
+
+	struct hakios_qg battery;
 
 	/* the Adreno's blocks (soc: adreno { }); what differs from one phone to the next is gpu { } below */
 	struct {

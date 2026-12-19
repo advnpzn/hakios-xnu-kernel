@@ -1,0 +1,124 @@
+/* Drive the actual PM6150 backend against the SPMI model, including failed conversions. */
+#include <unistd.h>
+#include "fakekernel.h"
+#define SPMI_CHANNELS 512
+#include "spmi_model.h"
+
+static int held, bad;
+static uint32_t rd(vm_offset_t a) { return spmi_model_rd(a); }
+static void wr(vm_offset_t a, uint32_t v) { spmi_model_wr(a, v); }
+vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n __unused) { return a; }
+void hakios_spmi_lock(void) { if (held++) bad++; }
+void hakios_spmi_unlock(void) { if (--held) bad++; }
+#pragma GCC diagnostic ignored "-Wformat"
+#define KERNEL 1
+#include "board/board.c"
+#include "board/pm6150_qg.h"
+
+static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
+    usb = { .id = 0x13 }, adc = { .id = 0x31 };
+static bool stuck, lost, unstable;
+static unsigned pairs;
+static void
+write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
+{
+	if (!held || reg < 0x44 || reg > 0x47) bad++;
+	if (lost && reg == 0x45 && v == 1) return;
+	if (reg == 0x47) {
+		if (p->reg[0x44] != 0x4a || p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
+		p->reg[8] = stuck ? 2 : 1;
+		return;
+	}
+	p->reg[reg] = v;
+}
+
+static void
+reading(struct spmi_peripheral *p, uint8_t reg)
+{
+	if (!held) bad++;
+	if (reg == 0xc0 && unstable && ++pairs == 2) p->reg[reg]++;
+}
+
+#define EXPECT(c) do { if (!(c)) { fprintf(stderr, "FAIL %s line %d %s\n", argv[1], __LINE__, #c); return 1; } } while (0)
+#define TEST(s) !strcmp(argv[1], s)
+int
+main(int argc, char **argv)
+{
+	if (argc != 2) {
+		puts("read therm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
+		    " invalid_v invalid_i small unstable timeout restore invalid_temp negative no_writer");
+		return 0;
+	}
+	board = "phone-video";
+	const struct hakios_board *b = hakios_board();
+	struct hakios_qg cfg = { .gauge = 0x48, .usb = 0x13, .charger = 0x10,
+	    .adc = 0x31, .adc_channel = 168, .thermistor = 0x4a };
+	struct qg_bus bus;
+	struct qg_reading sample;
+	spmi.core = b->spmi.core;
+	spmi.cnfg = b->spmi.cnfg;
+	spmi.channels = b->spmi.channels;
+	spmi.observer = b->spmi.observer;
+	spmi_channel(66, &gauge, 1);
+	spmi_channel(67, &charger, 1);
+	spmi_channel(68, &usb, 1);
+	spmi_channel(168, &adc, TEST("owner"));
+	gauge.reg[4] = 0xd;
+	gauge.reg[5] = TEST("subtype") ? 1 : TEST("negative") ? 3 : 4;
+	gauge.reg[8] = !TEST("unplugged");
+	gauge.reg[0xc1] = TEST("small") ? 10 : TEST("invalid_v") ? 0x80 : 0x50;
+	gauge.reg[0xc3] = TEST("invalid_i") ? 0x80 : TEST("negative") ? 0xf0 : 0x10;
+	usb.reg[0x10] = 0x10;
+	charger.reg[6] = 7;
+	adc.reg[4] = 8;
+	adc.reg[5] = TEST("sensor") ? 0 : 0x28;
+	adc.reg[8] = TEST("busy") ? 2 : 0;
+	adc.reg[0x42] = 0x18;
+	adc.reg[0x43] = 0x80;
+	adc.reg[0x44] = TEST("idle") ? 0x20 : 0x4b;
+	adc.reg[0x45] = 1;
+	adc.reg[0x51] = TEST("invalid_temp") ? 0xff : 0x2d;
+	adc.written = write_adc;
+	gauge.looked_at = reading;
+	unstable = TEST("unstable");
+	stuck = TEST("timeout");
+	lost = TEST("restore");
+	if (TEST("missing")) cfg.gauge++;
+	if (TEST("wrong_channel")) cfg.adc_channel++;
+	if (TEST("wrong_mux")) cfg.thermistor++;
+	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
+	EXPECT(!spmi.writes);
+	if (TEST("owner") || TEST("missing") || TEST("wrong_mux") || TEST("wrong_channel")) {
+		EXPECT(!opened);
+	} else {
+		EXPECT(opened);
+		EXPECT(!qg_set(&bus, 0x43, 0) && !qg_set(&bus, 0x44, 0x4c));
+		if (TEST("no_writer")) EXPECT(!qg_set(&bus, 0x44, 0x4a));
+		EXPECT(!spmi.writes);
+		bool ok = qg_sample(&bus, &sample);
+		if (TEST("subtype") || TEST("invalid_i") || TEST("invalid_v") || TEST("small") || TEST("unplugged") || unstable) {
+			EXPECT(!ok && sample.mv == -1 && sample.tenths == QG_NO_TEMP && !spmi.writes);
+		} else {
+			EXPECT(ok && sample.usb && sample.state == 7 && sample.mv == 3986);
+			EXPECT(sample.ma == (TEST("negative") ? -625 : 1250));
+			if (TEST("therm") || stuck || lost || TEST("invalid_temp")) {
+				EXPECT(spmi.writes == 7 && !adc.reg[0x46] && adc.reg[0x44] == 0x4b);
+				EXPECT(adc.reg[0x45] == (lost ? 2 : 1));
+				if (stuck || lost) {
+					EXPECT(bus.adc_fault && sample.tenths == QG_NO_TEMP);
+					EXPECT(qg_sample(&bus, &sample) && spmi.writes == 7);
+				} else if (TEST("therm")) {
+					EXPECT(sample.tenths > 300 && sample.tenths < 360);
+				} else {
+					EXPECT(sample.tenths == QG_NO_TEMP);
+				}
+			} else {
+				EXPECT(!spmi.writes && sample.tenths == QG_NO_TEMP);
+			}
+		}
+	}
+	EXPECT(qg_ntc(0) == QG_NO_TEMP && qg_ntc(0xffff) == QG_NO_TEMP);
+	EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere && !gauge.writes && !charger.writes && !usb.writes);
+	printf("%-20s ok\n", argv[1]);
+	return 0;
+}

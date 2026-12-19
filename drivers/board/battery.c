@@ -1,5 +1,5 @@
 /*
- * The battery, as the phone's resident UEFI reports it (feature battery-uefi).
+ * The battery from UEFI or the local PM6150 gauge. With battery-pm6150, battery=1 reads QG and battery=2 adds ADC5.
  *
  * On a phone whose charger is behind the audio DSP (qcom,battery-charger over PMIC GLINK) rather
  * than a fuel gauge of its own, the resident UEFI carries Qualcomm's charger drivers.  xnuloader owns that firmware context on core 0,
@@ -25,6 +25,15 @@
 #include "kernel.h"
 #include "board.h"
 #include "battery_core.h"
+#include "kconfig.h"
+#if CONFIG_BATTERY_PM6150
+#include <machine/machine_routines.h>
+#define HAKIOS_MMIO_SYNC
+#include "mmio.h"
+#include "pm6150_qg.h"
+static struct qg_bus battery_qg;
+static bool battery_local;
+#endif
 /* what is said goes to the loader's log as it is said, and to the kernel's (board/log.h) */
 #include "log.h"
 #define printf hakios_say
@@ -119,6 +128,9 @@ static uint32_t loader_polls, loader_sequence;  /* the cache's at the last whole
 static const char *
 battery_source_name(void)
 {
+#if CONFIG_BATTERY_PM6150
+	if (battery_local && !battery_source_dsp) return "the PM6150 fuel gauge";
+#endif
 	return battery_source_dsp ? "the audio DSP's battery manager" : "xnuloader's cache";
 }
 
@@ -443,10 +455,56 @@ hakios_battery_report(const struct hakios_battery_state *b)
 	(void)battery_quiet();          /* (that it speaks again, if it had gone quiet) */
 }
 
+#if CONFIG_BATTERY_PM6150
+/* Publish only measurements. A QG sample by itself cannot tell the cell's
+ * state of charge. Never invent a percentage or substitute a temperature. */
+static void
+battery_qg_poll(void)
+{
+	struct qg_reading data;
+	bool ok = qg_sample(&battery_qg, &data);
+
+	lck_mtx_lock(&battery_report_lock);
+	if (battery_source_dsp) {
+		lck_mtx_unlock(&battery_report_lock);
+		return;
+	}
+	battery_voltage_mv = data.mv;
+	battery_current_ma = data.ma;
+	battery_temperature_c = battery_plausible_c(data.tenths / 10);
+	battery_present = ok;
+	battery_charger_present = data.usb;
+	battery_charging = data.usb && data.ma < BAT_GAINING_MA;
+	battery_charger_action = ok ? (int)data.state : -1;
+	if (ok) {
+		__atomic_store_n(&battery_fresh_at, mach_absolute_time(), __ATOMIC_RELAXED);
+		__atomic_store_n(&battery_heard, true, __ATOMIC_RELAXED);
+		battery_updates++;
+	} else {
+		battery_failures++;
+	}
+	lck_mtx_unlock(&battery_report_lock);
+	if (ok) {
+		printf("qg: %d mV %d mA USB %u state %u flags %#x thermistor %d tenths C\n",
+		    data.mv, data.ma, data.usb, data.state, data.flags, data.tenths);
+	} else {
+		printf("qg: no stable voltage and current pair\n");
+	}
+}
+#endif
+
 static void
 battery_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	for (unsigned tick = 0;; tick++) {
+#if CONFIG_BATTERY_PM6150
+		if (battery_local) {
+			battery_qg_poll();
+			(void)battery_quiet();
+			delay_for_interval(5000, NSEC_PER_MSEC);
+			continue;
+		}
+#endif
 		battery_poll();
 		(void)battery_quiet();  /* (said here too: nothing else may ask) */
 		if (tick % 12 == 0) {
@@ -468,8 +526,20 @@ hakios_battery_init(void)
 	vm_offset_t page;
 	thread_t thread;
 
-	if (!hakios_board_has(HAKIOS_HAS_BATTERY_UEFI)) return;
 	if (!PE_parse_boot_argn("battery", &enabled, sizeof(enabled)) || !enabled) return;
+#if CONFIG_BATTERY_PM6150
+	if (hakios_board_has(HAKIOS_HAS_BATTERY_PM6150)) {
+		if (enabled > 2 || !qg_open(&battery_qg, &hakios_board()->battery, enabled == 2)) {
+			printf("qg: no matching PM6150 route\n");
+			return;
+		}
+		battery_local = true;
+		printf("qg: PM6150 %s, no charger control\n", enabled == 2 ? "with ADC5" : "read-only");
+		if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+		return;
+	}
+#endif
+	if (!CONFIG_BATTERY_FROM_LOADER || !hakios_board_has(HAKIOS_HAS_BATTERY_UEFI)) return;
 	PE_parse_boot_argn("battery_shown", &battery_shown_override, sizeof(battery_shown_override));
 	/* battery_shared_pa=ADDRESS: the page the loader shares the charger's state in (the loader gives it) */
 	if (!PE_parse_boot_argn("battery_shared_pa", &shared_pa, sizeof(shared_pa)) || shared_pa == 0) {

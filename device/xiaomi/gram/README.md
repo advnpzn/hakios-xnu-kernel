@@ -100,12 +100,19 @@ Keep `boot.img` and `run.bin` from the same `<stage>/boot/` directory.
 | --- | --- |
 | `first` | One core, console and temperature monitoring |
 | `probe` | Read the PMIC keys and WLED5 route without changing brightness |
+| `gauge` | Read voltage, current, USB presence and charger status without writing to the PMIC |
+| `therm` | Also measure the battery thermistor through the idle ADC5 user peripheral and restore its controls |
 | `light` | Request level 600 and restore the original value on return |
 | `bench1`, `bench2`, `bench7` | Run the console benchmark on one, two or seven cores with device probes off |
 
 Run `probe` before `light` and confirm the sink, ownership, string mask
 and initial level. The [backlight driver](../../../Documentation/backlight.md)
 checks the PMIC configuration before changing the register.
+
+For `therm`, run `gauge` first and verify the ADC route and owner. A positive
+current indicates discharge. `-2730` means the thermistor is unavailable.
+The driver reads the battery without setting charging parameters. It has
+no calibrated percentage estimate for this cell.
 
 ## Evidence and limits
 
