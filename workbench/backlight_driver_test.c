@@ -15,6 +15,9 @@
 
 extern char log_text[];
 
+void hakios_spmi_lock(void) { }
+void hakios_spmi_unlock(void) { }
+
 /* ---- the hardware's model ----------------------------------------------------------------------- */
 
 #define DSI_BASE        0x0ae94000u
@@ -924,10 +927,36 @@ soft_quiesce(void)
 	CHECK(m.sent_n == 0 && m.accesses == 0 && !logged("at the run's end"), "%u sent, %u accesses", m.sent_n, m.accesses);
 }
 
+static void
+wled_without_feature(void)
+{
+	board = "phone-keys";
+	struct hakios_board copy = *hakios_board();
+
+	CHECK(copy.backlight.wled.channel == 129 && copy.backlight.wled.strings == 0x30, "the test panel's route");
+	copy.features &= ~HAKIOS_HAS_BACKLIGHT_WLED5;
+	found = &copy;
+	boot_args = "backlight=2";
+	hakios_backlight_init();
+	CHECK(profile.backend == BL_NONE && !m.accesses && !m.errors && strstr(log_text, "backlight-wled5"),
+	    "a route alone must not start the driver");
+	found = NULL;
+}
+
+static void
+wled_without_argument(void)
+{
+	board = "phone-keys";
+	boot_args = "";
+	hakios_backlight_init();
+	CHECK(profile.backend == BL_NONE && !m.accesses && !m.errors, "no access by default");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "wled_without_feature", wled_without_feature }, { "wled_without_argument", wled_without_argument },
 		{ "command_panel", command_panel }, { "setup_put_back", setup_put_back }, { "controller_not_usable", controller_not_usable },
 		{ "controller_2_2", controller_2_2 }, { "controller_2_1", controller_2_1 },
 		{ "controller_off", controller_off }, { "panel_of_the_other_mode", panel_of_the_other_mode }, { "video_panel", video_panel }, { "look_only", look_only }, { "look_only_clocks_off", look_only_clocks_off },

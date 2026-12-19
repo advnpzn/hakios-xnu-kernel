@@ -10,10 +10,14 @@
 	description = "Test phone, its parts wired otherwise";
 	soc = "soc-test";
 
-	features = "cpufreq-epss", "cpufreq-scmi", "ddr-rpmh", "buttons-pmic", "haptic-aw86927", "torch-pm8350c", "speaker-aw88261";
+	features = "cpufreq-epss", "cpufreq-scmi", "ddr-rpmh", "buttons-pmic", "haptic-aw86927", "torch-pm8350c", "speaker-aw88261", "backlight-wled5";
 
 	backlight {
-		type = "soft";
+		type = "pm6150l-wled";
+		wled-control = <0x3d8>;
+		wled-sink = <0x3d9>;
+		wled-channel = <129>;
+		wled-strings = <0x30>;
 	};
 
 	thermal {

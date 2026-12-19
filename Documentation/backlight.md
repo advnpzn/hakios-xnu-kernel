@@ -4,6 +4,19 @@ The panel's brightness and automatic brightness, for any device. Kernel: `driver
 (`bsd/dev/board/backlight.c`, the arithmetic in `bsd/dev/board/backlight_core.h`). Darwin side:
 `components/brightness/inject_brightness.c` (`libhakios-brightness.dylib`).
 
+## PM6150L WLED5
+
+List `backlight-wled5` in `features` on boards with a verified route.
+The `pm6150l-wled` backend needs the control and sink peripherals, sink channel and enabled
+string mask from the board's `backlight` node. The SoC must supply the SPMI channel window.
+`backlight=1` reads the firmware state. `backlight=2` permits brightness changes only when
+the selected channel belongs to the local system and the peripheral types, string mask and
+single 12-bit modulator agree with the handoff. Other routes remain disabled.
+
+The driver updates the brightness bytes and sync register, reads them back and stops after
+a failed transfer. A normal return restores the firmware brightness. The driver leaves the
+boost, current, protection and routing registers alone.
+
 ## How it fits together
 
 ```

@@ -131,7 +131,9 @@ CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int
 CAMERA_SENSORS_MOST = 4         # (struct hakios_board's room)
 BOARD_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True), 'soc': (str, True), 'features': ([str], True)},
-    'backlight': {'type': (('dcs', 'soft', 'none'), True), 'panel_mode': (('command', 'video'), False),
+    'backlight': {'type': (('dcs', 'soft', 'none', 'pm6150l-wled'), True), 'panel_mode': (('command', 'video'), False),
+                  'wled_control': (int, False), 'wled_sink': (int, False),
+                  'wled_channel': (int, False), 'wled_strings': (int, False),
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False)},
     'thermal': {'floor_mhz': ([int], False)},
@@ -186,7 +188,7 @@ KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
      if '_' in key} | {key for key in CAMERA_SENSOR if '_' in key}, key=len, reverse=True)) + r')(?![\w(=])')
 # what a feature needs of the SoC file: a board cannot list a feature its SoC has no addresses for
 FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
-                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',),
+                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',), 'backlight-wled5': ('spmi',),
                  'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'),
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
@@ -199,7 +201,8 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'bluetooth-wcn6750': ('pins', 'clocks', 'rpmh')}
 # ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325')    # ... these through the arbiter's channels as well
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325', 'backlight-wled5')
+WLED_ROUTE = ('wled_control', 'wled_sink', 'wled_channel', 'wled_strings')
 # The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
 # first where there is one. (Documentation/boot-args.md has every argument; a test holds these names to it.)
 FEATURE_BOOTARGS = {
@@ -209,6 +212,7 @@ FEATURE_BOOTARGS = {
     'ddr-rpmh': 'ddr=1 looks; ddr=2 with cpufreq=1 votes',
     'battery-uefi': 'battery=1',
     'buttons-pmic': 'buttons=1',
+    'backlight-wled5': 'backlight=1 looks, backlight=2 sets brightness',
     'adsp': 'adsp=1',
     'display-scan': 'fb_scan=1, the default',
     'gpu-a660': 'gpu=1',
@@ -228,12 +232,12 @@ FEATURE_BOOTARGS = {
     'bluetooth-wcn6750': 'bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin',
 }
 # features that are a driver of one part as one phone has it wired, by the first word of their names
-PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem')
+PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'camera', 'wifi', 'mic', 'modem', 'backlight')
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
-                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750'}
+                          'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'backlight-wled5': 'backlight'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
@@ -340,6 +344,9 @@ def feature_needs(feature, board, soc):
     section = FEATURE_NEEDS_OF_BOARD.get(feature)
     if section and section not in board:
         needs.append(f'[{section}] in the board file')
+    if feature == 'backlight-wled5' and isinstance(board.get('backlight'), dict) and \
+            any(key not in board['backlight'] for key in WLED_ROUTE):
+        needs.append('the PM6150L WLED route in [backlight] of the board file')
     touch = board.get('touch')
     if isinstance(touch, dict) and any(key not in touch for key in TOUCH_NEEDS.get(feature, ())):
         needs.append(' and '.join(key for key in TOUCH_NEEDS[feature] if key not in touch) + ' in [touch] of the board file')
@@ -384,6 +391,8 @@ def feature_requirements(feature):
         of_board[section] = [key for key, (_, needed) in BOARD_SCHEMA[section].items() if needed] + list(TOUCH_NEEDS.get(feature, ()))
     if feature == 'wifi-wcn6750':
         of_board['wifi'] = ['radio_model', 'dsp_memory', 'dsp_memory_size']
+    if feature == 'backlight-wled5':
+        of_board['backlight'].extend(WLED_ROUTE)
     return of_soc, of_board
 
 
@@ -437,6 +446,7 @@ def status_text(name, board, soc):
          "the loader's fallback (the emulator)" if 'loader' in board else
          'no [loader] section: started by another loader, or not yet (Documentation/porting.md, step 3)')
     line('backlight', {'dcs': 'the panel takes MIPI DCS brightness (backlight=1 looks, backlight=2 writes)',
+                       'pm6150l-wled': 'PM6150L WLED5 (backlight=1 looks, backlight=2 changes brightness)',
                        'soft': 'the picture is darkened in software',
                        'none': 'none'}.get(light.get('type'), 'no [backlight] section'))
     line('thermal', 'its floors are set (thermal=1 looks, thermal=2 limits)' if 'thermal' in board else
@@ -678,6 +688,23 @@ def load(problems=None):
         if not well_formed:
             continue
         light = data.get('backlight', {})
+        if light.get('type') == 'pm6150l-wled':
+            where = f'{rel} [backlight]'
+            if not soc.get('spmi', {}).get('channels'):
+                problems.add(where, 'PM6150L WLED needs spmi { } with channels in soc.dtsi')
+            for key in ('wled_control', 'wled_sink'):
+                value = light.get(key, 0)
+                if not 0 < value <= 0xfff or value & 0xff == 0:
+                    problems.add(where, f'{key} must name an SPMI peripheral')
+            if light.get('wled_control') == light.get('wled_sink'):
+                problems.add(where, 'WLED control and sink must be different peripherals')
+            if not 0 <= light.get('wled_channel', -1) < 512:
+                problems.add(where, 'wled_channel must be a v5 SPMI channel from 0 to 511')
+            strings = light.get('wled_strings', 0)
+            if not 0 < strings <= 0xf0 or strings & 0x0f:
+                problems.add(where, 'wled_strings must be a nonzero mask in bits 7..4')
+        elif any(key.startswith('wled_') for key in light):
+            problems.add(f'{rel} [backlight]', 'WLED routing needs type "pm6150l-wled"')
         if light.get('type') == 'dcs':
             for key in ('panel_mode', 'min', 'max', 'bytes'):
                 if key not in light:
@@ -1012,7 +1039,8 @@ def table_text(socs, boards):
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
                        f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
-        kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
+        kind = {'dcs': 'HAKIOS_BACKLIGHT_DCS', 'soft': 'HAKIOS_BACKLIGHT_SOFT',
+                'pm6150l-wled': 'HAKIOS_BACKLIGHT_WLED5'}.get(light.get('type'), 'HAKIOS_BACKLIGHT_NONE')
         if dcs:
             out += [
                 '\t\t.backlight = {',
@@ -1021,6 +1049,10 @@ def table_text(socs, boards):
                 f'\t\t\t.raw_min = {light["min"]}, .raw_max = {light["max"]}, .raw_restore = {light.get("restore", 0)},',
                 '\t\t},',
             ]
+        elif light.get('type') == 'pm6150l-wled':
+            out.append(f'\t\t.backlight = {{ .type = {kind}, .wled = {{ .control = {light["wled_control"]:#x}, '
+                       f'.sink = {light["wled_sink"]:#x}, .channel = {light["wled_channel"]}, '
+                       f'.strings = {light["wled_strings"]:#x} }} }},')
         else:
             out.append(f'\t\t.backlight = {{ .type = {kind} }},')
         virtio = soc.get('virtio')

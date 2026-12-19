@@ -232,6 +232,10 @@ table(void)
 		    "%s: cpufreq-epss without cpufreq { }", b->name);
 		CHECK(b->backlight.type != HAKIOS_BACKLIGHT_DCS || (b->backlight.bytes >= 1 && b->backlight.bytes <= 2),
 		    "%s: DCS bytes %u", b->name, b->backlight.bytes);
+		CHECK(!(b->features & HAKIOS_HAS_BACKLIGHT_WLED5) ||
+		    (b->backlight.type == HAKIOS_BACKLIGHT_WLED5 && b->backlight.wled.control &&
+		    b->backlight.wled.sink && b->backlight.wled.strings && b->spmi.channels),
+		    "%s: WLED without the PMIC route", b->name);
 		CHECK(!(b->features & HAKIOS_HAS_DISPLAY_SCAN) || (b->display.intf != 0 && b->clocks.dispcc != 0),
 		    "%s: display-scan without an interface (a video panel's readout is followed too)", b->name);
 		CHECK(!(b->features & HAKIOS_HAS_BUTTONS_PMIC) || (b->spmi.core != 0 && b->spmi.cnfg != 0 && b->spmi.observer != 0 &&

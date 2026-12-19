@@ -68,6 +68,7 @@ enum {
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
+	HAKIOS_HAS_BACKLIGHT_WLED5 = 1u << 23,  /* a PM6150L WLED5 driving an LCD, as backlight { } says */
 };
 
 /* how the panel's light is set (bsd/dev/board/backlight.c) */
@@ -75,6 +76,13 @@ enum {
 	HAKIOS_BACKLIGHT_NONE = 0,
 	HAKIOS_BACKLIGHT_DCS  = 1,              /* MIPI DCS 0x51 through the SoC's DSI controller */
 	HAKIOS_BACKLIGHT_SOFT = 2,              /* the display driver darkens the picture */
+	HAKIOS_BACKLIGHT_WLED5 = 3,             /* PM6150L, running 12-bit modulator */
+};
+
+struct hakios_wled5 {
+	uint16_t control, sink;         /* SPMI peripheral IDs */
+	uint16_t channel;               /* the sink's expected channel on this board */
+	uint8_t strings;                /* enabled strings at firmware handoff */
 };
 
 /* how a camera sensor's supply is switched (board: sensor@N { } vana, vdig, vio) */
@@ -128,6 +136,7 @@ struct hakios_board {
 		uint32_t dsi;                   /* the DSI controller's registers */
 		uint32_t raw_min, raw_max;      /* the panel's numbers for the lowest and highest brightness */
 		uint32_t raw_restore;           /* what the panel is left at for the loader */
+		struct hakios_wled5 wled;       /* board.dts backlight { } wled-* routing */
 	} backlight;
 
 	/* the Adreno's blocks (soc: adreno { }); what differs from one phone to the next is gpu { } below */

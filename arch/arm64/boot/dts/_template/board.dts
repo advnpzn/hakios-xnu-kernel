@@ -31,6 +31,7 @@
 	features = <>;
 
 	// The panel's light (Documentation/backlight.md).
+	// List backlight-wled5 for a verified PM6150L WLED5 route and an SPMI v5 arbiter.
 	backlight {
 		type = "soft";                  // "dcs": MIPI DCS 0x51 through the DSI controller (most AMOLED panels);
 		                                // "soft": the picture is darkened in software, which works anywhere;
@@ -42,6 +43,11 @@
 		// restore = <307>;             // qcom,mdss-brightness-init-level: the panel is left at this for the loader
 		// bytes = <2>;                 // 2 when max is above 255
 		// byte-order = "msb-first";    // "msb-first" when the node has qcom,mdss-dsi-bl-inverted-dbv, else "lsb-first"
+		// For "pm6150l-wled" supply the verified route of the firmware-lit panel.
+		// wled-control = <0x3d8>;     // SPMI slave and control peripheral
+		// wled-sink = <0x3d9>;        // SPMI slave and sink peripheral
+		// wled-channel = <129>;       // sink channel on the v5 arbiter
+		// wled-strings = <0x30>;      // enabled light strings, bits 7..4
 	};
 
 	// Holding the processors back when hot (Documentation/thermal.md). Leave the section out until thermal { } and

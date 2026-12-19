@@ -47,8 +47,10 @@ K:	speaker-aw88261, mic-wcd938x, adsp; sound=, adsp=
 BACKLIGHT AND BRIGHTNESS
 F:	drivers/board/backlight.c
 F:	drivers/board/backlight_core.h
+F:	drivers/board/pm6150l_wled.h
 F:	components/brightness/
 T:	workbench/backlight_driver_test.c
+T:	workbench/wled5_test.c
 T:	workbench/backlight_test.c
 T:	workbench/brightness_slider_test.c
 D:	Documentation/backlight.md

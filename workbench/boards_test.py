@@ -320,6 +320,29 @@ class Sandbox(unittest.TestCase):
 
 
 class Check(Sandbox):
+    def test_wled_routing_is_explicit_and_checked(self):
+        self.board('"cpufreq-epss"', '"cpufreq-epss", "backlight-wled5"')
+        self.assertIn('the PM6150L WLED route', self.problems())
+        self.board(BOARD[BOARD.index('\tbacklight {'):BOARD.index('\tthermal {')],
+                   '\tbacklight {\n\t\ttype = "pm6150l-wled";\n\t\twled-control = <0x5d8>;\n'
+                   '\t\twled-sink = <0x5d9>;\n\t\twled-channel = <213>;\n\t\twled-strings = <0x70>;\n\t};\n')
+        self.assertIn('PM6150L WLED needs spmi', self.problems())
+        self.soc('\tthermal {', '\tspmi {\n\t\tcore = <0xc440000>;\n\t\tcnfg = <0xc40a000>;\n'
+                 '\t\tobserver = <0xe600000>;\n\t\tchannels = <0xc600000>;\n\t\tee = <0>;\n\t};\n\tthermal {')
+        self.assertEqual(self.problems(), '')
+        self.assertIn('.control = 0x5d8, .sink = 0x5d9, .channel = 213, .strings = 0x70',
+                      boards.table_text(*boards.load()))
+        for good, bad, message in (
+                ('<0x70>', '<0x71>', 'nonzero mask'),
+                ('<213>', '<512>', 'v5 SPMI channel'),
+                ('wled-sink = <0x5d9>', 'wled-sink = <0x5d8>', 'different peripherals'),
+                ('<0x5d8>', '<0x500>', 'must name an SPMI peripheral'),
+                ('"pm6150l-wled"', '"soft"', 'WLED routing needs type')):
+            with self.subTest(bad=bad):
+                self.board(good, bad)
+                self.assertIn(message, self.problems())
+                self.board(bad, good)
+
     def test_empty_thermal_needs_sensors_and_a_frequency_backend(self):
         self.scmi_thermal()
         self.assertEqual(self.problems(), '')

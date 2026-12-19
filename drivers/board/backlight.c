@@ -16,9 +16,9 @@
  *              (QEMU, tests, or user space with a sensor of its own); read: the light in use
  *   cap        the most it may show while the phone is hot (bsd/dev/board/thermal.c), 1000 otherwise
  *   shown      what is on the panel now, 0 to 1000 (it moves towards the level, see bl_step())
- *   raw        the last number the panel was given (backend dcs)
+ *   raw        the last number the panel was given (DCS or WLED5)
  *   offset     the user's move of the automatic curve
- *   backend    "dcs", "soft" or "none"; als: where the light readings come from
+ *   backend    "dcs", "pm6150l-wled", "soft" or "none"; als: where the light readings come from
  *
  * A driver of a real light sensor reports with hakios_als_report(millilux, name).
  *
@@ -33,6 +33,8 @@
  *          clock of its registers. A command that could not be sent is tried again a moment later;
  *          three in a row the controller does not report sent within 20 ms stop this backend for the
  *          run (but for one last try at the run's end, to leave the panel lit for the loader).
+ *   pm6150l-wled   change only the brightness of a running 12-bit LCD modulator over SPMI.
+ *          Check its channel, owner, routing and source first. Restore the firmware level on return.
  *   soft   no panel to tell: the display driver (MiniIOMobileFramebuffer.cpp) darkens every pixel on
  *          its way to the panel, from a copy in memory, so a new level is shown at once even when no
  *          new frame comes. Works anywhere (QEMU); costs a copy of each frame.
@@ -78,8 +80,8 @@
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
-enum bl_backend { BL_NONE, BL_DCS, BL_SOFT };
-static const char *const bl_backend_names[] = { "none", "dcs", "soft" };
+enum bl_backend { BL_NONE, BL_DCS, BL_SOFT, BL_WLED5 };
+static const char *const bl_backend_names[] = { "none", "dcs", "soft", "pm6150l-wled" };
 
 /*
  * What is used: the board's values (board/board.h: arch/arm64/boot/dts/NAME/board.dts backlight { }, and its SoC's
@@ -127,6 +129,7 @@ bl_choose(void)
 	} else {
 		profile.board = board->name;
 		profile.backend = board->backlight.type == HAKIOS_BACKLIGHT_DCS ? BL_DCS :
+		    board->backlight.type == HAKIOS_BACKLIGHT_WLED5 ? BL_WLED5 :
 		    board->backlight.type == HAKIOS_BACKLIGHT_SOFT ? BL_SOFT : BL_NONE;
 		profile.dsi = board->backlight.dsi;
 		profile.raw_min = board->backlight.raw_min;
@@ -246,6 +249,7 @@ static vm_offset_t dsi, gcc, dispcc;
 /* (each write has reached the controller before the next line runs: a command follows its payload) */
 #define HAKIOS_MMIO_SYNC
 #include "mmio.h"
+#include "pm6150l_wled.h"
 #include "time.h"
 
 /*
@@ -475,6 +479,18 @@ apply(uint32_t level)
 		shown_raw = raw;
 		break;
 	}
+	case BL_WLED5: {
+		uint32_t raw = wled_level(level);
+
+		if (raw != shown_raw) {
+			if (broken || !wled_set(raw, false)) {
+				broken = true;
+				return false;
+			}
+			shown_raw = raw;
+		}
+		break;
+	}
 	case BL_SOFT: {
 		uint32_t dim = bl_level_to_dim(level, soft_floor);
 
@@ -507,6 +523,13 @@ apply_dark(void)
 			break;
 		}
 		if (broken || !dcs_send(0)) {
+			return false;
+		}
+		shown_raw = 0;
+		break;
+	case BL_WLED5:
+		if (broken || !wled_set(0, false)) {
+			broken = true;
 			return false;
 		}
 		shown_raw = 0;
@@ -715,7 +738,7 @@ sysctl_names SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_hw_backlight, OID_AUTO, backend, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_names, "A",
-    "dcs, soft or none");
+    "dcs, wled5, soft or none");
 SYSCTL_PROC(_hw_backlight, OID_AUTO, als, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1, sysctl_names, "A",
     "where the light readings come from");
 
@@ -739,6 +762,20 @@ hakios_backlight_init(void)
 	}
 	say("backlight: board %s, backend %s%s, level %u%s\n", profile.board, bl_backend_names[profile.backend],
 	    mode == 1 ? " (backlight=1: looking only)" : "", user_level, automatic ? ", automatic" : "");
+	if (profile.backend == BL_WLED5) {
+		const struct hakios_board *board = hakios_board();
+
+		if (!board || !hakios_board_has(HAKIOS_HAS_BACKLIGHT_WLED5)) {
+			say("wled: board.dts needs the feature backlight-wled5\n");
+			profile.backend = BL_NONE;
+			return;
+		}
+		if (!wled_start(&board->backlight.wled, mode >= 2)) {
+			profile.backend = BL_NONE;
+			return;
+		}
+		shown_raw = wled.original;
+	}
 	if (profile.backend == BL_DCS) {
 		if (!dcs_start() || mode < 2) {
 			profile.backend = BL_NONE;
@@ -765,6 +802,12 @@ hakios_backlight_init(void)
 void
 hakios_backlight_quiesce(void)
 {
+	if (profile.backend == BL_WLED5 && wled.active) {
+		if (wled_set(wled.original, true)) {
+			say("wled: restored the boot level %u\n", wled.original);
+		}
+		return;
+	}
 	if (profile.backend != BL_DCS || profile.raw_restore == 0) {
 		return;
 	}
