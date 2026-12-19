@@ -224,6 +224,35 @@ class Gram(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'local firmware'):
                 build.build(configure.select(stage), SimpleNamespace(headers_only=False, uefi=False, zip=True))
 
+    def test_combined_radio_needs_both_features(self):
+        self.assertEqual(configure.LOC_STAGES, {'gnss', 'wifi_gnss'})
+        self.assertEqual(configure.RADIO_STAGES['wifi_gnss'], (9, 300))
+        self.assertEqual(configure.RADIO_STAGES['wifi'], (8, 120))
+        self.assertEqual(configure.RADIO_STAGES['gnss'], (3, 300))
+        profile = configure.select('wifi_gnss')
+        with patch.object(radio, 'product', return_value=(profile, {}, '')), patch.object(radio, 'variable') as device:
+            with self.assertRaisesRegex(ValueError, 'selected radio stage'):
+                radio.stage_radio(self.out / 'wifi' / 'boot', self.out, False)
+            device.assert_not_called()
+        common = {'buttons-pmic', 'backlight-wled5', 'battery-pm6150', 'touch-ft8756'}
+        radio_features = {'modem-sm7125', 'gnss-qmi-loc', 'wifi-wcn3990'}
+        board = dict(soc=profile['soc'], description=profile['description'], boot=dict(fastboot_product='gram', cpus=1),
+                     loader=dict(fb_base=int(build.PRODUCT['framebuffer'], 0), qcom_pon_gen2_channel=1, qcom_restart_reason=1),
+                     uefi=dict(header_version=build.PRODUCT['boot']['header_version']), mpss_pas={},
+                     backlight=dict(type='pm6150l-wled'), features=common | radio_features)
+        for name in ('board.dts', 'soc.dtsi'):
+            (self.out / name).touch()
+        with patch.object(build, 'package_dir', return_value=self.out), \
+                patch.object(build.boards, 'load', return_value=({}, {'gram': board})), \
+                patch.object(build.mkboot, 'uefi_board', return_value=('gram', board['uefi'])):
+            self.assertEqual(build.read_package(profile, self.out), board)
+            for missing in radio_features:
+                board['features'] = common | (radio_features - {missing})
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'SM7125 radio'):
+                    build.read_package(configure.select('wifi_gnss'), self.out)
+        with patch.dict(os.environ, GRAM_MANUAL_BOOT='1'), self.assertRaises(ValueError):
+            build.boot_line(self.board, 'wifi_gnss')
+
     def test_radio_metadata_must_fit_the_selected_reservation(self):
         meta = bytearray(148)
         meta[:6] = b'\x7fELF\x01\x01'
@@ -350,6 +379,7 @@ class Gram(unittest.TestCase):
                 trial = line.replace(f'loader_return_after={seconds}', f'loader_return_after={test}')
                 self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, test == seconds)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' loader_return_after=900']).returncode, 0)
+            self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' sm7125_radio=9']).returncode, 0)
             if not seconds:
                 for arg in ('loader_return_after=0', 'th_board=1', 'hakios_watchdog=120', 'battery=2', 'thermal=1'):
                     self.assertNotEqual(subprocess.run([parser, 'cmdline', line.replace(arg, '')]).returncode, 0)

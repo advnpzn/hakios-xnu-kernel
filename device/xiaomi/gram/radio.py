@@ -20,7 +20,7 @@ import time
 import warnings
 
 from build import DEFAULT_OUT, ROOT, image, selection
-from configure import HARDWARE, NAME, RADIO_STAGES, require
+from configure import HARDWARE, LOC_STAGES, NAME, RADIO_STAGES, require
 
 LIMIT = 128 << 20
 BACKUPS = ('modemst1.img', 'modemst2.img', 'fsg.img', 'fsc.img')
@@ -149,8 +149,10 @@ def variable(name):
 
 def stage_radio(directory, backup, area):
     profile, data, cmdline = product(directory)
+    require(profile['stage'] == directory.parent.name, 'selected radio stage does not match the product')
     level, _ = RADIO_STAGES[profile['stage']]
-    require(not area or level == 3, 'the optional area applies only to the GNSS stage')
+    location = profile['stage'] in LOC_STAGES
+    require(not area or location, 'the optional area requires a GNSS stage')
     require(variable('board') == NAME and variable('selection') == selection(profile) and
             variable('screen') == '1080 2400 4320' and variable('result').split()[0] in ('not-started', 'idle'),
             'start the matching loader from a fresh OEM boot')
@@ -164,7 +166,7 @@ def stage_radio(directory, backup, area):
             fastboot('oem', 'ramdisk')
             require(apfs.stat().st_size <= int(variable('max-download-size'), 0), 'not enough resident RAM')
             fastboot('stage', apfs)
-            if level == 3:
+            if location:
                 cmdline += f' gnss_epoch={int(time.time())}'
             payload = image.payload_pack([('kernel', data['kernel']), ('cmdline', cmdline.encode() + b'\0')])
             require(len(payload) <= int(variable('max-download-size'), 0), 'kernel payload too large')

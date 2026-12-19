@@ -12,7 +12,7 @@
 #   --disk-metal DIR: the same, plus a private A618 firmware set and native Arcturus bundle.
 #   --disk-metal-probe DIR: a separate QEMU-only root with two isolated Darwin tests.
 #   --a618: print fixed offscreen draw results from the GPU driver.
-#   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
+#   --radio N: report the selected radio stage (1..9). Stages 8 and 9 also check en0.
 #   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
 #   --local-fw: include a prepared local firmware directory in /fw. Keep this image private.
 #   --bench: run the built-in CPU and kernel benchmarks once at startup.
@@ -75,7 +75,7 @@ while [ "$#" -gt 0 ]; do
 	--a618) flags+=(-DCONSOLE_A618) ;;
 	--radio)
 		shift
-		[[ "$1" =~ ^[1-8]$ ]] || { echo "invalid radio stage" >&2; exit 2; }
+		[[ "$1" =~ ^[1-9]$ ]] || { echo "invalid radio stage" >&2; exit 2; }
 		flags+=("-DCONSOLE_RADIO_STAGE=$1")
 		;;
 	--program-only) program_only=1 ;;

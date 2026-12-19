@@ -26,7 +26,7 @@ import metal  # noqa: E402
 import storage  # noqa: E402
 import thermal_profile  # noqa: E402
 import xpc_trust  # noqa: E402
-from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, METAL_STAGE,  # noqa: E402
+from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, LOC_STAGES, METAL_STAGE,  # noqa: E402
                        NAME, PRODUCT, RADIO_STAGES, STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
@@ -107,7 +107,7 @@ def read_package(profile, directory):
     if profile['stage'] in RADIO_STAGES:
         level, _ = RADIO_STAGES[profile['stage']]
         require('modem-sm7125' in board['features'] and
-                (level != 3 or 'gnss-qmi-loc' in board['features']) and
+                (profile['stage'] not in LOC_STAGES or 'gnss-qmi-loc' in board['features']) and
                 (level < 4 or 'wifi-wcn3990' in board['features']), 'install a matching SM7125 radio package')
         profile['modem'] = board['mpss_pas']
     if profile['stage'] in GPU_STAGES or profile['stage'] == METAL_STAGE:

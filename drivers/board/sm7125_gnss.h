@@ -13,10 +13,16 @@ static struct {
 	hakios_qrtr_server_t server;
 	void *context;
 	struct { uint8_t data[128]; uint32_t node, port, len; } tx[QMI_LOC_QUEUE];
-	uint32_t put, sent, timeout, epoch;
+	uint32_t put, sent, timeout, epoch, sky_while_up;
 	uint64_t begin, stop;
 	bool ready, requested, closed, hinted, offered_area, area_status, time_status;
 } qmi_loc;
+
+static bool
+sm7125_loc_stage(uint32_t stage)
+{
+	return stage == 3 || stage == 9;
+}
 
 static struct hakios_qrtr_port *
 qmi_loc_open(hakios_qrtr_receive_t rx, hakios_qrtr_server_t server, void *ctx)
@@ -83,6 +89,7 @@ qmi_loc_changed(void *context, const struct hakios_loc_state *s)
 	}
 	if (sky != s->sky_reports) {
 		sky = s->sky_reports;
+		if (__atomic_load_n(&sm7125_en0_up, __ATOMIC_ACQUIRE)) qmi_loc.sky_while_up++;
 		sm7125_heard = s->sky.heard;
 		sm7125_tracking = s->sky.tracked;
 		sm7125_gps = s->sky.by_system[1];
@@ -103,7 +110,7 @@ static void
 qmi_loc_init(void)
 {
 	uint64_t interval;
-	if (sm7125_radio != 3 || !hakios_board_has(HAKIOS_HAS_GNSS_QMI_LOC) || !PE_parse_boot_argn("loader_return_after", &qmi_loc.timeout, sizeof(qmi_loc.timeout)) ||
+	if (!sm7125_loc_stage(sm7125_radio) || !hakios_board_has(HAKIOS_HAS_GNSS_QMI_LOC) || !PE_parse_boot_argn("loader_return_after", &qmi_loc.timeout, sizeof(qmi_loc.timeout)) ||
 	    qmi_loc.timeout < 20) return;
 	/* gnss_epoch=N supplies host UTC in seconds for the receiver at startup. */
 	PE_parse_boot_argn("gnss_epoch", &qmi_loc.epoch, sizeof(qmi_loc.epoch));
@@ -135,6 +142,9 @@ qmi_loc_pump(void)
 	if (now >= qmi_loc.stop && !qmi_loc.closed) {
 		qmi_loc.closed = true;
 		int result = qmi_loc.client.running ? hakios_loc_client_stop(&qmi_loc.client) : 0;
+		if (sm7125_radio == 9) {
+			hakios_say("sm7125-loc: sky reports while en0 up %u\n", qmi_loc.sky_while_up);
+		}
 		hakios_say("sm7125-loc: ending session result %d responses %u sky %u reports %u\n", result,
 		    qmi_loc.client.answers, qmi_loc.client.state.sky_reports, qmi_loc.client.state.reports);
 	}

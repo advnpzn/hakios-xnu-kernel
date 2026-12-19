@@ -151,6 +151,7 @@ other backends. The Gram stages select `a618_draw` or `sm7125_radio`.
 | `wifi_scan` | 75 | Passive channel scan |
 | `wifi_join` | 90 | Join a configured WPA2-Personal network with CCMP and request DHCP |
 | `wifi` | 120 | Also present `en0` and use XNU sockets to check gateway replies and DNS |
+| `wifi_gnss` | 300 | Run the `wifi` checks and QMI LOC concurrently on one modem |
 
 ### Adreno 618
 
@@ -385,17 +386,24 @@ modem layout and file sizes. Radio files are assembled in a temporary
 directory on tmpfs. Keep logs private and use a trusted host and USB
 connection. After a failed run, return to OEM fastboot before trying again.
 
-The GNSS helper sends host UTC. The optional `--area` prompt accepts
-latitude and longitude in decimal degrees and rounds them to two decimal
+For `gnss` and `wifi_gnss` the helper sends host UTC. The optional `--area`
+prompt accepts latitude and longitude in decimal degrees and rounds them to two decimal
 places. A hint is never proof of a fix. Look for `satellite_fix 1` with
 satellites used. The console reports counts and omits coordinates.
 
-For `wifi_join` or `wifi` the helper prompts without echo for an SSID and
-passphrase. The temporary RAM root contains a derived key. Use only an
-authorized network. In `wifi` the console sends ICMP echo requests to
-the on-link gateway and asks it for `example.com` only when DHCP identifies
+For `wifi_join`, `wifi` or `wifi_gnss` the helper prompts without echo for
+an SSID and passphrase. The temporary RAM root contains a derived key. Use only
+an authorized network. In `wifi` and `wifi_gnss` the console sends ICMP echo
+requests to the on-link gateway and asks it for `example.com` only when DHCP identifies
 that gateway as the DNS server. MPSS requests low power for the cellular
 radio. These stages do not provide LTE data, Apple80211 or Settings support.
+
+Only `wifi_gnss` requests both services. For that stage check for a positive
+`sm7125-loc: sky reports while en0 up` count, gateway replies and, when
+applicable, a verified DNS response. The count measures simultaneous
+operation of the receiver and interface. A satellite fix is a separate
+result. Check the session stop result and station teardown before resetting
+to OEM fastboot. This test runs entirely in RAM with UFS and Metal off.
 
 ## Evidence and limits
 

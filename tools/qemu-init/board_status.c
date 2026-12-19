@@ -12,7 +12,7 @@ reading(const char *name)
 }
 #endif
 
-#if CONSOLE_RADIO_STAGE == 8
+#if CONSOLE_RADIO_STAGE == 8 || CONSOLE_RADIO_STAGE == 9
 #define SYS_socket 97
 #define SYS_recvfrom 29
 #define SYS_sendto 133
@@ -196,12 +196,12 @@ board_status(void)
 			say("\n");
 			last_link = link;
 		}
-#if CONSOLE_RADIO_STAGE == 8
+#if CONSOLE_RADIO_STAGE == 8 || CONSOLE_RADIO_STAGE == 9
 		station_poll(now_us(), link == 6);
 #endif
 		if (link == 7)
 			break;
-#if CONSOLE_RADIO_STAGE == 3
+#if CONSOLE_RADIO_STAGE == 3 || CONSOLE_RADIO_STAGE == 9
 		if (!(tick % 50)) {
 			say("GNSS heard ");
 			say_number((unsigned)reading("kern.sm7125_heard"));
@@ -212,7 +212,7 @@ board_status(void)
 #endif
 		sleep_us(100000);
 	}
-#if CONSOLE_RADIO_STAGE == 8
+#if CONSOLE_RADIO_STAGE == 8 || CONSOLE_RADIO_STAGE == 9
 	station_close();
 #endif
 }

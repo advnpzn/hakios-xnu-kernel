@@ -62,6 +62,8 @@ static void ew_if_create(void);
 
 /* All carveouts come from the selected board. */
 static uint32_t sm7125_radio;
+/* Written by the station worker, sampled by the MPSS service on each new sky report. */
+static bool sm7125_en0_up;
 static uint64_t wcn_stop, radio_grace;
 /* Read-only lab readings. Never expose the network profile or coordinates. */
 static int sm7125_link, sm7125_mhz, sm7125_signal, sm7125_scanned, sm7125_pongs;
@@ -2214,7 +2216,7 @@ static struct {
 	uint8_t out[WLFW_OUT_MAX];
 } g_wlfw;
 static uint8_t g_wlfw_bdf[WLFW_BDF_MAX];
-static uint32_t g_wlan_probe; /* 1 reads the copy engines. 6 through 8 run the station thread. */
+static uint32_t g_wlan_probe; /* 1 reads the copy engines. 6 through 9 run the station thread. */
 
 #define WCN_MMIO                (hakios_board()->apcs.wcn)
 #define WCN_MMIO_SIZE           0x800000u
@@ -2588,8 +2590,8 @@ wp_fault_check(const char *where)
 }
 
 /*
- * sm7125_radio levels 6 through 8: the host side of HTC and WMI (ath10k htc.c, wmi-tlv.c; ported from the Beryllium fork's 1118/1119).
- * Blocking, run once from the WLFW handler after the mode request, at most ~20 s: SMMU bank, a 4 MiB physically
+ * sm7125_radio levels 6 through 9: the host side of HTC and WMI (ath10k htc.c, wmi-tlv.c; ported from the Beryllium fork's 1118/1119).
+ * Blocking, run once from the WLFW handler after the mode request, at most ~20 s: SMMU bank, a 16 MiB physically
  * contiguous pool (rings and buffers in the first 1 MiB, the firmware's host memory chunks after it), the four host
  * rings (source CE0 = HTC control tx, CE3 = WMI tx; destination CE1 = HTT rx, CE2 = control/WMI rx), HTC ready,
  * connect HTT and WMI, setup complete, WMI service ready -> init -> ready (the MAC address).
@@ -4508,6 +4510,7 @@ ew_link_event(bool up)
 {
 	if (ew.attached) {
 		hakios_net_link_state(up);
+		__atomic_store_n(&sm7125_en0_up, up, __ATOMIC_RELEASE);
 	}
 }
 
@@ -6271,7 +6274,7 @@ mpss_run(void)
 					if (g_glink.ready && !g_modem_crashed) {
 						atoll_glink_poll();
 						atoll_tftp_pump();
-						if (sm7125_radio == 3) qmi_loc_pump();
+						if (qmi_loc.ready) qmi_loc_pump();
 					}
 				}
 
@@ -6362,7 +6365,8 @@ extern uint64_t hakios_normal_nc_lo, hakios_normal_nc_hi;
 
 /* sm7125_radio=1 checks the memory layout and firmware, 2 starts MPSS,
  * 3 starts QMI LOC, 4 queries WLAN capabilities, 5 loads board data,
- * 6 scans, 7 joins with the private profile, 8 also presents en0.
+ * 6 scans, 7 joins with the private profile, 8 also presents en0,
+ * 9 adds QMI LOC to the en0 test on the same modem.
  * The RAM loader supplies lowdma and lowdma_mb. No driver fallback
  * guesses a physical address. loader_return_after=N is mandatory.
  * thermal=1 and ufs=0 are required. a618_draw must be absent. */
@@ -6378,11 +6382,11 @@ hakios_sm7125_radio_init(void)
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
 	PE_parse_boot_argn("ufs", &ufs, sizeof(ufs));
 	PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
-	if (stage > 8 || draw || ufs || thermal != 1 || seconds > 300 ||
+	if (stage > 9 || (stage == 9 && seconds != 300) || draw || ufs || thermal != 1 || seconds > 300 ||
 	    seconds < (stage >= 7 ? 45u : stage == 1 ? 12u : 25u) ||
 	    !hakios_board_has(HAKIOS_HAS_BATTERY_PM6150) || !b->rpmh.cmd_db_pointer ||
 	    !b->apcs.mailbox || !b->apcs.aop || b->apcs.smem_size < PAGE_SIZE * 2 ||
-	    (stage == 3 && !hakios_board_has(HAKIOS_HAS_GNSS_QMI_LOC)) ||
+	    (sm7125_loc_stage(stage) && !hakios_board_has(HAKIOS_HAS_GNSS_QMI_LOC)) ||
 	    (stage >= 4 && (!hakios_board_has(HAKIOS_HAS_WIFI_WCN3990) || !b->apcs.wcn ||
 	    !b->apcs.wcn_iova || (b->apcs.wcn_iova & 0x1fffff) || !b->smmu.apps)) ||
 	    !PE_parse_boot_argn("lowdma", &pool, sizeof(pool)) || !PE_parse_boot_argn("lowdma_mb", &mb, sizeof(mb)) ||
