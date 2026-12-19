@@ -1094,6 +1094,47 @@ TEST(c_api_multisample_draw_and_resolve) {
     arcturus_engine_close(d);
 }
 
+// The four-sample SpringBoard pass at its actual size, using a resolve attachment.
+// Verify allocation and tile submission here. The Metal hardware client checks coverage.
+TEST(c_api_four_sample_bgra_pass_resolves_from_gmem) {
+    if (!arcturus_engine_has_compiler()) return;
+    auto vs = readFile("out/host/kernels/tri_flat_vs.bc"), fs = readFile("out/host/kernels/tri_flat_fs.bc");
+    auto* p = arcturus_engine_program_new_bitcode_samples(vs.data(), vs.size(), nullptr, 0, fs.data(), fs.size(), nullptr, 0, nullptr, 0, 80, 4);
+    CHECK(p);
+    if (!p) return;
+    auto* d = arcturus_engine_open_fake();
+    const unsigned rt = ARCTURUS_ENGINE_TEXTURE_USAGE_RENDER_TARGET;
+    auto* ms = arcturus_engine_texture_new_multisample(d, 80, 396, 396, 4, rt);
+    auto* out = arcturus_engine_texture_new(d, 2, 80, 396, 396, rt | 1);
+    CHECK(ms && out);
+    uint64_t bytes = 0;
+    CHECK_EQ(arcturus_engine_texture_plan_bytes(4, 80, 396, 396, 1, 1, 4, rt, &bytes), 0);
+    CHECK(bytes >= 396u * 396u * 4u * 4u);
+    CHECK_EQ(arcturus_engine_texture_allocated_bytes(ms), bytes);
+    auto* q = arcturus_engine_queue_new(d);
+    auto* cb = arcturus_engine_cb_new(q);
+    arcturus_engine_cb_set_gmem(cb, 1);
+    arcturus_engine_cb_set_gmem_min_draws(cb, 32);
+    arcturus_engine_render_pass pass = {};
+    pass.color0 = ms;
+    pass.resolve[0] = out;
+    pass.load_action = 2;
+    CHECK_EQ(arcturus_engine_cb_draw(cb, p, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), 0);
+    arcturus_engine_cb_commit(cb, nullptr, nullptr);
+    arcturus_engine_cb_wait(cb);
+    CHECK(arcturus_engine_cb_status(cb) == ARCTURUS_ENGINE_COMPLETED);
+    unsigned passes = 0, tiles = 0;
+    arcturus_engine_cb_gmem_counts(cb, &passes, &tiles);
+    CHECK_EQ(passes, 1u);
+    CHECK(tiles > 1);
+    arcturus_engine_cb_free(cb);
+    arcturus_engine_queue_free(q);
+    arcturus_engine_texture_free(out);
+    arcturus_engine_texture_free(ms);
+    arcturus_engine_program_free(p);
+    arcturus_engine_close(d);
+}
+
 // A texture over an IOSurface through C: the refusals reach the caller by name (the drawing into a surface is
 // render_test's, over the fake's surfaces)
 TEST(c_api_texture_over_an_iosurface_refuses_by_name) {

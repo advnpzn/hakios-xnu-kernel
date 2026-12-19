@@ -270,7 +270,7 @@ static int draw_pair(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLRend
     return 0;
 }
 
-static int check_render(id<MTLDevice> device, id<MTLCommandQueue> queue)
+static MTLRenderPipelineDescriptor *new_color_pipeline(id<MTLDevice> device)
 {
     MTLRenderPipelineDescriptor *pipe = [[MTLRenderPipelineDescriptor alloc] init];
     pipe.vertexFunction = [GramAIR function:@"tri_pos_vs" type:MTLFunctionTypeVertex device:device
@@ -286,6 +286,12 @@ static int check_render(id<MTLDevice> device, id<MTLCommandQueue> queue)
     layout.layouts[0].stride = 32;
     layout.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
     pipe.vertexDescriptor = layout;
+    return pipe;
+}
+
+static int check_render(id<MTLDevice> device, id<MTLCommandQueue> queue)
+{
+    MTLRenderPipelineDescriptor *pipe = new_color_pipeline(device);
     pipe.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
     pipe.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     NSError *error = nil;
@@ -299,6 +305,74 @@ static int check_render(id<MTLDevice> device, id<MTLCommandQueue> queue)
     CHECK(!draw_pair(device, queue, state, YES, NO));
     LOG("tiled GMEM color and depth occlusion passed\n");
     [state release];
+    return 0;
+}
+
+/* SpringBoard requests a 396x396 memoryless BGRA8 target and a resolve.
+ * A four-sample pass can resolve 1/4 and 3/4 coverage, unlike two samples. */
+static int check_msaa(id<MTLDevice> device, id<MTLCommandQueue> queue)
+{
+    LOG("drawing BGRA8 4x MSAA with resolve\n");
+    CHECK([device supportsTextureSampleCount:1] && [device supportsTextureSampleCount:2] &&
+          [device supportsTextureSampleCount:4] && ![device supportsTextureSampleCount:8]);
+    MTLRenderPipelineDescriptor *pipe = new_color_pipeline(device);
+    pipe.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    pipe.rasterSampleCount = 4;
+    NSError *error = nil;
+    id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:pipe error:&error];
+    [pipe release];
+    if (!state) LOG("MSAA pipeline: %s\n", error.localizedDescription.UTF8String);
+    CHECK(state);
+    const unsigned side = 396, left = side / 4, right = 3 * side / 4;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:side height:side mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> resolved = [device newTextureWithDescriptor:desc];
+    desc.textureType = MTLTextureType2DMultisample;
+    desc.sampleCount = 4;
+    desc.storageMode = MTLStorageModeMemoryless;
+    desc.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> color = [device newTextureWithDescriptor:desc];
+    CHECK(color.sampleCount == 4 && resolved.sampleCount == 1);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = color;
+    pass.colorAttachments[0].resolveTexture = resolved;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+
+    // Adreno's default four x positions are 1/8, 3/8, 5/8, 7/8 of the pixel.
+    const float l = 2 * (left + .75f) / side - 1, r = 2 * (right + .75f) / side - 1;
+    const float red[][8] = {
+        {l,-1,.5,1, 1,0,0,1}, {r,-1,.5,1, 1,0,0,1}, {l,1,.5,1, 1,0,0,1},
+        {l, 1,.5,1, 1,0,0,1}, {r,-1,.5,1, 1,0,0,1}, {r,1,.5,1, 1,0,0,1}
+    };
+    id<MTLCommandBuffer> cmd = queue.commandBuffer;
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    CHECK(enc);
+    [enc setRenderPipelineState:state];
+    [enc setVertexBytes:red length:sizeof(red) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+    [enc endEncoding];
+    CHECK(!finish(cmd));
+    NSMutableData *data = [NSMutableData dataWithLength:side * side * 4];
+    CHECK(data.mutableBytes);
+    [resolved getBytes:data.mutableBytes bytesPerRow:side * 4 fromRegion:MTLRegionMake2D(0, 0, side, side) mipmapLevel:0];
+    const uint8_t *pixels = (const uint8_t *)data.bytes;
+    for (unsigned i = 0; i < side * side; ++i) {
+        const uint8_t *p = pixels + i * 4;
+        const unsigned x = i % side;
+        const unsigned n = x == left ? 1 : x == right ? 3 : (x > left && x < right) ? 4 : 0;
+        // Allow either rounding direction for the two fractional columns only.
+        if (p[1] || p[3] != 255 || p[2] < n * 255 / 4 || p[2] > (n * 255 + 3) / 4 ||
+            p[0] < (4 - n) * 255 / 4 || p[0] > ((4 - n) * 255 + 3) / 4) {
+            LOG("MSAA at (%u,%u) got BGRA %u,%u,%u,%u expected %u/4 red\n", x, i / side, p[0], p[1], p[2], p[3], n);
+            return 1;
+        }
+    }
+    [color release]; [resolved release]; [state release];
+    LOG("BGRA8 4x MSAA resolve passed, %u pixels including %u partial pixels\n", side * side, 2 * side);
     return 0;
 }
 
@@ -427,6 +501,7 @@ static int run(void)
     CHECK(!check_compute(device, queue));
     CHECK(!check_render(device, queue));
     CHECK(!check_imageblock_fill(device, queue));
+    CHECK(!check_msaa(device, queue));
     [queue release];
     [device release];
     return 0;

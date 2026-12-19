@@ -4964,7 +4964,7 @@ hm_refuse_texture(NSString *why)
  * Boot-arg metal_noubwc makes every texture linear as before.
  */
 /*
- * The samples a multisample render target and a pipeline drawing into it are given: 2 where 4 are asked, unless boot-arg
+ * The legacy profile caps multisampling at 2 when 4 are requested unless boot-arg
  * metal_max_samples=4 -- or while /private/var/tmp/hakios-max-samples holds "4" ("2" the other way), read at each such
  * texture and pipeline, so that an application started again after it changes takes it. Maps alone asks for 4 (its
  * map, 828 x 1792 with a Depth32Float_Stencil8 of as many samples, whatever -supportsSampleCount: answers): its pass
@@ -4977,6 +4977,11 @@ hm_refuse_texture(NSString *why)
 static NSUInteger
 hm_target_samples(NSUInteger asked)
 {
+#if defined(ARCTURUS_ENGINE_A618)
+	/* SpringBoard uses a four-sample BGRA8 pass with a single-sample resolve.
+	 * Keep the heap size, attachment and pipeline at the requested count. */
+	return asked;
+#else
 	static int boot = -1;
 
 	if (asked <= 2) {
@@ -5000,6 +5005,7 @@ hm_target_samples(NSUInteger asked)
 		close(fd);
 	}
 	return most == 2 ? 2 : asked;
+#endif
 }
 
 static BOOL
@@ -5748,11 +5754,13 @@ hm_refuse_sampler(NSString *why)
  * an endless loop. One sample and two: the core makes two- and four-sample targets and resolves them. Two, because
  * iOS 27's own wallpaper will not draw without it -- its scene renderer (MercuryPoster's Celosia) asks for two and,
  * told no, gives up ("MTLDevice does not support sampleCount: 2", the coordinator's setupFailed): the gallery's and
- * the editor's iOS 27 were black but for the clock. Not four: a yes there is an application choosing MSAA where it
- * chose none before, a change of its own to measure (VFX's colour ramps ask before they make a target), and one that
- * asks for four anyway (Maps) is drawn with two (hm_target_samples). */
+ * the editor's iOS 27 were black but for the clock. The legacy profile can cap a four-sample request at two
+ * (hm_target_samples). The A618 honors all three supported sample counts. */
 - (BOOL)supportsSampleCount:(NSUInteger)count
 {
+#if defined(ARCTURUS_ENGINE_A618)
+	if (count == 4) return YES;
+#endif
 	return count == 1 || count == 2;
 }
 
