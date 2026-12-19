@@ -121,6 +121,9 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 vm_offset_t ml_io_map_wcomb(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 uint64_t kvtophys(vm_offset_t va) { return va; }
+/* The test gives the kernel one managed 16K page at 0x80000000.
+ * Four consecutive 4K GPU mappings can fall within it. */
+boolean_t pmap_valid_page(ppnum_t pn) { return pn == 0x80000000u / PAGE_SIZE; }
 void loader_return(void) {}
 void MiniIOMobileFramebufferShow(const uint8_t *pixels __unused, uint32_t width __unused, uint32_t height __unused,
     uint32_t row_bytes __unused) {}
@@ -319,6 +322,18 @@ map_fails_between_levels(void)
 	CHECK(tables_not_in_memory(&space) == 0, "what the SMMU can reach is in memory or goes there with the next commit");
 	space_commit(&space);
 	CHECK(tables_not_in_memory(&space) == 0 && in_memory(space.tables[3].table), "and after that commit, in memory");
+}
+
+static void
+mapped_page_ownership(void)
+{
+	phone();
+	for (unsigned i = 0; i < 4; i++) {
+		CHECK(hakios_gpu_map(0x01000000 + i * 4096, 0x80000000 + i * 4096, false), "subpage %u mapped", i);
+	}
+	CHECK(gpu_unmanaged_said == 0, "all four mappings are of a managed page");
+	CHECK(hakios_gpu_map(0x01004000, 0x80004000, true), "the next page is mapped read only");
+	CHECK(gpu_unmanaged_said == 1, "the first unmanaged page is reported");
 }
 
 /* hakios_gpu_unmap() of addresses nothing was mapped at: no tables are made for them */
@@ -532,6 +547,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "quiesce_second_stream", quiesce_second_stream }, { "map_fails_between_levels", map_fails_between_levels },
+		{ "mapped_page_ownership", mapped_page_ownership },
 		{ "unmap_makes_no_tables", unmap_makes_no_tables }, { "stale_stop_measures_ahb", stale_stop_measures_ahb },
 		{ "stale_stop_without_ahb", stale_stop_without_ahb }, { "stop_after_cx", stop_after_cx },
 		{ "stop_as_asked_keeps_cx", stop_as_asked_keeps_cx },

@@ -110,7 +110,9 @@ typedef int boolean_t;
 #define FALSE                           0
 #endif
 /* memory of the kernel's map in one piece (vm/vm_kern.h): the host's, aligned; the map and the flags are not looked at */
-#define PAGE_SIZE                       16384
+typedef uint32_t ppnum_t;
+#define PAGE_SHIFT                      14
+#define PAGE_SIZE                       (1 << PAGE_SHIFT)
 #define PAGE_MASK                       (PAGE_SIZE - 1)
 #define round_page(x)                   (((x) + PAGE_MASK) & ~(vm_offset_t)PAGE_MASK)
 #define KMA_ZERO                        0x1
@@ -272,6 +274,7 @@ typedef struct buf {
 	int64_t blkno;                  /* in 512-byte sectors */
 	uint32_t count, resid;
 	void *data;
+	bool range_mapped;
 	volatile bool done;
 } *buf_t;
 #define B_READ                  0x00000001
@@ -284,10 +287,37 @@ int proc_pid(proc_t p);                 /* (fake_pid, whichever process it is) *
 #define buf_dataptr(bp)         ((uintptr_t)(bp)->data)
 #define buf_seterror(bp, e)     ((bp)->error = (e))
 #define buf_setresid(bp, n)     ((bp)->resid = (uint32_t)(n))
-#define buf_biodone(bp)         ((bp)->done = true)
+static inline void
+buf_biodone(buf_t bp)
+{
+	if (bp->range_mapped) {
+		abort();    /* the request's pages must have been given back first */
+	}
+	bp->done = true;
+}
 /* (a request's pages, given a kernel address: here they have one already) */
 static inline int buf_map(buf_t bp, caddr_t *io_addr) { *io_addr = (caddr_t)bp->data; return 0; }
 static inline int buf_unmap(buf_t bp) { (void)bp; return 0; }
+/* Each fake request already points at its own range. Track its lifetime
+ * separately so concurrent requests can be mapped independently. */
+static inline int
+buf_map_range(buf_t bp, caddr_t *io_addr)
+{
+	if (bp->range_mapped || bp->done) {
+		return EBUSY;
+	}
+	bp->range_mapped = true;
+	return buf_map(bp, io_addr);
+}
+static inline int
+buf_unmap_range(buf_t bp)
+{
+	if (!bp->range_mapped) {
+		abort();
+	}
+	bp->range_mapped = false;
+	return buf_unmap(bp);
+}
 struct bdevsw {
 	int (*d_open)(dev_t dev, int flags, int type, proc_t p);
 	int (*d_close)(dev_t dev, int flags, int type, proc_t p);
