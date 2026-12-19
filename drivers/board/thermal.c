@@ -10,7 +10,7 @@
  *   - the processors: each group's (EPSS or OSM domain's: board/cpufreq_hw.h) frequency row is held back one row a second while the
  *     hottest is at or above th_trip, given back one row a second at or below th_clear, all the way down
  *     to the group's floor at once at th_critical. Never above the row the group was at when this started
- *     (cpufreq=1 raises them first; without it nothing is ever raised here), never below its floor (the
+ *     (the initial top-row request is optional), never below its floor (the
  *     first row at the profile's floor_mhz: the interface must stay usable);
  *   - the panel's light: hakios_backlight_set_cap(), from full when nothing is held back down to 60%
  *     when everything is (an AMOLED at full white is heat as well), as an iPhone dims when hot.
@@ -98,7 +98,7 @@ static bool scmi;                               /* the groups are SCMI performan
 static volatile int32_t hottest = TH_NONE;
 static volatile uint32_t step, most;
 
-/* cpufreq=2 leaves the performance-state registers to the load governor.
+/* Boot-arg cpufreq=2 with thermal=1 publishes a speed ceiling and leaves OSM writes to the load governor.
  * Publish a ceiling, in tenths of the usable row range, from the same
  * sensor sweep. The governor must fall back if sweeps ever stop. */
 static bool cpu_feedback;
@@ -254,6 +254,7 @@ read_table(unsigned d)
 {
 	uint32_t top_khz = 0, last = 0, report = 0;
 
+	/* cpufreq_table=1 reports the hardware frequency rows when the thermal driver reads each group. */
 	PE_parse_boot_argn("cpufreq_table", &report, sizeof(report));
 	floor_row[d] = UINT32_MAX;
 	for (uint32_t row = 0; row < CPUFREQ_HW_ROWS; row++) {

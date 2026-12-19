@@ -2,8 +2,8 @@
  * The clock speed of the processor cores the kernel runs on: the feature "cpufreq-epss", on every Snapdragon since
  * the SDM845.
  *
- *   cpufreq=1      every group of cores that has a core of ours is asked for the top row of its table
- *   cpufreq=2      start at firmware rows, govern OSM groups with PM6150 and TSENS feedback
+ * Boot-arg cpufreq=0 keeps firmware clocks, 1 requests the fastest rows first and 2 starts at
+ * the firmware rows and governs OSM groups by load with PM6150 and TSENS feedback.
  *
  * The boot loader leaves each group of cores at a modest frequency and expects the operating
  * system to ask for more. That is one register write: the hardware (EPSS on the SM8350 and every
@@ -832,6 +832,7 @@ hakios_cpufreq_init(void)
 	if (enabled == 2) {
 		uint32_t thermal = 0, battery = 0;
 		PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
+		/* battery=2 is required for adaptive OSM. The governor needs periodic PM6150 samples. */
 		PE_parse_boot_argn("battery", &battery, sizeof(battery));
 		if (thermal == 1 && battery == 2 && CONFIG_QCOM_DDR_VOTE && CONFIG_QCOM_THERMAL && CONFIG_BATTERY_PM6150 &&
 		    hakios_board_has(HAKIOS_HAS_BATTERY_PM6150) && hakios_board()->cpufreq.block == HAKIOS_CPUFREQ_OSM) {

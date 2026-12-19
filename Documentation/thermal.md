@@ -1,12 +1,32 @@
 # Thermal limiter
 
 The phone heats up: before graphics were removed, a GPU sensor read 69.1 °C (`darwin26-boot.md`, item 14), and
-`cpufreq=1` runs every core group at its top row with nothing holding it back. The kernel side is
+`cpufreq=1` requests the fastest rows before the load governor starts. The kernel side is
 `drivers/board/thermal.c` (the arithmetic is in
 `board/thermal_core.h`). It is device-independent: the sensor and frequency controller addresses come
 from the board's files.
 
-## What it does
+## Adaptive OSM control on Gram
+
+The `darwin_metal` target uses `cpufreq=2 thermal=1 battery=2`. The governor
+chooses rows from each cluster's own hardware frequency table. It follows the
+busiest XNU core in the cluster and applies thermal limits even during UI boosts.
+One small core stays in the loader to service storage, USB and timed return.
+Its load is invisible to XNU, so this cluster keeps its boot row as a minimum.
+The loader gets the original requests back at shutdown.
+
+Every 500 ms, the hottest TSENS reading adjusts a shared ceiling in tenths
+of each cluster's available row range. At 53.5 °C it drops one step per
+sample, at or below 52 °C it recovers one step, and at 56 °C it goes to
+the floor immediately. These are supervised bring-up settings for the
+exposed board. They are not silicon temperature ratings. A missing gauge,
+loss of a reporting sensor or a stale sweep also takes the governor to
+the floor. The thermal thread never races the governor for OSM writes.
+
+Use `cpufreq_table=1` to log the frequency rows. Compare the requests in
+`tl: h` with `tl: osm` for actual average kHz between OSM counter samples.
+
+## Direct thermal control
 
 Once a second (`th_period_ms`), it reads every sensor of both TSENS controllers that has a reading. It never
 writes to them, and it ignores implausible readings (below −40 °C or above 150 °C). Then, from the hottest reading:

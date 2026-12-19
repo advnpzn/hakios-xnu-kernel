@@ -32,7 +32,7 @@ STAGES = {
              'cpus=7', 'battery=2', 'loader_return_after=45'),
     'darwin': DARWIN_ARGS,
     METAL_STAGE: (*DARWIN_ARGS, 'gpu=1', 'metal=1', 'metal_all=1', 'metal_strict=1',
-                  'cpufreq=2', 'th_trip=525', 'th_clear=495', 'th_critical=560', 'th_period_ms=500'),
+                  'cpufreq=2', 'th_trip=535', 'th_clear=520', 'th_critical=560', 'th_period_ms=500'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
     'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),
