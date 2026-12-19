@@ -119,6 +119,10 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 			test -f "$metadata/fw/$f" && test ! -L "$metadata/fw/$f" || exit 2
 			install -m 644 "$metadata/fw/$f" "$W/root/fw/$f"
 		done
+		if [ "$metal_probe" = 0 ] && [ -f "$metadata/fw/ft8756.bin" ]; then
+			test ! -L "$metadata/fw/ft8756.bin" || exit 2
+			install -m 644 "$metadata/fw/ft8756.bin" "$W/root/fw/"
+		fi
 		install -m 755 "$metadata/ArcturusEngine" "$bundle/ArcturusEngine"
 		install -m 644 "$metadata/Info.plist" "$bundle/Info.plist"
 		chmod 755 "$W/root/lib" "$bundle"

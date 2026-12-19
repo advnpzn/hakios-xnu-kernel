@@ -177,6 +177,13 @@ PID 1 binds the arm64e bundle read-only at
 starting launchd. The device plug-in is built with `IOKIT_ONLY=1`. The
 builder checks for the A618 compiler and rejects the test backend.
 
+The Huaxing Metal image also needs the panel's `ft8756.bin` beside
+the `adreno/` directory. The builder validates the image lengths and
+packages only the named firmware files in the private RAM disk. Touch
+runs from volatile controller memory. The power and volume keys and
+PM6150 WLED brightness control are enabled, with an initial level of
+600 on the driver's 0 to 1000 scale.
+
 The GPU shares system RAM. The IOVA window describes addresses available
 for mappings. It does not reserve that much RAM on startup. Live allocations,
 cached buffers, command rings and surfaces contribute to actual memory use.

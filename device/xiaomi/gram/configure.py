@@ -33,6 +33,7 @@ STAGES = {
     'darwin': DARWIN_ARGS,
     METAL_STAGE: (*DARWIN_ARGS, 'gpu=1', 'metal=1', 'metal_all=1', 'metal_strict=1',
                   'metal_luma_boost=1', 'fb_boot_wait_ms=2000', 'a618_dvfs=1',
+                  'touchscreen=1', 'buttons=1', 'backlight=2', 'bl_level=600',
                   'cpufreq=2', 'th_trip=535', 'th_clear=520', 'th_critical=560', 'th_period_ms=500'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),

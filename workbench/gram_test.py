@@ -139,10 +139,12 @@ class Gram(unittest.TestCase):
                                  ('ufs=2' if access else 'ufs=0'),
                                  'cpufreq=2' if stage == configure.METAL_STAGE else 'cpufreq=0', 'wifi=0', f'gpu={int(gpu)}',
                                  f'loader_return_after={seconds}'} <= set(args))
-                self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
+                self.assertIn('touchscreen=1' if gpu or stage in ('touch', 'touch_live') else 'touchscreen=0', args)
                 if stage in configure.LOCAL_STAGES or stage == 'therm':
                     self.assertIn('battery=2', args)
-                if stage == 'light':
+                if gpu:
+                    self.assertTrue({'buttons=1', 'backlight=2', 'bl_level=600'} <= set(args))
+                elif stage == 'light':
                     self.assertTrue({'buttons=0', 'backlight=2', 'bl_level=600'} <= set(args))
                 elif stage == 'probe':
                     self.assertTrue({'buttons=1', 'backlight=1'} <= set(args))
@@ -355,6 +357,18 @@ class Gram(unittest.TestCase):
         data = bytearray(400)
         struct.pack_into('>HH4xHH', data, 0x100, 160, 0xffff - 160, 40, 0xffff - 40)
         build.touch_firmware(data)
+        self.board['touch_spi'] = {'firmware': 'ft8756.bin'}
+        self.board['gpu_pas'] = {'memory_size': 8192}
+        with patch.object(build, 'gpu_firmware', return_value={'a618_gmu.bin': b'gpu'}):
+            (self.out / 'ft8756.bin').write_bytes(data)
+            self.assertEqual(build.metal_firmware(self.out, self.board),
+                             {'a618_gmu.bin': b'gpu', 'ft8756.bin': data})
+            (self.out / 'ft8756.bin').write_bytes(data[:-1])
+            with self.assertRaises(ValueError):
+                build.metal_firmware(self.out, self.board)
+            self.board['touch_spi']['firmware'] = '../ft8756.bin'
+            with self.assertRaises(ValueError):
+                build.metal_firmware(self.out, self.board)
         for bad in (b'', data[:0x11f], data[:-1], data + bytes(0x40000)):
             with self.assertRaises(ValueError):
                 build.touch_firmware(bad)

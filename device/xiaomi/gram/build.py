@@ -310,6 +310,17 @@ def gpu_firmware(directory, size):
     return files
 
 
+def metal_firmware(directory, board):
+    """The private system image carries both GPU and Huaxing panel firmware."""
+    files = gpu_firmware(directory / 'adreno', board['gpu_pas']['memory_size'])
+    name = board['touch_spi']['firmware']
+    require(name == 'ft8756.bin', 'expected the Huaxing FT8756 touch controller')
+    data = (directory / name).read_bytes()
+    touch_firmware(data)
+    files[name] = data
+    return files
+
+
 def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
     if profile['stage'] == 'disk':
@@ -328,8 +339,8 @@ def console_root(env, dest, profile, board):
             for name, data in storage.darwin_inputs(source).items():
                 (Path(tmp) / name).write_bytes(data)
             if profile['stage'] == METAL_STAGE:
-                directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'
-                files = gpu_firmware(directory, board['gpu_pas']['memory_size'])
+                directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME))
+                files = metal_firmware(directory, board)
                 shaders = metal.preflight(source)
                 run(dict(env, CHIP='618', OBJ=tmp), 'bash', 'darwin/userland/arcturus.sh',
                     '--native-arm64e', log=dest / 'arcturus.log')
