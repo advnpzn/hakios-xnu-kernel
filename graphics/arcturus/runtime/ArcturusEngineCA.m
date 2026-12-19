@@ -3537,8 +3537,7 @@ hm_shared_cache_parent(const char *dir)
 - (arcturus_engine_device *)hakiosDevice { return _gpu; }
 
 #if defined(ARCTURUS_ENGINE_A618)
-/* QuartzCore ships additional tile kernels with imageblock inputs. This
- * renderer has no Apple imageblock implementation, even in GMEM mode. */
+/* Tiled rendering in GMEM does not expose implicit imageblocks to tile shaders. */
 - (BOOL)supportsTileShaders { return NO; }
 #endif
 
@@ -4841,7 +4840,7 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 		*reflection = nil;
 	}
 	return [self hakiosRefuse:error what:"a tile render pipeline"
-			      why:@"tile shaders and imageblocks are Apple-GPU tile memory; this GPU draws straight to memory (sysmem) and has none"];
+			      why:@"Arcturus cannot dispatch Metal tile shaders against the render attachments in GMEM"];
 }
 
 - (id)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)descriptor error:(NSError **)error
@@ -7669,8 +7668,8 @@ hm_read_render_pass(MTLRenderPassDescriptor *d, struct arcturus_engine_render_pa
 		return NO;
 	}
 	if ([d imageblockSampleLength] != 0 || [d threadgroupMemoryLength] != 0 || [d tileWidth] != 0 || [d tileHeight] != 0) {
-		HM_ONCE("a render pass asks for tile shading state (imageblock %lu bytes, threadgroup memory %lu, tile %lux%lu); this GPU has no "
-			"tile memory and no tile pipeline can be made, so the numbers decide nothing\n", (unsigned long)[d imageblockSampleLength],
+		HM_ONCE("a render pass asks for unsupported Metal tile shading state (imageblock %lu bytes, threadgroup memory %lu, tile %lux%lu)\n",
+			(unsigned long)[d imageblockSampleLength],
 			(unsigned long)[d threadgroupMemoryLength], (unsigned long)[d tileWidth], (unsigned long)[d tileHeight]);
 	}
 	/* Unknown (4) is Metal's "decided later by -setColorStoreAction:"; until then it is a store, which is what sysmem does
@@ -12345,18 +12344,16 @@ hm_trace_draw(const void *which, const char *program, const struct arcturus_engi
 /* abstract in _MTLCommandEncoder (inheriting it aborts); a packing hint the compiler decides for itself here */
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled { (void)disabled; }
 
-/* The tile an Apple GPU's imageblock covers, which the protocol lets a client read at any time. This GPU draws straight
- * into memory and has no tile here; the honest number is 0, and a READER is not a binding -- left to the catch-all it
- * would fail the next draw, which only a dropped input deserves -- so both are answered here, with a line once. */
+/* These dimensions describe a Metal tile shader's imageblock. The internal GMEM grid is not exposed to Metal. */
 - (NSUInteger)tileWidth
 {
-	HM_ONCE("a render encoder's tile width or height was asked for; this GPU draws in sysmem with no tile memory, and 0 is answered\n");
+	HM_ONCE("tile width is zero because no Metal tile shader is active\n");
 	return 0;
 }
 
 - (NSUInteger)tileHeight
 {
-	HM_ONCE("a render encoder's tile width or height was asked for; this GPU draws in sysmem with no tile memory, and 0 is answered\n");
+	HM_ONCE("tile height is zero because no Metal tile shader is active\n");
 	return 0;
 }
 

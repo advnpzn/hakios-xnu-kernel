@@ -316,6 +316,36 @@ const Resource* resourceAt(const CompiledKernel& k, Resource::Kind kind, uint32_
 }
 }  // namespace
 
+TEST(a_full_explicit_imageblock_fill_matches_the_direct_image_store) {
+    if (!hasCompiler()) return;
+    auto fill = compiled("imageblock_fill");
+    auto direct = compiled("imageblock_reference");
+    CHECK(fill && direct);
+    if (!fill || !direct) return;
+    compareKernelFields("imageblock_fill", fill->kernel, direct->kernel);
+    CHECK_EQ(fill->kernel.sharedSize, 0u);
+    CHECK_EQ(fill->resources.size(), size_t(1));
+    CHECK(resourceAt(*fill, Resource::kImage, 2) != nullptr);
+    CHECK(fill->listing.find("stib.b.typed.2d.f16.4") != std::string::npos);
+}
+
+TEST(imageblock_fills_require_an_explicit_layout_and_the_group_barrier) {
+    if (!hasCompiler()) return;
+    auto refused = [](const std::string& from, const std::string& to, const std::string& reason) {
+        auto bc = bitcodeOf("imageblock_fill");
+        auto it = std::search(bc.begin(), bc.end(), from.begin(), from.end());
+        CHECK(it != bc.end() && from.size() == to.size());
+        if (it == bc.end() || from.size() != to.size()) return;
+        std::copy(to.begin(), to.end(), it);
+        std::string why;
+        CHECK(!compileAir(bc.data(), bc.size(), &why));
+        CHECK(why.find(reason) != std::string::npos);
+    };
+    refused("explicit", "implicit", "implicit imageblock requires");
+    refused("air.wg.barrier", "air.xx.barrier", "explicit imageblock requires");
+    refused("half4", "uint2", "explicit imageblock requires");
+}
+
 TEST(compiler_reads_the_image_only_kernel_off_the_nir) {
     if (!hasCompiler()) return;
     auto k = compiled("tex_fill");

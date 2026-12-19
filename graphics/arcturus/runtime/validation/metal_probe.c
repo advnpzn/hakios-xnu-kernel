@@ -48,7 +48,7 @@ int main(void)
     arcturus_engine_library *lib = library_open(data, sb.st_size);
     munmap(data, sb.st_size);
     if (!lib) { dprintf(2, "metal-check: %s\n", error()); return 3; }
-    unsigned count = library_count(lib), vertex = 0, fragment = 0, kernels = 0, compiled = 0, tiles = 0;
+    unsigned count = library_count(lib), vertex = 0, fragment = 0, kernels = 0, compiled = 0, tiles = 0, blocks = 0;
     dprintf(2, "metal-check: QuartzCore has %u functions\n", count);
     for (unsigned j = 0; j < count; ++j) {
         int kind = library_type(lib, j);
@@ -62,8 +62,10 @@ int main(void)
             dprintf(2, "metal-check: compiled %s\n", name);
             ++compiled;
             kernel_free(program);
-        } else if (strstr(error(), "imageblock")) {
+        } else if (strstr(error(), "interface: implicit imageblock requires")) {
             tiles++;
+        } else if (strstr(error(), "interface: explicit imageblock requires")) {
+            blocks++;
         } else {
             dprintf(2, "metal-check: %s refused: %s\n", name, error());
         }
@@ -86,9 +88,10 @@ int main(void)
     }
     REQUIRE(linked == 3);
     library_free(lib);
-    dprintf(2, "metal-check: %u vertex, %u fragment, %u kernels (%u compiled, %u tile-only)\n",
-        vertex, fragment, kernels, compiled, tiles);
-    REQUIRE(vertex == 39 && fragment == 156 && kernels == 54 && compiled >= 8 && compiled + tiles == kernels);
+    dprintf(2, "metal-check: %u vertex, %u fragment, %u kernels (%u compiled, %u explicit imageblock, %u implicit tile)\n",
+        vertex, fragment, kernels, compiled, blocks, tiles);
+    REQUIRE(vertex == 39 && fragment == 156 && kernels == 54 && compiled >= 9 &&
+            blocks <= 32 && tiles <= 13 && compiled + blocks + tiles == kernels);
     dprintf(2, "metal-check: PASS (compiler only, no GPU submissions)\n");
     return 0;
 }

@@ -3102,6 +3102,156 @@ resolve_render_target(struct air_ctx *c, const struct air_md *node, unsigned rt,
 }
 
 static bool
+ib_int(const struct air_value *v, uint64_t expected)
+{
+   uint64_t n;
+   return air_const_uint(v, &n) && n == expected;
+}
+
+static bool
+ib_zero_xy(const struct air_value *v)
+{
+   const struct air_constant *k = air_value_as_constant(v);
+   return k && k->ckind == AIR_CONST_NULL && v->type->kind == AIR_TYPE_VECTOR &&
+          v->type->count == 2 && v->type->elem->kind == AIR_TYPE_INT && v->type->elem->bits == 16;
+}
+
+static bool
+ib_call(const struct air_inst *in, const char *name, unsigned args)
+{
+   return in->op == AIR_OP_CALL && in->num_operands == args + 1 &&
+          in->operands[0]->kind == AIR_VALUE_FUNCTION && in->operands[0]->name &&
+          !strcmp(in->operands[0]->name, name) &&
+          ((const struct air_function *)in->operands[0])->is_declaration;
+}
+
+/* Eliminate an explicit imageblock only for this complete operation:
+ *   every lane writes a constant half4 to its own pixel
+ *   workgroup barrier
+ *   lane (0,0) copies exactly the group's rectangle to a write-only image.
+ * No pixel is ever read by the kernel or carried to another pass. Consequently
+ * each lane can store its own pixel directly. Match the data flow and all
+ * control flow, independent of entry point name. Other layouts, partial
+ * copies, extra side effects and implicit render attachments remain refused. */
+static const struct air_value *
+imageblock_fill(const struct air_function *f, const struct air_md *inputs)
+{
+   if (!inputs || inputs->num_ops != 5 || f->num_args != 5 || f->num_blocks != 3 ||
+       f->fn_type->elem->kind != AIR_TYPE_VOID)
+      return NULL;
+   struct air_md *const *m = inputs->ops;
+   const char *keys[] = {"air.imageblock", "air.texture", "air.thread_position_in_threadgroup",
+                         "air.threads_per_threadgroup", "air.threadgroup_position_in_grid"};
+   for (unsigned i = 0; i < ARRAY_SIZE(keys); i++) {
+      uint64_t param;
+      if (!md_int(m[i], 0, &param) || param != i || md_key(m[i], keys[i]) != 1)
+         return NULL;
+      const struct air_type *t = f->args[i].type;
+      if (i >= 2 && (t->kind != AIR_TYPE_VECTOR || t->count != 2 ||
+                     t->elem->kind != AIR_TYPE_INT || t->elem->bits != 16))
+         return NULL;
+   }
+   const char *layout = md_key_str(m[0], "air.imageblock");
+   const struct air_md *field = md_key_node(m[0], "air.struct_type_info");
+   const char *texture = md_key_str(m[1], "air.arg_type_name");
+   const struct air_type *data = f->args[0].type, *dest = f->args[1].type;
+   uint64_t size, offset, width, count, index;
+   if (!layout || strcmp(layout, "explicit") || !md_key_int(m[0], "air.imageblock_data_size", &size) ||
+       data->kind != AIR_TYPE_STRUCT || data->num_members != 1 ||
+       data->members[0]->kind != AIR_TYPE_POINTER || data->members[0]->addrspace != 4 ||
+       dest->kind != AIR_TYPE_POINTER || dest->addrspace != 1 ||
+       size != 8 || !field || field->num_ops != 5 ||
+       !md_int(field, 0, &offset) || offset || !md_int(field, 1, &width) || width != 8 ||
+       !md_int(field, 2, &count) || count ||
+       !md_str(field, 3) || strcmp(md_str(field, 3), "half4") ||
+       !texture || strcmp(texture, "texture2d<half, write>") ||
+       !md_key_int(m[1], "air.location_index", &index) || index >= 128 ||
+       md_key(m[1], "air.write") < 0 || md_key(m[1], "air.read") >= 0 ||
+       md_key(m[1], "air.read_write") >= 0)
+      return NULL;
+
+   const struct air_block *b = f->blocks;
+   if ((b[0].num_insts != 8 && b[0].num_insts != 9) || b[1].num_insts != 4 ||
+       b[2].num_insts != 1 || b[2].insts[0]->op != AIR_OP_RET || b[2].insts[0]->num_operands)
+      return NULL;
+   struct air_inst *const *p = b[0].insts;
+   const struct air_inst *at = *p++;
+   if (!ib_call(at, "air.imageblock_data", 3) || at->operands[1] != &f->args[2] ||
+       !ib_int(at->operands[2], 0) || !ib_int(at->operands[3], 0))
+      return NULL;
+   if (b[0].num_insts == 9) {
+      const struct air_inst *cast = *p++;
+      if (cast->op != AIR_OP_CAST || cast->sub != AIR_CAST_BITCAST || cast->num_operands != 1 ||
+          cast->operands[0] != &at->base)
+         return NULL;
+      at = cast;
+   }
+   const struct air_inst *store = *p++, *barrier = *p++;
+   if (store->op != AIR_OP_STORE || store->is_volatile || store->num_operands != 2 ||
+       store->operands[1] != &at->base || !ib_call(barrier, "air.wg.barrier", 3) ||
+       !ib_int(barrier->operands[1], 8) || !ib_int(barrier->operands[2], 5) ||
+       !ib_int(barrier->operands[3], 1))
+      return NULL;
+   const struct air_constant *color = air_value_as_constant(store->operands[0]);
+   if (!color || (color->ckind != AIR_CONST_NULL && color->ckind != AIR_CONST_DATA) ||
+       color->base.type->kind != AIR_TYPE_VECTOR || color->base.type->count != 4 ||
+       color->base.type->elem->kind != AIR_TYPE_HALF)
+      return NULL;
+
+   const struct air_inst *x = p[0], *y = p[1], *xy = p[2], *first = p[3], *branch = p[4];
+   if (x->op != AIR_OP_EXTRACTELT || y->op != AIR_OP_EXTRACTELT ||
+       x->operands[0] != &f->args[2] || y->operands[0] != &f->args[2] ||
+       !ib_int(x->operands[1], 0) || !ib_int(y->operands[1], 1) ||
+       xy->op != AIR_OP_BINOP || xy->sub != AIR_BINOP_OR ||
+       xy->operands[0] != &x->base || xy->operands[1] != &y->base ||
+       first->op != AIR_OP_CMP || first->sub != AIR_ICMP_EQ ||
+       first->operands[0] != &xy->base || !ib_int(first->operands[1], 0) ||
+       branch->op != AIR_OP_BR || branch->num_targets != 2 || branch->operands[0] != &first->base ||
+       branch->targets[0] != &b[1] || branch->targets[1] != &b[2])
+      return NULL;
+
+   const struct air_inst *origin = b[1].insts[0], *base = b[1].insts[1];
+   const struct air_inst *copy = b[1].insts[2], *end = b[1].insts[3];
+   if (origin->op != AIR_OP_BINOP || origin->sub != AIR_BINOP_MUL ||
+       origin->operands[0] != &f->args[4] || origin->operands[1] != &f->args[3] ||
+       !ib_call(base, "air.imageblock_data", 3) || !ib_zero_xy(base->operands[1]) ||
+       !ib_int(base->operands[2], 0) || !ib_int(base->operands[3], 0) ||
+       !ib_call(copy, "air.write_imageblock_slice_to_texture_2d.i16.v4f16", 9) ||
+       copy->operands[1] != &f->args[1] || copy->operands[2] != &base->base ||
+       !ib_int(copy->operands[3], 1) || !ib_zero_xy(copy->operands[4]) ||
+       copy->operands[5] != &f->args[3] || copy->operands[6] != &origin->base ||
+       !ib_int(copy->operands[7], 0) || !ib_int(copy->operands[8], 0) || !ib_int(copy->operands[9], 2) ||
+       end->op != AIR_OP_BR || end->num_targets != 1 || end->targets[0] != &b[2])
+      return NULL;
+   return &color->base;
+}
+
+static bool
+emit_imageblock_fill(struct air_ctx *c, const struct air_value *color)
+{
+   const struct air_val *out = c->params[1];
+   if (!out || out->kind != AIR_VAL_PTR || out->ptr.class != AIR_PTR_TEXTURE || !out->ptr.is_image)
+      return air_error(c, "interface: explicit imageblock fill without a writable texture");
+   for (unsigned i = 2; i <= 4; i++) {
+      const struct air_val *v = c->params[i];
+      if (!v || v->kind != AIR_VAL_SSA || v->def->num_components != 2 || v->def->bit_size != 16)
+         return air_error(c, "interface: invalid coordinates for an explicit imageblock fill");
+   }
+   nir_def *value = air_get_ssa(c, color);
+   if (!value)
+      return false;
+   nir_builder *b = &c->b;
+   /* AIR calculates the destination origin in ushort2 before adding the lane. */
+   nir_def *origin = nir_imul(b, c->params[4]->def, c->params[3]->def);
+   nir_def *pixel = nir_iadd(b, nir_u2u32(b, origin), nir_u2u32(b, c->params[2]->def));
+   nir_image_store(b, nir_imm_int(b, out->ptr.binding), nir_pad_vector(b, pixel, 4),
+                   nir_imm_int(b, 0), value, nir_imm_int(b, 0),
+                   .image_dim = GLSL_SAMPLER_DIM_2D, .src_type = nir_type_float16);
+   nir_goto(b, b->impl->end_block);
+   return true;
+}
+
+static bool
 translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_varying)
 {
    uint64_t param;
@@ -3254,64 +3404,17 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
       return note_computed_location(c, node, param, r);
    }
 
-   /* A TILE SHADER's imageblock. Named here rather than left to the catch-all
-    * at the end of this function, because that one printed "interface: input
-    * air.imageblock" -- the key it met, which reads like a decision and was
-    * only a gap. There are two walls behind it and the near one is NOT the
-    * Adreno's, so the sentence has to say which is which or the next reader
-    * spends a day on the wrong one.
-    *
-    * THE NEAR WALL: nothing on this device can ask for these modules.
-    * QuartzCore reaches its four tile_downsample_* pipelines from exactly two
-    * places, and both ask one question first -- the same bit either way, bit 23
-    * of the capability word at ctx+0xa3c:
-    *
-    *   CA::OGL::BlurState::tile_downsample   0x1883d3578  get(property 37), and
-    *                                                      returns 0 on a zero
-    *   CA::OGL::MetalContext::warmup_shaders 0x188476350  ldrb [ctx, #0xa3e]
-    *                                         0x188476354  tbz w8, #7 -> skip
-    *
-    * `get` (0x1882e8a78) is that bit and a CA default; the bit is set by
-    * CA::OGL::new_metal_context (0x18847fbfc) from -[MTLDevice
-    * supportsTileShaders]; and Metal answers that as
-    * -[_MTLDevice supportsTileShaders] (0x181aa897c) ->
-    * -[_MTLDeviceFeatureQueries familySupportsTileShaders] (0x181b216b0), whose
-    * whole body is `supportsFamily:` with w2 = 0x3ec -- MTLGPUFamilyApple4.
-    * -[_MTLDevice initGPUFamilySupport] (0x181a1be1c) builds that list from
-    * -featureProfile through a jump table at 0x181b5bc7c: profile 0 claims
-    * Apple1, profile 1 adds Apple2, and Apple4 first appears at profile 5
-    * (0x181a1c424). This port answers 0 or 1 (userland/src/redwoodmetal.m,
-    * boot-arg metal_profile=), and the phone itself has printed
-    * supportsFamily:Apple4 = 0.
-    *
-    * Apple4 is not a later generation's feature, which is the part worth
-    * saying out loud: it is the iPhone X's OWN family, and Apple's A11 driver
-    * answers profile 5. These four shaders run on this very phone under iOS.
-    * The only reason nothing here can ask for them is that this port claims
-    * less than its hardware is.
-    *
-    * THE FAR WALL is the Adreno's, and it is why raising the profile would buy
-    * a refusal rather than a shader: Mesa 25.0.7 has no tile memory anywhere in
-    * src/freedreno, and the one instruction that reads the tile buffer is
-    * fragment-only by assertion (ir3_compiler_nir.c, nir_texop_txf_ms_fb).
-    * components/metal/docs/air.md section 3 has what the DRIVER would have to do instead -- break
-    * the pass, resolve the attachment, dispatch an ordinary kernel -- which is
-    * the round trip tile shading exists to avoid, and which belongs to whoever
-    * writes the pass splitting and not to this function.
-    *
-    * Only the near wall is in the message, because air_error's buffer is 256
-    * bytes (air_private.h) and vsnprintf cuts the rest off mid-word without
-    * saying so: a longer sentence would have ended at "-featureProfile" in
-    * every report, and the second wall is exactly the half that would have
-    * gone. The message names the one that decides and points here for the one
-    * that would decide next.
-    */
-   if (md_key(node, "air.imageblock") >= 0)
-      return air_error(c, "interface: an imageblock input -- a tile shader nothing on "
-                          "this device can ask for: CoreAnimation builds these only "
-                          "behind -[MTLDevice supportsTileShaders] = "
-                          "supportsFamily:Apple4, and this port claims at most Apple2 "
-                          "(components/metal/docs/air.md 3 has the other wall)");
+   /* Implicit imageblocks are render attachments. Explicit ones are
+    * per-workgroup storage, even in a standalone compute pipeline. Only
+    * the complete write-only pattern in imageblock_fill is eliminated. */
+   if (md_key(node, "air.imageblock") >= 0) {
+      const char *layout = md_key_str(node, "air.imageblock");
+      if (layout && !strcmp(layout, "explicit"))
+         return air_error(c, "interface: explicit imageblock requires workgroup image storage or a slice operation");
+      if (layout && !strcmp(layout, "implicit"))
+         return air_error(c, "interface: implicit imageblock requires tile access to render attachments");
+      return air_error(c, "interface: unknown imageblock layout");
+   }
 
    /* system values */
    for (unsigned i = 0; i < ARRAY_SIZE(sysvals); i++) {
@@ -8616,7 +8719,10 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
 
    /* the inputs */
    const struct air_md *in_node = (!wrap && entry->num_ops > 2) ? entry->ops[2] : NULL;
-   for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
+   const struct air_value *fill = stage == MESA_SHADER_COMPUTE && !wrap && !stitch ?
+                                  imageblock_fill(fn, in_node) : NULL;
+   const unsigned first_input = fill ? 1 : 0;
+   for (unsigned i = first_input; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
       translate_input(&c, in_node->ops[i], &next_in_varying);
 
    /* Now that every direct argument's Metal index is known, the members of the
@@ -8631,7 +8737,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
       goto interface_read;
 
    /* the entry point's parameters, as the body will read them */
-   for (unsigned i = 0; i < (wrap ? 0 : c.num_params) && !c.error[0]; i++) {
+   for (unsigned i = first_input; i < (wrap ? 0 : c.num_params) && !c.error[0]; i++) {
       if (c.deferred_fetches && c.deferred_fetches[i]) {
          if (c.params[i])
             air_error(&c, "interface: duplicate input for parameter %u", i);
@@ -8698,7 +8804,9 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
       goto interface_read;
 
    if (!c.error[0]) {
-      if (stitch) {
+      if (fill) {
+         emit_imageblock_fill(&c, fill);
+      } else if (stitch) {
          stitch_graph(&c);
       } else if (wrap) {
          /* air.visible's second operand is the result node, whose one entry
