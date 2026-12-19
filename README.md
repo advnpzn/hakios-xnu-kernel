@@ -1,8 +1,7 @@
 # HakiOS kernel
 
-**Miatoll branch** · [Build the SM7125 RAM diagnostic](device/xiaomi/miatoll/README.md)
-for curtana, joyeuse, excalibur or gram. Select the retail model and panel.
-The upstream status below covers other targets.
+**POCO M2 Pro (gram)** · [Build and test the SM7125 RAM diagnostic](device/xiaomi/gram/README.md)
+for the Huaxing FT8756 display. The upstream status below covers other targets.
 
 Apple's XNU kernel (`xnu-12377.121.6`, Darwin 26 and 27) made to boot on Qualcomm phones and in QEMU.
 On top of Apple's release there is a loader, drivers, and replacements for Apple's closed parts.

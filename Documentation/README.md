@@ -1,6 +1,6 @@
 # Documentation
 
-For this branch, see the [Miatoll build and hardware checks](../device/xiaomi/miatoll/README.md).
+For this branch, see the [POCO M2 Pro build and hardware checks](../device/xiaomi/gram/README.md).
 
 | Document | What it answers |
 | --- | --- |

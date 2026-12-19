@@ -1,6 +1,6 @@
-PRODUCT_NAME := hakios_miatoll
-PRODUCT_DEVICE := miatoll
+PRODUCT_NAME := hakios_gram
+PRODUCT_DEVICE := gram
 PRODUCT_BRAND := Xiaomi
-PRODUCT_MODEL := Miatoll
+PRODUCT_MODEL := POCO M2 Pro
 PRODUCT_MANUFACTURER := Xiaomi
 PRODUCT_DEFAULT_DEFCONFIG := phone_first

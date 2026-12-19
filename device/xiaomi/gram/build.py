@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one Xiaomi Miatoll RAM diagnostic or validate all model and panel selections."""
+"""Build a RAM diagnostic for the POCO M2 Pro with its installed gram package."""
 import argparse
 import fcntl
 import json
@@ -21,16 +21,15 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
-from configure import BENCH_CPUS, DATA, PRODUCT, STAGES, package, require, select, verify_mu  # noqa: E402
+from configure import BENCH_CPUS, NAME, PRODUCT, STAGES, require, select, verify_mu  # noqa: E402
 
-NAME = DATA['family']
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
 HEADERS = ('board_table.h', 'platforms.h', 'user_boards.h', 'kconfig.h')
 
 
 def selection(profile):
-    return "m{model}_{panel}_{stage}".format(**profile)
+    return "{product}_{panel}_{stage}".format(**profile)
 
 
 def environment(profile, packages):
@@ -40,9 +39,9 @@ def environment(profile, packages):
     for key in ('LOADER_IDENTITY', 'LOADER_BUILD_CONFIG', 'LOADER_CFLAGS', 'LOADER_OUT',
                 'LOADER_HEADERS', 'BUILD_CONFIG', 'IDENTITY', 'IOS', 'KERNEL', 'MAKEFLAGS', 'MFLAGS'):
         env.pop(key, None)
-    tree = Path(env.get('XNU_SRC', ROOT.parent / 'xnu-miatoll')).resolve()
+    tree = Path(env.get('XNU_SRC', ROOT.parent / 'xnu-gram')).resolve()
     deps = Path(env.get('XNUDEPS', str(tree) + '-deps')).resolve()
-    env.update(HAKIOS_BOARD=profile['family'], HAKIOS_DEVICES=str(packages.resolve()),
+    env.update(HAKIOS_BOARD=NAME, HAKIOS_DEVICES=str(packages.resolve()),
                KCONFIG_FRAGMENTS=FRAGMENTS, KERNEL_CONFIG='DEVELOPMENT', TOOLCHAIN='llvm',
                XNU_SRC=str(tree), XNUDEPS=str(deps))
     return env
@@ -57,38 +56,46 @@ def run(env, *command, log=None):
         raise ValueError(f'{command[0]} failed ({result.returncode}), see {log}')
 
 
+def package_dir():
+    """Refuse shadowed packages even if the normal lookup would select one."""
+    paths = [boards.DEVICES, boards.ROOT / boards.OLD_DEVICES, *boards.MORE_DEVICES, *boards.environment_devices()]
+    found = {(Path(d) / NAME).resolve() for d in paths if (Path(d) / NAME / 'board.dts').is_file()}
+    require(found, f'missing {NAME} package. Run make device DEVICE={NAME} or set HAKIOS_DEVICES')
+    require(len(found) == 1, f'another package shadows {NAME}. Use one source at a time')
+    directory = found.pop()
+    require(directory.name == NAME and (directory / 'soc.dtsi').is_file(), 'incomplete board package')
+    return directory
+
+
 def read_package(profile, directory):
-    """Verify the actual search path of both imported readers, including shadowing."""
-    previous = os.environ.get('HAKIOS_DEVICES')
-    os.environ['HAKIOS_DEVICES'] = str(directory.parent)
-    try:
-        matches = [p for p in boards.board_files() if p.parent.name == NAME]
-        require(matches == [directory / 'board.dts'], 'another package shadows this selection')
-        _, table = boards.load()
-        board = table[NAME]
-        require(board['boot']['cpus'] == BENCH_CPUS.get(profile['stage'], 1), 'wrong processor count')
-        require(board['soc'] == profile['soc'] and board['description'] == profile['description'] and
-                board['features'] == profile['features'] and board['boot']['fastboot_product'] == profile['product']
-                and boards.boot_arguments(board) == profile['bootargs'], 'board selection was lost')
-        require(mkboot.uefi_board(NAME) == (NAME, board['uefi']), 'UEFI packer selected another board')
-        require('storage' not in board, 'diagnostics cannot include a writable partition')
-        return board
-    finally:
-        if previous is None:
-            del os.environ['HAKIOS_DEVICES']
-        else:
-            os.environ['HAKIOS_DEVICES'] = previous
+    """Use the same kernel and loader readers as the other products."""
+    require(directory == package_dir(), 'wrong board directory')
+    _, table = boards.load()
+    board = table[NAME]
+    require(board['soc'] == profile['soc'] and board['description'] == profile['description'] and
+            board['boot']['fastboot_product'] == NAME and board['boot']['cpus'] == 1, 'wrong board identity')
+    require(mkboot.uefi_board(NAME) == (NAME, board['uefi']), 'UEFI packer selected another board')
+    require(board['loader']['fb_base'] == int(PRODUCT['framebuffer'], 0) and
+            board['uefi']['header_version'] == PRODUCT['boot']['header_version'], 'wrong firmware layout')
+    require('storage' not in board, 'diagnostics cannot include a writable partition')
+    require({'buttons-pmic', 'backlight-wled5'} <= set(board['features']) and
+            board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
+            and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
+    profile['features'] = board['features']
+    profile['package'] = {name: image.sha256((directory / name).read_bytes()) for name in ('board.dts', 'soc.dtsi')}
+    return board
 
 
-def boot_line(board):
-    """Use phone_first with only the board's explicit diagnostic overrides."""
+def boot_line(board, stage='first'):
+    """Keep a single device description. Enable each trial only in its boot arguments."""
+    require(stage in STAGES, 'unknown diagnostic stage')
     args = defconfig.arguments(PRODUCT['default_defconfig'])
-    for token in boards.boot_arguments(board):
+    required = {'rd=md0', 'vtimer_intid=19', 'fbwidth=0', 'fbheight=0', 'bootcpu=7',
+                'ufs=0', 'rtc=0', 'cpufreq=0', 'thermal=1', 'loader_return_after=14'}
+    require(set(boards.boot_arguments(board)) == required, 'unexpected RAM diagnostic defaults')
+    for token in boards.boot_arguments(board, STAGES[stage]):
         args[defconfig.key(token)] = token
-    for key in ('cpus', 'ufs', 'rtc', 'cpufreq', 'thermal', 'rd', 'loader_return_after'):
-        require(key in args, f'missing {key}')
-    require({f'cpus={board["boot"]["cpus"]}', 'ufs=0', 'rtc=0', 'cpufreq=0', 'thermal=1', 'rd=md0', 'loader_return_after=14'}
-            <= set(args.values()), 'unexpected RAM diagnostic defaults')
+    require(f'cpus={BENCH_CPUS.get(stage, 1)}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
 
 
@@ -156,8 +163,7 @@ def check_uefi(profile, path, env):
     files = [path / name for name in mkboot.UEFI_FILES]
     for item in files:
         require(item.is_file(), f'missing {item}, see Documentation/porting.md step 2')
-    # A DTB can confirm the SoC and overlay. It cannot confirm the installed LCD
-    # or distinguish the three curtana retail models. Never publish its contents.
+    # The DTB confirms the SoC and overlay. Check the installed display separately.
     source = run(env, 'dtc', '-q', '-I', 'dtb', '-O', 'dts', files[2])
     roots = [node.props for node in devicetree.parse_dts(source).children if node.name == '/']
     require(len(roots) == 1, 'ambiguous firmware device tree')
@@ -194,12 +200,12 @@ def finish(dest, profile, files, cmdline, variant, archive):
 
 
 def build(profile, options):
-    base = options.out.resolve() / '{model}-{panel}'.format(**profile) / profile['stage']
-    pkg = package(profile, base / 'packages')
+    base = options.out.resolve() / profile['stage']
+    pkg = package_dir()
     env = environment(profile, pkg.parent)
     board = read_package(profile, pkg)
     run(env, 'tools/boards.py', 'check')
-    cmdline = boot_line(board)
+    cmdline = boot_line(board, profile['stage'])
     kind = 'headers' if options.headers_only else 'efi' if options.loader_only else 'boot' if options.uefi else 'ram'
     dest = base / kind
     dest.mkdir(parents=True, exist_ok=True)
@@ -233,40 +239,29 @@ def build(profile, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', default=os.environ.get('MODEL'), help='Mu model, SKU or unambiguous product')
-    parser.add_argument('--panel', default=os.environ.get('PANEL'), choices=DATA['panels'])
-    parser.add_argument('--stage', choices=STAGES, default=os.environ.get('MIATOLL_STAGE', 'first'))
+    parser.add_argument('--stage', choices=STAGES, default=os.environ.get('GRAM_STAGE', 'first'))
     parser.add_argument('--variant', choices=['user', 'userdebug', 'eng'], default='userdebug')
     parser.add_argument('--out', type=Path, default=DEFAULT_OUT)
-    parser.add_argument('--mu-dsc', type=Path, help='check model and SKU mapping against miatoll.dsc')
+    parser.add_argument('--mu-dsc', type=Path, help='check the retail SKU in the Mu DSC')
     parser.add_argument('--uefi', type=Path, help='build a local boot.img with this Mu port')
     parser.add_argument('--zip', action='store_true', help='archive the open RAM diagnostic artifacts')
-    parser.add_argument('--matrix', action='store_true', help='all model and panel pairs, no UEFI')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--headers-only', action='store_true')
     mode.add_argument('--loader-only', action='store_true')
     args = parser.parse_args()
-    if args.uefi and (args.matrix or args.headers_only or args.loader_only or args.zip):
+    if args.uefi and (args.headers_only or args.loader_only or args.zip):
         parser.error('--uefi needs one complete local build without --zip')
     if args.zip and (args.loader_only or args.headers_only):
         parser.error('--zip needs a full diagnostic build')
     try:
         if args.mu_dsc:
             verify_mu(args.mu_dsc)
-        if args.matrix:
-            require(not args.model and not args.panel, '--matrix cannot also choose a single model or panel')
-            require(args.stage in ('first', 'probe'), 'choose one model and panel for light and benchmarks')
-            pairs = [(row['model'], panel) for row in DATA['models'] for panel in DATA['panels']]
-        else:
-            require(args.model and args.panel, 'select MODEL and PANEL. Run device/xiaomi/miatoll/configure.py --list')
-            pairs = [(args.model, args.panel)]
-        profiles = [select(model, panel, args.stage) for model, panel in pairs]
+        require(not any(os.environ.get(k) for k in ('MODEL', 'PANEL')), 'select gram without MODEL or PANEL')
+        profile = select(args.stage)
         args.out.mkdir(parents=True, exist_ok=True)
         with (args.out / '.build.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for profile in profiles:
-                build(profile, args)
-        print(f'Validated {len(profiles)} Miatoll selection(s).')
+            build(profile, args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

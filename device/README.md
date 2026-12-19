@@ -1,7 +1,7 @@
 # Device Tree & Product Configuration (`device/`)
 
-The [Xiaomi Miatoll product](xiaomi/miatoll/README.md) renders one external board
-package for a selected model and panel, then builds a USB diagnostic.
+The [POCO M2 Pro product](xiaomi/gram/README.md) uses the separate `gram`
+board package for a USB RAM diagnostic.
 
 Declarative hardware, OpenCore/OpenDuet, and kernel packaging profiles for HakiOS:
 

@@ -1,10 +1,10 @@
-# The family name belongs to the loader. Each selection has its own fastboot product.
+# POCO M2 Pro (M2003J6CI) with the Huaxing FT8756 panel.
 include device/common/HakiOSConfig.mk
 
 TARGET_BOARD_PLATFORM := atoll
-TARGET_BOOTLOADER_BOARD_NAME := miatoll
+TARGET_BOOTLOADER_BOARD_NAME := gram
 TARGET_SOC := sm7125
-TARGET_DEVICE_DIR := device/xiaomi/miatoll
+TARGET_DEVICE_DIR := device/xiaomi/gram
 TARGET_DEFAULT_DEFCONFIG := phone_first
 BOARD_BOOTIMG_HEADER_VERSION := 1
 BOARD_KERNEL_PAGESIZE := 2048

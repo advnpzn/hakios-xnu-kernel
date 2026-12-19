@@ -32,14 +32,14 @@ help:
 	@echo "make new-driver NAME=name  a new driver from the guide's example, with its test (scripts/new-driver.py)"
 	@echo "make release VERSION=x.y   the sources of a release, checked, in build/release/ (scripts/release.sh)"
 	@echo "make package DEVICE=NAME [MODE=auto|open|full]   build product package in out/target/product/NAME/"
-	@echo "make bootimage DEVICE=NAME   build OpenCore EFI + OpenDuet boot.img into out/target/product/NAME/"
+	@echo "make bootimage DEVICE=NAME   build a product boot.img in out/target/product/NAME/"
 	@echo "make opencore [CMD=\"...\"]   run embedded HakiOS OpenCore (boot/opencore)"
 	@echo "make arcturus       build and test graphics/arcturus + arcturus-helper"
 	@echo "make clean-out      remove out/target packaging outputs"
 	@echo "make kernel         build the kernel (kernel/build.sh; Documentation/building.md says what it needs)"
 	@echo "make loader         build the loader (arch/arm64/boot/build.sh: clang and lld)"
-	@echo "make miatoll MODEL=... PANEL=...   build one Miatoll RAM diagnostic (device/xiaomi/miatoll/README.md)"
-	@echo "make miatoll-check  validate every selection without firmware"
+	@echo "make gram          build a POCO M2 Pro RAM diagnostic (device/xiaomi/gram/README.md)"
+	@echo "make gram-check  validate the gram package and stages without firmware"
 	@echo "make kernel-check   compile every file and link the kernel with LLVM's tools, warnings shown (no theos)"
 	@echo "make setup-macos    check the Xcode and Homebrew tools for a native macOS kernel build"
 	@echo "make qemu           boot the built kernel in QEMU, try it from its shell and run its own tests (KERNEL=FILE)"
@@ -188,13 +188,13 @@ qemu:
 DEVICE ?= redwood
 VARIANT ?= userdebug
 MODE ?= auto
-.PHONY: miatoll miatoll-check
-miatoll:
-	python3 device/xiaomi/miatoll/build.py
+.PHONY: gram gram-check
+gram:
+	python3 device/xiaomi/gram/build.py
 
-miatoll-check:
-	python3 workbench/miatoll_test.py
-	python3 device/xiaomi/miatoll/build.py --matrix --headers-only
+gram-check:
+	python3 workbench/gram_test.py
+	python3 device/xiaomi/gram/build.py --headers-only
 
 .PHONY: package bootimage opencore arcturus clean-out
 package:

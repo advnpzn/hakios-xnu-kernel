@@ -40,7 +40,7 @@ python3 "$HERE/bench_test.py" 2>&1 | tail -3 || failed=1
 
 echo "== boards (arch/arm64/boot/dts/, tools/boards.py)"
 python3 "$HERE/boards_test.py" 2>&1 | tail -3 || failed=1
-python3 "$HERE/miatoll_test.py" 2>&1 | tail -3 || failed=1
+python3 "$HERE/gram_test.py" 2>&1 | tail -3 || failed=1
 "$HERE/../tools/boards.py" check || failed=1
 echo "== device packages (tools/device.py)"
 python3 "$HERE/device_test.py" 2>&1 | tail -3 || failed=1
