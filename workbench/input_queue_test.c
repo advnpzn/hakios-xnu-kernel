@@ -83,6 +83,21 @@ inject(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 
 /* ---- scenarios ------------------------------------------------------------------------------------ */
 
+/* A rendering loop can consume any queued samples without sleeping for the next one. */
+static void
+nonblocking(void)
+{
+	struct hakios_touch got[2] = { 0 };
+	struct uio u = { .base = (char *)got, .resid = sizeof(got) };
+
+	hakios_input_init();
+	CHECK(touch_read(0, &u, IO_NDELAY) == EWOULDBLOCK && u.resid == sizeof(got), "empty read");
+	hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, 150, 250);
+	CHECK(touch_read(0, &u, IO_NDELAY) == 0 && u.resid == RECORD, "consume one without waiting");
+	CHECK(got[0].x == 150 && got[0].y == 250, "coordinates preserved");
+	CHECK(touch_read(0, &u, IO_NDELAY) == EWOULDBLOCK && u.resid == RECORD, "empty again");
+}
+
 /* what is posted arrives whole and in order, with its time; a read takes as many records as it has room for */
 static void
 in_order(void)
@@ -334,7 +349,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "in_order", in_order }, { "nobody_reads", nobody_reads }, { "written_samples", written_samples },
+		{ "nonblocking", nonblocking }, { "in_order", in_order }, { "nobody_reads", nobody_reads }, { "written_samples", written_samples },
 		{ "five_fingers_end_the_run", five_fingers_end_the_run }, { "lifted_in_time", lifted_in_time },
 		{ "written_fingers_do_not_count", written_fingers_do_not_count }, { "latency_lines_on", latency_lines_on },
 		{ "a_sixth_finger_changes_nothing", a_sixth_finger_changes_nothing }, { "a_fault_halfway", a_fault_halfway },

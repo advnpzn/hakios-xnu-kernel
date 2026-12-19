@@ -6,6 +6,7 @@
  */
 #ifndef FAKEKERNEL_SYS_VNODE_H
 #define FAKEKERNEL_SYS_VNODE_H
+#define IO_NDELAY 0x0010
 typedef struct fake_vnode *vnode_t;
 typedef struct fake_vfs_context *vfs_context_t;
 #define NULLVP                          ((vnode_t)NULL)

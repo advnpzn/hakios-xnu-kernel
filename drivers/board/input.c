@@ -26,6 +26,7 @@
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
+#include <sys/vnode.h>
 #include <pexpert/pexpert.h>
 
 #include "kernel.h"
@@ -266,7 +267,7 @@ touch_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unus
 }
 
 static int
-touch_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+touch_read(__unused dev_t dev, struct uio *uio, int ioflag)
 {
 	struct hakios_touch t;
 	int error = 0, moved = 0;
@@ -277,6 +278,10 @@ touch_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	}
 	lck_mtx_lock(&touch_lock);
 	while (touch_head == touch_tail) {
+		if (ioflag & IO_NDELAY) {
+			lck_mtx_unlock(&touch_lock);
+			return EWOULDBLOCK;
+		}
 		error = msleep(&touch_queue, &touch_lock, PZERO | PCATCH, "hakios-touch", NULL);
 		if (error) {
 			lck_mtx_unlock(&touch_lock);
