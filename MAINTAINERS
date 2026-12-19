@@ -334,6 +334,7 @@ F:	drivers/board/geni_spi.h
 F:	drivers/board/i2c_gpio.h
 F:	drivers/board/tlmm.h
 F:	drivers/board/spmi.h
+F:	drivers/board/spmi_regs.h
 F:	drivers/board/rpmh.h
 F:	drivers/board/cmd_db.h
 F:	drivers/board/smem.h
