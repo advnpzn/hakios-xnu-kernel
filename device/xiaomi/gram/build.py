@@ -24,6 +24,7 @@ import image  # noqa: E402
 import mkboot  # noqa: E402
 import metal  # noqa: E402
 import storage  # noqa: E402
+import thermal_profile  # noqa: E402
 import xpc_trust  # noqa: E402
 from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, METAL_STAGE,  # noqa: E402
                        NAME, PRODUCT, RADIO_STAGES, STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
@@ -184,13 +185,16 @@ def boot_line(board, stage='first'):
             require(len(epoch) == 10 and epoch.isascii() and epoch.isdecimal() and epoch[0] != '0',
                     'GRAM_EPOCH must be a ten-digit Unix timestamp in seconds')
             args['epoch'] = 'epoch=' + epoch
+        # Serialized UEFI Block I/O benefits from merging adjacent reads even
+        # when the benchmark and per-writer diagnostics are turned off.
+        if stage == METAL_STAGE:
+            args['apfs_cheap'] = 'apfs_cheap=0'
         if stage == METAL_STAGE and os.environ.get('GRAM_IO_CHECK') == '1':
             args['ufs_bench'] = 'ufs_bench=2'
             args['membench'] = 'membench=2'
             args['cpuload'] = 'cpuload=5000'
             args['apfs_bundles'] = 'apfs_bundles=1'
             args['apfs_writers'] = 'apfs_writers=1'
-            args['apfs_cheap'] = 'apfs_cheap=0'
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
             args['cpufreq_table'] = 'cpufreq_table=1'
             args['metal_fps'] = 'metal_fps=draws,mainpass'
@@ -421,6 +425,10 @@ def console_root(env, dest, profile, board):
                 plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
                 profile['metal'] = metal.stage(Path(tmp), files, plist, shaders, env.get('GRAM_METAL_SEED'))
                 profile['metal']['sha256'].update(metal.build_display(Path(tmp), env))
+                if env.get('GRAM_THERMAL_BRIDGE') == '1':
+                    data = thermal_profile.generate(source)
+                    (Path(tmp) / thermal_profile.PROFILE).write_bytes(data)
+                    profile['metal']['sha256']['ThermalMonitor/' + thermal_profile.PROFILE] = image.sha256(data)
                 if env.get('GRAM_METAL_CHECK') == '1':
                     probe = (Path(tmp) / 'metal_hardware').read_bytes()
                     profile['metal']['hardware_check'] = metal.hardware_check(probe)

@@ -25,6 +25,7 @@ import qemu_gram  # noqa: E402
 import radio  # noqa: E402
 import shader_seed  # noqa: E402
 import storage  # noqa: E402
+import thermal_profile  # noqa: E402
 import volumes  # noqa: E402
 import xpc_trust  # noqa: E402
 
@@ -50,6 +51,20 @@ class Trust(unittest.TestCase):
 
 
 class Gram(unittest.TestCase):
+    def test_local_thermal_profile(self):
+        keys = ['TG0B', 'Tc0x', 'Tg2x', 'TN0n'] + [f'P{i:03}' for i in range(58)]
+        sensors = [{'4CharCode': key, 'requiresWatchDog': n < 49} for n, key in enumerate(keys)]
+        config = dict.fromkeys(['needsPushingTSFDtoDisplayDriver', 'monitorsCameraSensors',
+                                'shouldDispatchVirtualTemp', 'enableSendingMaxTempToDisplayDriver'], True)
+        data = plistlib.dumps(dict(Sensors=sensors, generalProductConfig=config, thermalMitigationLimits={'limit': 1}))
+        profile = plistlib.loads(thermal_profile.adapt(data))
+        self.assertEqual({r['matchName'] for r in profile['Sensors']}, set(thermal_profile.KEYS))
+        self.assertTrue(all(r['requiresWatchDog'] and not r['synthSensor'] for r in profile['Sensors']))
+        self.assertEqual(profile['thermalMitigationLimits'], {'limit': 1})
+        sensors.pop()
+        with self.assertRaises(ValueError):
+            thermal_profile.adapt(plistlib.dumps(dict(Sensors=sensors)))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -89,6 +104,8 @@ class Gram(unittest.TestCase):
     def test_watchdog_diagnostics_preserve_startup_and_timer(self):
         stage = 'darwin_metal'
         self.assertNotIn('hakios_watchdog_trace', build.boot_line(self.board, stage))
+        self.assertIn('apfs_cheap=0', build.boot_line(self.board, stage).split())
+        self.assertNotIn('apfs_cheap', build.boot_line(self.board, 'darwin'))
         for trace, manual in (('1', '0'), ('2', '1')):
             with patch.dict(os.environ, GRAM_WATCHDOG_TRACE=trace, GRAM_MANUAL_BOOT=manual), self.assertRaises(ValueError):
                 build.boot_line(self.board, stage)

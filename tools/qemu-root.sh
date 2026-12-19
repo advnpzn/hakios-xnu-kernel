@@ -49,6 +49,9 @@ while [ "$#" -gt 0 ]; do
 		if [ "$disk" = --disk-metal ]; then flags+=(-DCONSOLE_DISK_METAL); fi
 		if [ "$disk" = --disk-metal ] && [ "$metal_probe" = 0 ] && [ -f "$metadata/fw/ft8756.bin" ]; then
 			flags+=(-DCONSOLE_GRAM_DISPLAY)
+			if [ -f "$metadata/libhakios-thermal.dylib" ]; then
+				flags+=(-DCONSOLE_GRAM_THERMAL)
+			fi
 		fi
 		if [ "$disk" = --disk-metal ] && [ "$metal_probe" = 0 ] && [ -f "$metadata/metal_hardware" ]; then
 			flags+=(-DCONSOLE_METAL_HARDWARE)
@@ -125,6 +128,14 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 		if [ "$metal_probe" = 0 ] && [ -f "$metadata/fw/ft8756.bin" ]; then
 			test ! -L "$metadata/fw/ft8756.bin" || exit 2
 			install -m 644 "$metadata/fw/ft8756.bin" "$W/root/fw/"
+			if [ -f "$metadata/libhakios-thermal.dylib" ]; then
+				for f in libhakios-thermal.dylib N104AP-Info.plist; do
+					test -s "$metadata/$f" && test ! -L "$metadata/$f" || exit 2
+				done
+				install -m 755 "$metadata/libhakios-thermal.dylib" "$W/root/lib/"
+				install -d -m 755 "$W/root/ThermalMonitor"
+				install -m 644 "$metadata/N104AP-Info.plist" "$W/root/ThermalMonitor/"
+			fi
 			for f in libhakios-backlight.dylib libhakios-brightness.dylib; do
 				test -s "$metadata/$f" && test ! -L "$metadata/$f" || exit 2
 				install -m 755 "$metadata/$f" "$W/root/lib/"

@@ -78,12 +78,16 @@ def build_display(directory, env):
     flags = [compiler, '-arch', 'arm64e', '-isysroot', sdk, '-O1', '-mios-version-min=16.0',
              f'--ld-path={linker}', '-fblocks', '-dynamiclib', '-framework', 'CoreFoundation', '-lobjc']
     hashes = {}
-    for module in ('backlight', 'brightness'):
+    modules = ['backlight', 'brightness']
+    if env.get('GRAM_THERMAL_BRIDGE') == '1':
+        modules.append('thermal')
+    for module in modules:
         name = f'libhakios-{module}.dylib'
         output = directory / name
         install = '/private/preboot/lib/' + name
         options = ['-DHAKIOS_NATIVE_IDLE=1'] if module == 'backlight' else []
-        subprocess.run([*flags, *options, '-install_name', install, source / f'inject_{module}.c',
+        client = Path(__file__).with_name('thermal_client.c') if module == 'thermal' else source / f'inject_{module}.c'
+        subprocess.run([*flags, *options, '-install_name', install, client,
                         '-o', output], env=env, check=True)
         subprocess.run([ldid, '-S', output], env=env, check=True)
         binary = output.read_bytes()

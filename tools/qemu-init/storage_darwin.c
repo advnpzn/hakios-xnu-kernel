@@ -393,8 +393,16 @@ gram_display(void)
 {
 	static const char key[] = "kern.exec_inject";
 	static const char display[] =
+#ifdef CONSOLE_GRAM_THERMAL
+	    PREBOOT "/lib/libhakios-thermal.dylib thermalmonitord;"
+#endif
 	    PREBOOT "/lib/libhakios-backlight.dylib SpringBoard;"
 	    PREBOOT "/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences";
+#ifdef CONSOLE_GRAM_THERMAL
+	if (!ok("bind local temperature profile", syscall6(SYS_mount, (long)"bindfs",
+	    (long)"/System/Library/ThermalMonitor", MNT_RDONLY, (long)PREBOOT "/ThermalMonitor", 0, 0))) return 0;
+	say("storage: Gram temperature profile mounted read only\n");
+#endif
 	if (!ok("display configuration", syscall6(SYS_sysctlbyname, (long)key, sizeof(key) - 1,
 	    0, 0, (long)display, sizeof(display)))) return 0;
 	say("storage: Gram display mode and brightness clients configured\n");
