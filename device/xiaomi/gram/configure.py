@@ -27,7 +27,7 @@ STAGES = {
     'disk': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
              'cpus=7', 'battery=2', 'loader_return_after=45'),
     'darwin': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
-               'cpus=7', 'battery=2', 'launchd_unsecure_cache=1', 'systrace_name=SpringBoard',
+               'cpus=7', 'battery=2', 'launchd_unsecure_cache=1', 'systrace=0',
                'loader_return_after=360'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
