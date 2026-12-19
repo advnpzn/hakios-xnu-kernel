@@ -43,6 +43,10 @@ class Miatoll(unittest.TestCase):
         for row in configure.DATA['models']:
             for key in configure.DATA['panels']:
                 for stage in configure.STAGES:
+                    if stage in ('bench2', 'bench7') and row['model'] != 5:
+                        with self.assertRaisesRegex(ValueError, 'unverified secondary cores'):
+                            configure.select(row['model'], key, stage)
+                        continue
                     if stage == 'light' and (row['model'], key) != (5, 'huaxing'):
                         with self.assertRaisesRegex(ValueError, 'no measured WLED route'):
                             configure.select(row['model'], key, stage)
@@ -58,7 +62,8 @@ class Miatoll(unittest.TestCase):
                         self.assertEqual(json.loads((directory / 'selection.json').read_text()), profile)
                         board = build.read_package(profile, directory)
                         self.assertEqual(board['boot']['fastboot_product'], row['product'])
-                        self.assertEqual(board['boot']['cpus'], 1)
+                        count = {'bench2': 2, 'bench7': 7}.get(stage, 1)
+                        self.assertEqual(board['boot']['cpus'], count)
                         self.assertEqual(board['soc'], 'sm7125')
                         self.assertEqual(board['thermal']['floor_mhz'], [300, 652])
                         self.assertEqual(board['loader']['fb_base'], int(build.PRODUCT['framebuffer'], 0))
@@ -70,7 +75,7 @@ class Miatoll(unittest.TestCase):
                         self.assertNotIn('storage', board)
                         words = build.boot_line(board).split()
                         self.assertEqual(len(words), len({word.split('=')[0] for word in words}))
-                        self.assertTrue({'cpus=1', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
+                        self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
                                          'ufs=0', 'cpufreq=0', 'touchscreen=0', 'wifi=0', 'gpu=0',
                                          'loader_return_after=14'} <= set(words))
                         wled = row['product'] == 'gram' and key == 'huaxing'
@@ -79,7 +84,7 @@ class Miatoll(unittest.TestCase):
                             self.assertEqual(board['backlight']['wled_channel'], 213)
                         else:
                             self.assertIsNone(profile['wled'])
-                        if stage == 'first':
+                        if stage in ('first', 'bench1', 'bench2', 'bench7'):
                             self.assertEqual(board['features'], [])
                             self.assertTrue({'buttons=0', 'backlight=0'} <= set(words))
                         elif stage == 'light':
@@ -91,7 +96,7 @@ class Miatoll(unittest.TestCase):
                             self.assertIn('backlight=1' if wled else 'backlight=0', words)
                             self.assertIn('buttons=1', words)
                         self.assertIn('-DRAM_SELECTION=' + name, build.loader_flags(profile))
-        self.assertEqual(len(checked), 18 * 2 + 1)
+        self.assertEqual(len(checked), 18 * 3 + 1 + 2 * 3)
 
     def test_no_replacement_and_no_silent_shadowing(self):
         directory = configure.package(self.phone, self.out / 'selected')

@@ -47,7 +47,7 @@
 	// Atoll uses PPI 19. The CPU recorded here is the one Mu releases for XNU.
 	boot {
 		fastboot-product = "$product";
-		cpus = <1>;
+		cpus = <$cpus>;
 		bootargs = $bootargs;
 	};
 };

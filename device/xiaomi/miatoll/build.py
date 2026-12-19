@@ -21,7 +21,7 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
-from configure import DATA, PRODUCT, STAGES, package, require, select, verify_mu  # noqa: E402
+from configure import BENCH_CPUS, DATA, PRODUCT, STAGES, package, require, select, verify_mu  # noqa: E402
 
 NAME = DATA['family']
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
@@ -66,6 +66,7 @@ def read_package(profile, directory):
         require(matches == [directory / 'board.dts'], 'another package shadows this selection')
         _, table = boards.load()
         board = table[NAME]
+        require(board['boot']['cpus'] == BENCH_CPUS.get(profile['stage'], 1), 'wrong processor count')
         require(board['soc'] == profile['soc'] and board['description'] == profile['description'] and
                 board['features'] == profile['features'] and board['boot']['fastboot_product'] == profile['product']
                 and boards.boot_arguments(board) == profile['bootargs'], 'board selection was lost')
@@ -86,7 +87,7 @@ def boot_line(board):
         args[defconfig.key(token)] = token
     for key in ('cpus', 'ufs', 'rtc', 'cpufreq', 'thermal', 'rd', 'loader_return_after'):
         require(key in args, f'missing {key}')
-    require({'cpus=1', 'ufs=0', 'rtc=0', 'cpufreq=0', 'thermal=1', 'rd=md0', 'loader_return_after=14'}
+    require({f'cpus={board["boot"]["cpus"]}', 'ufs=0', 'rtc=0', 'cpufreq=0', 'thermal=1', 'rd=md0', 'loader_return_after=14'}
             <= set(args.values()), 'unexpected RAM diagnostic defaults')
     return ' '.join(args.values())
 
@@ -216,7 +217,8 @@ def build(profile, options):
     files = ['loader.efi', 'usb.bin']
     if not options.loader_only:
         kernel = build_kernel(profile, dest, env)
-        run(env, 'tools/qemu-root.sh', dest / 'console.apfs', log=dest / 'root.log')
+        extra = ['--bench'] if profile['stage'] in BENCH_CPUS else []
+        run(env, 'tools/qemu-root.sh', dest / 'console.apfs', *extra, log=dest / 'root.log')
         payload(dest, 'run.bin', [('kernel', kernel), ('ramdisk', (dest / 'console.apfs').read_bytes()),
                                   ('cmdline', cmdline.encode() + b'\0')])
         files += ['kernel', 'console.apfs', 'run.bin']
@@ -253,7 +255,7 @@ def main():
             verify_mu(args.mu_dsc)
         if args.matrix:
             require(not args.model and not args.panel, '--matrix cannot also choose a single model or panel')
-            require(args.stage in ('first', 'probe'), 'brightness control requires one verified model and panel')
+            require(args.stage in ('first', 'probe'), 'choose one model and panel for light and benchmarks')
             pairs = [(row['model'], panel) for row in DATA['models'] for panel in DATA['panels']]
         else:
             require(args.model and args.panel, 'select MODEL and PANEL. Run device/xiaomi/miatoll/configure.py --list')

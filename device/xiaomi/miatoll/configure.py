@@ -11,7 +11,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 DATA = json.loads((HERE / 'profiles.json').read_text())
 PRODUCT = json.loads((HERE / 'product.json').read_text())
-STAGES = ('first', 'probe', 'light')
+BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
+STAGES = ('first', 'probe', 'light', *BENCH_CPUS)
 
 
 def require(condition, message):
@@ -35,7 +36,11 @@ def select(model, panel, stage='first'):
     route = board.get('wled', {}).get(panel)
     features = []
     bootargs = PRODUCT['bootargs'].copy()
-    if stage == 'light':
+    if stage in BENCH_CPUS:
+        count = BENCH_CPUS[stage]
+        require(count == 1 or count in board.get('smp', []), 'unverified secondary cores for this model')
+        bootargs.append(f'cpus={count}')
+    elif stage == 'light':
         require(route, 'no measured WLED route for this model and panel. Use probe first')
         features.append('backlight-wled5')
         bootargs.extend(['backlight=2', 'bl_level=600'])
@@ -83,6 +88,7 @@ def render(profile):
     values = {k: profile[k] for k in ('family', 'soc', 'product', 'description')}
     values['features'] = ', '.join(f'"{feature}"' for feature in profile['features']) or '<>'
     values['framebuffer'] = PRODUCT['framebuffer']
+    values['cpus'] = BENCH_CPUS.get(profile['stage'], 1)
     address = profile['restart_reason']
     values['restart'] = f'\n\t\tqcom-restart-reason = <{address}>;' if address else ''
     if profile['pon_channel'] is not None:
