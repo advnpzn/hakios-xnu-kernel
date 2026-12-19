@@ -5,19 +5,41 @@
 #include "spmi_model.h"
 
 static int held, bad;
-static uint32_t rd(vm_offset_t a) { return spmi_model_rd(a); }
-static void wr(vm_offset_t a, uint32_t v) { spmi_model_wr(a, v); }
+uint32_t hakios_test_rd(vm_offset_t a) { return spmi_model_rd(a); }
+void hakios_test_wr(vm_offset_t a, uint32_t v) { spmi_model_wr(a, v); }
 vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n __unused) { return a; }
 void hakios_spmi_lock(void) { if (held++) bad++; }
 void hakios_spmi_unlock(void) { if (--held) bad++; }
+void hakios_tl(const char *format __unused, ...) {}
+static uint64_t advance;
+static uint64_t driver_clock(void) { return mach_absolute_time() + advance; }
 #pragma GCC diagnostic ignored "-Wformat"
 #define KERNEL 1
+#define CONFIG_BATTERY_PM6150 1
+#define HAKIOS_MMIO_TEST 1
 #include "board/board.c"
-#include "board/pm6150_qg.h"
+#define mach_absolute_time driver_clock
+#include "board/battery.c"
+#undef mach_absolute_time
+#undef printf
+
+static struct hakios_battery_state report;
+static unsigned reports, other_reports;
+void
+HakiosBatteryQGReport(const void *state, unsigned size)
+{
+	if (held || size != sizeof(report)) {
+		bad++;
+		return;
+	}
+	memcpy(&report, state, size);
+	reports++;
+}
+void HakiosBatteryReport(const void *state __unused, unsigned size __unused) { other_reports++; }
 
 static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
     usb = { .id = 0x13 }, adc = { .id = 0x31 };
-static bool stuck, lost, unstable;
+static bool stuck, lost, unstable, changing;
 static unsigned pairs;
 static void
 write_pin(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
@@ -45,7 +67,10 @@ static void
 reading(struct spmi_peripheral *p, uint8_t reg)
 {
 	if (!held) bad++;
-	if (reg == 0xc0 && unstable && ++pairs == 2) p->reg[reg]++;
+	if (reg == 0xc0) {
+		pairs++;
+		if (changing || (unstable && pairs == 2)) p->reg[reg]++;
+	}
 }
 
 #define EXPECT(c) do { if (!(c)) { fprintf(stderr, "FAIL %s line %d %s\n", argv[1], __LINE__, #c); return 1; } } while (0)
@@ -55,7 +80,8 @@ main(int argc, char **argv)
 {
 	if (argc != 2) {
 		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
-		    " invalid_v invalid_i small unstable timeout restore invalid_temp negative no_writer");
+		    " invalid_v invalid_i small unstable changing dropped lost_reads silent timeout restore invalid_temp"
+		    " negative no_writer snapshot publish");
 		return 0;
 	}
 	board = "phone-video";
@@ -90,6 +116,7 @@ main(int argc, char **argv)
 	adc.written = write_adc;
 	gauge.looked_at = reading;
 	unstable = TEST("unstable");
+	changing = TEST("changing");
 	stuck = TEST("timeout");
 	lost = TEST("restore");
 	if (TEST("missing")) cfg.gauge++;
@@ -97,9 +124,9 @@ main(int argc, char **argv)
 	if (TEST("wrong_mux")) cfg.thermistor++;
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
-	if (TEST("nvm")) {
+	if (TEST("nvm") || TEST("snapshot")) {
 		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f },
-		    .aux_adc_channel = 188, .nvm_gpio = 0xc0, .nvm_gpio_channel = 179 };
+		    .aux_adc_channel = 188, .nvm_gpio = 0xc0, .nvm_gpio_channel = 179, .cell_band = {151,450} };
 		struct qg_bus aux;
 		static struct spmi_peripheral pin = { .id = 0xc0 };
 		pin.reg[4] = 0x10;
@@ -127,6 +154,34 @@ main(int argc, char **argv)
 		cfg2.aux_adc_channel--;
 		qg_board_open(&bus, &aux, &cfg2);
 		EXPECT(aux.writer && qg_temperature(&aux, 0x4a) == QG_NO_TEMP && !spmi.writes);
+		if (TEST("snapshot")) {
+			int32_t t[4];
+			uint64_t stamp;
+			battery_local = true;
+			battery_qg = bus;
+			battery_aux = aux;
+			battery_cooling = &cfg2;
+			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp);
+			aux_adc.reg[0x51] = 0x22;
+			battery_qg_poll();
+			EXPECT(hakios_battery_qg_snapshot(t, &stamp) && stamp && hakios_battery_qg_ready());
+			EXPECT(t[0] == qg_ntc(0x2d00) && t[1] == qg_board_ntc(0x2d00));
+			EXPECT(t[2] == qg_board_ntc(0x2200) && t[3] == qg_board_ntc(0x2200));
+			uint64_t first = stamp;
+			nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &advance);
+			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
+			for (unsigned i = 0; i < 4; i++) EXPECT(t[i] == QG_NO_TEMP);
+			adc.reg[0x51] = 0x18; /* fresh, but too warm to pass the readiness check */
+			battery_qg_poll();
+			EXPECT(hakios_battery_qg_snapshot(t, &stamp) && stamp > first && t[0] > 450);
+			EXPECT(!hakios_battery_qg_ready());
+			aux_adc.reg[0x51] = 0xff;
+			battery_qg_poll();
+			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
+			EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
+			puts("snapshot ok");
+			return 0;
+		}
 		EXPECT(qg_temperature(&bus, 0x4d) == QG_NO_TEMP && !spmi.writes);
 		EXPECT(qg_temperature(&bus, 0x52) == qg_board_ntc(0x2d00));
 		EXPECT(adc.reg[0x44] == 0x4b && adc.reg[0x45] == 1 && !adc.reg[0x46] && spmi.writes == 7);
@@ -156,19 +211,55 @@ main(int argc, char **argv)
 		EXPECT(!qg_set(&bus, 0x43, 0) && !qg_set(&bus, 0x44, 0x4c));
 		if (TEST("no_writer")) EXPECT(!qg_set(&bus, 0x44, 0x4a));
 		EXPECT(!spmi.writes);
+		if (TEST("publish")) {
+			battery_local = true;
+			battery_qg = bus;
+			battery_qg_poll();
+			EXPECT(reports == 1 && !other_reports && !battery_source_dsp && !shared_battery);
+			EXPECT(report.size == sizeof(report) && report.present && report.external && report.status == 3);
+			EXPECT(report.voltage_uv == 3986000 && report.current_ua == -1250000);
+			EXPECT(report.temperature_hundredths == qg_ntc(0x2d00) * 10);
+			EXPECT(report.percent_hundredths == -1 && report.minutes_to_empty == BAT_TIME_OFF);
+			EXPECT(battery_soc_percent == -1 && battery_shown_tenths == -1);
+			gauge.reg[0xc3] = 0xf0;
+			battery_qg_poll();
+			EXPECT(reports == 2 && report.current_ua == 1250000 && report.status == 1);
+			uint64_t stamp = battery_fresh_at;
+			changing = true;
+			battery_qg_poll();
+			EXPECT(reports == 3 && !report.present && !hakios_battery_qg_ready());
+			EXPECT(battery_fresh_at == stamp && battery_failures == 1);
+			changing = false;
+			battery_source_dsp = 1;
+			battery_qg_poll();
+			EXPECT(reports == 3 && !other_reports && battery_fresh_at == stamp);
+			EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
+			puts("publish ok");
+			return 0;
+		}
+		if (TEST("dropped")) spmi.drop_reads = 1;
+		if (TEST("lost_reads")) spmi.drop_reads = QG_MAX_ATTEMPTS + 1;
+		if (TEST("silent")) gauge.silent = true;
 		bool ok = qg_sample(&bus, &sample);
-		if (TEST("subtype") || TEST("invalid_i") || TEST("invalid_v") || TEST("small") || TEST("unplugged") || unstable) {
+		if (TEST("subtype") || TEST("invalid_i") || TEST("invalid_v") || TEST("small") ||
+		    TEST("unplugged") || changing || TEST("lost_reads") || TEST("silent")) {
 			EXPECT(!ok && sample.mv == -1 && sample.tenths == QG_NO_TEMP && !spmi.writes);
+			EXPECT(sample.problem && sample.field);
+			EXPECT(sample.attempts == (changing || TEST("lost_reads") ? QG_MAX_ATTEMPTS : 1));
+			if (changing) EXPECT(pairs == QG_MAX_ATTEMPTS * 2 && !strcmp(sample.problem, "changed between reads"));
+			if (TEST("lost_reads")) EXPECT(spmi.drop_reads == 1 && !strcmp(sample.problem, SPMI_SAYS_DROPPED));
+			if (TEST("silent")) EXPECT(!strcmp(sample.problem, SPMI_SAYS_FAILED));
 		} else {
 			EXPECT(ok && sample.usb && sample.state == 7 && sample.mv == 3986);
 			EXPECT(sample.ma == (TEST("negative") ? -625 : 1250));
-			if (TEST("therm") || stuck || lost || TEST("invalid_temp")) {
+			EXPECT(!sample.problem && sample.attempts == (unstable || TEST("dropped") ? 2 : 1));
+			if (TEST("therm") || stuck || lost || TEST("invalid_temp") || unstable || TEST("dropped")) {
 				EXPECT(spmi.writes == 7 && !adc.reg[0x46] && adc.reg[0x44] == 0x4b);
 				EXPECT(adc.reg[0x45] == (lost ? 2 : 1));
 				if (stuck || lost) {
 					EXPECT(bus.adc_fault && sample.tenths == QG_NO_TEMP);
 					EXPECT(qg_sample(&bus, &sample) && spmi.writes == 7);
-				} else if (TEST("therm")) {
+				} else if (!TEST("invalid_temp")) {
 					EXPECT(sample.tenths > 300 && sample.tenths < 360);
 				} else {
 					EXPECT(sample.tenths == QG_NO_TEMP);

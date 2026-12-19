@@ -9,10 +9,11 @@
  * and everything else follows from that: the status bar's battery, the lock screen's "Charging",
  * the Batteries widget, Settings > Battery.
  *
- * What the values are comes from the audio DSP's battery manager (bsd/dev/board/adsp.c,
- * with adsp=1, unless battmgr=0), by way of bsd/dev/board/battery.c, which calls
- * HakiosBatteryReport() with every reading; the first one makes the service. Nothing here asks
- * the charger anything or tells it anything.
+ * Values arrive from the audio DSP or the loader via bsd/dev/board/battery.c.
+ * On PM6150 the local gauge supplies voltage, current, USB presence and
+ * optionally temperature. Those readings are available in the registry even
+ * though powerd may ignore a source with no state of charge. Nothing here
+ * asks the charger anything or tells it anything.
  *
  * As on Apple's newer batteries, CurrentCapacity is the percentage that the fuel gauge shows (and
  * MaxCapacity 100); the charges in mAh are AppleRawCurrentCapacity, AppleRawMaxCapacity (what the
@@ -49,18 +50,20 @@ struct hakios_battery_state {
 };
 
 extern "C" void HakiosBatteryReport(const void * state, unsigned size);
+extern "C" void HakiosBatteryQGReport(const void * state, unsigned size);
 
 class HakiosBattery : public IOPMPowerSource
 {
 	OSDeclareDefaultStructors(HakiosBattery);
 
 public:
-	void report(const struct hakios_battery_state * b);
+	void report(const struct hakios_battery_state * b, bool localGauge);
 
 private:
 	void number(const char * key, long long value);
 	void flag(const char * key, bool value);
 	void object(const char * key, OSObject * value);
+	void forget(const char * key);
 };
 
 OSDefineMetaClassAndStructors(HakiosBattery, IOPMPowerSource);
@@ -119,26 +122,60 @@ family_code(int usb_type)
 	}
 }
 
+/* updateStatus copies the power source dictionary to the registry. Drop
+ * unavailable measurements from both so a failed read cannot persist. */
 void
-HakiosBattery::report(const struct hakios_battery_state * b)
+HakiosBattery::forget(const char * key)
+{
+	if (properties->getObject(key)) {
+		properties->removeObject(key);
+		removeProperty(key);
+		settingsChangedSinceUpdate = true;
+	}
+}
+
+void
+HakiosBattery::report(const struct hakios_battery_state * b, bool localGauge)
 {
 	int percent = (b->percent_hundredths + 50) / 100;
 	bool charging = b->external && b->status == 1;          /* POWER_SUPPLY_STATUS_CHARGING */
 
+	if (localGauge && !b->present) {
+		/* A failed bus transaction does not establish battery removal. */
+		forget(kIOPMPSBatteryInstalledKey);
+		forget(kIOPMPSExternalConnectedKey);
+		forget(kIOPMPSIsChargingKey);
+		forget("AppleRawExternalConnected");
+		forget(kIOPMPSVoltageKey);
+		forget(kIOPMPSAmperageKey);
+		forget("InstantAmperage");
+		forget("Temperature");
+		updateStatus();
+		return;
+	}
 	percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
 	setBatteryInstalled(b->present != 0);
 	setExternalConnected(b->external != 0);
-	setExternalChargeCapable(b->external != 0);
 	setIsCharging(charging);
-	flag("FullyCharged", b->external && (b->status == 4 || percent == 100));    /* POWER_SUPPLY_STATUS_FULL */
 	flag("AppleRawExternalConnected", b->external != 0);
-	setCurrentCapacity((unsigned) percent);
-	setMaxCapacity(100);
 	/* (the DSP's numbers are signed: one below zero, as a gauge that has not settled may give, is none for powerd, not a
 	 * voltage of four billion millivolts) */
 	setVoltage((unsigned) (b->voltage_uv > 0 ? b->voltage_uv / 1000 : 0));
 	setAmperage(b->current_ua / 1000);
 	number("InstantAmperage", b->current_ua / 1000);
+	if (localGauge) {
+		if (b->temperature_hundredths == -27300) {
+			forget("Temperature");
+		} else {
+			number("Temperature", b->temperature_hundredths);
+		}
+		updateStatus();
+		return;
+	}
+	setExternalChargeCapable(b->external != 0);
+	flag("FullyCharged", b->external && (b->status == 4 || percent == 100));    /* POWER_SUPPLY_STATUS_FULL */
+	setCurrentCapacity((unsigned) percent);
+	setMaxCapacity(100);
 	number("Temperature", b->temperature_hundredths);
 	if (b->charge_uah > 0) {
 		number("AppleRawCurrentCapacity", b->charge_uah / 1000);
@@ -203,8 +240,8 @@ HakiosBattery::report(const struct hakios_battery_state * b)
 }
 
 /* With every reading of the battery (bsd/dev/board/battery.c); the first one makes the service. One caller at a time. */
-void
-HakiosBatteryReport(const void * state, unsigned size)
+static void
+publishBattery(const void * state, unsigned size, bool localGauge)
 {
 	const struct hakios_battery_state * b = (const struct hakios_battery_state *) state;
 	IOService * platform;
@@ -220,13 +257,14 @@ HakiosBatteryReport(const void * state, unsigned size)
 		return;
 	}
 	if (battery == NULL) {
+		if (localGauge && !b->present) return;
 		HakiosBattery * made = OSTypeAlloc(HakiosBattery);
 
 		if ((platform = IOService::getPlatform()) == NULL || made == NULL || !made->init()) {
 			OSSafeReleaseNULL(made);
 			return;
 		}
-		made->report(b);        /* (the properties are there before anybody finds the service) */
+		made->report(b, localGauge);        /* (the properties are there before anybody finds the service) */
 		if (!made->attach(platform)) {
 			made->release();
 			return;
@@ -239,9 +277,25 @@ HakiosBatteryReport(const void * state, unsigned size)
 		}
 		made->registerService();
 		battery = made;
+		if (localGauge) {
+			IOLog("HakiosBattery: PM6150 power source registered, capacity unavailable\n");
+			return;
+		}
 		IOLog("HakiosBattery: the battery's power source is up: %d%%, %s\n", (b->percent_hundredths + 50) / 100,
 		    b->external ? (b->status == 1 ? "charging" : "on a charger, not charging") : "not on a charger");
 		return;
 	}
-	battery->report(b);
+	battery->report(b, localGauge);
+}
+
+void
+HakiosBatteryReport(const void * state, unsigned size)
+{
+	publishBattery(state, size, false);
+}
+
+void
+HakiosBatteryQGReport(const void * state, unsigned size)
+{
+	publishBattery(state, size, true);
 }

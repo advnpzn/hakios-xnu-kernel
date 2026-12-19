@@ -130,6 +130,11 @@ hakios_thermal_cap_khz(unsigned group)
 #if CONFIG_BATTERY_PM6150
 extern bool hakios_battery_qg_ready(void);
 extern bool hakios_battery_board_temps(int32_t *, int32_t *);
+extern bool hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at);
+
+/* Publish both zone maxima together. The single writer invalidates the
+ * timestamp during each update. Readers never touch the SPMI bus. */
+static uint64_t zones_at, zone_pair;
 
 static bool
 thermal_latch(bool held, int32_t t, int32_t trip, int32_t clear)
@@ -146,6 +151,12 @@ cpu_feedback_sample(int32_t t, unsigned silent)
 	bool valid = t != TH_NONE && !silent;
 	uint32_t cpu, gpu;
 	if (cooling) {
+		__atomic_store_n(&zones_at, 0, __ATOMIC_SEQ_CST);
+		if (valid && die_max[0] != TH_NONE && die_max[1] != TH_NONE) {
+			__atomic_store_n(&zone_pair, (uint32_t)die_max[0] |
+			    ((uint64_t)(uint32_t)die_max[1] << 32), __ATOMIC_SEQ_CST);
+			__atomic_store_n(&zones_at, mach_absolute_time(), __ATOMIC_SEQ_CST);
+		}
 		/* The normal board policy limits the two clusters separately.
 		 * Its NVM and quiet temperatures are external NTC readings.
 		 * Each on-die passive trip applies only to its TSENS zone. */
@@ -450,6 +461,32 @@ hakios_thermal_step(uint32_t *of)
 /* ---- sysctl hw.thermal ---------------------------------------------------------------------------- */
 
 SYSCTL_NODE(_hw, OID_AUTO, thermal, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "keeping the phone from getting hot");
+#if CONFIG_BATTERY_PM6150
+static int
+sysctl_board_temperatures SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	struct {
+		uint64_t die_at, board_at;
+		int32_t cpu, gpu, board[4];
+	} result = { 0 };
+	uint64_t limit;
+	nanoseconds_to_absolutetime(2ULL * NSEC_PER_SEC, &limit);
+	result.die_at = __atomic_load_n(&zones_at, __ATOMIC_SEQ_CST);
+	uint64_t paired = __atomic_load_n(&zone_pair, __ATOMIC_SEQ_CST);
+	if (!result.die_at || result.die_at != __atomic_load_n(&zones_at, __ATOMIC_SEQ_CST) ||
+	    mach_absolute_time() - result.die_at >= limit ||
+	    !hakios_battery_qg_snapshot(result.board, &result.board_at)) {
+		return EAGAIN;
+	}
+	result.cpu = (int32_t)paired;
+	result.gpu = (int32_t)(paired >> 32);
+	return SYSCTL_OUT(req, &result, sizeof(result));
+}
+SYSCTL_PROC(_hw_thermal, OID_AUTO, board, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_board_temperatures, "S,hakios_board_temperatures",
+    "TSENS and ADC timestamps, CPU GPU cell NVM quiet LCD in tenths C");
+#endif
 SYSCTL_INT(_hw_thermal, OID_AUTO, hottest, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(int32_t *, &hottest), 0,
     "the hottest sensor, tenths of a degree");
 SYSCTL_UINT(_hw_thermal, OID_AUTO, step, CTLFLAG_RD | CTLFLAG_LOCKED, __DEVOLATILE(uint32_t *, &step), 0,

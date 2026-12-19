@@ -131,6 +131,15 @@ uint32_t hakios_adreno_core_mhz(void) { return 550; }
 static bool qg_ok = true;
 bool hakios_battery_qg_ready(void) { return qg_ok; }
 static int32_t nvm_sensor = 390, quiet_sensor = 385;
+bool hakios_battery_qg_snapshot(int32_t t[4], uint64_t *sampled_at)
+{
+	t[0] = 330;
+	t[1] = nvm_sensor;
+	t[2] = quiet_sensor;
+	t[3] = 340;
+	*sampled_at = mach_absolute_time();
+	return qg_ok;
+}
 bool hakios_battery_board_temps(int32_t *nvm, int32_t *quiet)
 {
 	*nvm = nvm_sensor;

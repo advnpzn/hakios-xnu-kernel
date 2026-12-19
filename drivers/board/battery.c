@@ -461,17 +461,43 @@ hakios_battery_report(const struct hakios_battery_state *b)
 static int battery_qg_tenths = -2730;
 static const struct hakios_pmic_cooling *battery_cooling;
 static int battery_nvm = QG_NO_TEMP, battery_quiet_tenths = QG_NO_TEMP, battery_lcd = QG_NO_TEMP;
+extern void HakiosBatteryQGReport(const void *state, unsigned size);
+
+/* Called under battery_report_lock. A failed poll invalidates the entire
+ * measurement immediately, even when the previous timestamp is recent. */
+static uint64_t
+battery_qg_fresh_locked(void)
+{
+	uint64_t max_age, now = mach_absolute_time();
+	uint64_t fresh = __atomic_load_n(&battery_fresh_at, __ATOMIC_RELAXED);
+	nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &max_age);
+	return battery_local && !battery_source_dsp && battery_present &&
+	       now >= fresh && now - fresh < max_age ? fresh : 0;
+}
+
+/* One ADC sweep, in tenths C. Fresh readings outside the charging or
+ * cooling bands are important to consumers and must still be reported. */
+bool
+hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at)
+{
+	lck_mtx_lock(&battery_report_lock);
+	uint64_t fresh = battery_qg_fresh_locked();
+	if (!battery_cooling || battery_qg_tenths == QG_NO_TEMP || battery_nvm == QG_NO_TEMP ||
+	    battery_quiet_tenths == QG_NO_TEMP || battery_lcd == QG_NO_TEMP) fresh = 0;
+	temperatures[0] = fresh ? battery_qg_tenths : QG_NO_TEMP;
+	temperatures[1] = fresh ? battery_nvm : QG_NO_TEMP;
+	temperatures[2] = fresh ? battery_quiet_tenths : QG_NO_TEMP;
+	temperatures[3] = fresh ? battery_lcd : QG_NO_TEMP;
+	*sampled_at = fresh;
+	lck_mtx_unlock(&battery_report_lock);
+	return fresh != 0;
+}
 
 static bool
 battery_qg_is_ready(int32_t *nvm, int32_t *quiet)
 {
-	uint64_t max_age;
-	nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &max_age);
 	lck_mtx_lock(&battery_report_lock);
-	uint64_t fresh = __atomic_load_n(&battery_fresh_at, __ATOMIC_RELAXED);
-	bool ready = battery_local && !battery_source_dsp && battery_present && fresh &&
-	    mach_absolute_time() - fresh < max_age &&
-	    battery_voltage_mv >= 3550 && battery_voltage_mv < 4510;
+	bool ready = battery_qg_fresh_locked() && battery_voltage_mv >= 3550 && battery_voltage_mv < 4510;
 	if (battery_cooling) {
 		ready = ready && battery_charger_present &&
 		    battery_qg_tenths >= battery_cooling->cell_band[0] && battery_qg_tenths <= battery_cooling->cell_band[1] &&
@@ -495,6 +521,26 @@ bool
 hakios_battery_board_temps(int32_t *nvm, int32_t *quiet)
 {
 	return battery_qg_is_ready(nvm, quiet);
+}
+
+/* Unlike the loader's cache, QG has no percentage or charge counter here.
+ * Send Darwin only the directly measured fields. Data from the DSP, if
+ * available, takes precedence under the same lock as the other sources. */
+static void
+battery_qg_tell_ios(const struct qg_reading *data, bool valid)
+{
+	struct hakios_battery_state state = {
+		.size = sizeof(state),
+		.percent_hundredths = -1,
+		.minutes_to_empty = BAT_TIME_OFF, .minutes_to_full = BAT_TIME_OFF,
+		.present = valid,
+		.external = data->usb,
+		.status = !valid ? 0 : !data->usb ? 2 : battery_charging ? 1 : 3,
+		.voltage_uv = valid ? data->mv * 1000 : 0,
+		.current_ua = -data->ma * 1000, /* Darwin counts current into the cell as positive. */
+		.temperature_hundredths = data->tenths * 10,
+	};
+	HakiosBatteryQGReport(&state, sizeof(state));
 }
 
 static void
@@ -534,15 +580,27 @@ battery_qg_poll(void)
 	} else {
 		battery_failures++;
 	}
+	battery_qg_tell_ios(&data, ok);
 	lck_mtx_unlock(&battery_report_lock);
 	if (ok) {
+		if (data.attempts > 1) printf("qg: stable pair on attempt %u\n", data.attempts);
+		if (battery_qg.writer && data.tenths == QG_NO_TEMP)
+			printf("qg: cell ADC5 %s\n", battery_qg.adc_fault ? "fault, conversions stopped" : "unavailable");
 		printf("qg: %d mV %d mA USB %u state %u flags %#x thermistor %d tenths C\n",
 		    data.mv, data.ma, data.usb, data.state, data.flags, data.tenths);
 	} else {
-		printf("qg: no stable voltage and current pair\n");
+		printf("qg: %s: %s after %u attempt(s)\n", data.field, data.problem, data.attempts);
 	}
 }
 #else
+bool
+hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at)
+{
+	for (unsigned i = 0; i < 4; ++i) temperatures[i] = -2730;
+	*sampled_at = 0;
+	return false;
+}
+
 bool
 hakios_battery_qg_ready(void)
 {

@@ -21,17 +21,25 @@ struct qg_bus {
 struct qg_reading {
 	int mv, ma, tenths;
 	unsigned usb, state, flags;
+	unsigned attempts;
+	const char *field, *problem;
 };
 
-static bool
-qg_get(vm_offset_t channel, uint8_t offset, uint8_t *bytes, unsigned count)
+static const char *
+qg_read(vm_offset_t channel, uint8_t offset, uint8_t *bytes, unsigned count)
 {
 	const char *err;
 
 	hakios_spmi_lock();
 	err = hakios_spmi_read(channel, offset, bytes, count);
 	hakios_spmi_unlock();
-	return err == NULL;
+	return err;
+}
+
+static bool
+qg_get(vm_offset_t channel, uint8_t offset, uint8_t *bytes, unsigned count)
+{
+	return !qg_read(channel, offset, bytes, count);
 }
 
 static bool
@@ -247,33 +255,65 @@ qg_nvm_temperature(struct qg_bus *bus, uint8_t input)
 	return result;
 }
 
-/* Read the four-byte voltage/current pair twice. A changing pair, the
- * hardware's invalid code and implausible cell voltages are all unknown. */
-static bool
-qg_sample(struct qg_bus *bus, struct qg_reading *out)
+/* Re-read the complete read-only sample if the arbiter dropped a transfer
+ * or the gauge updated between reads. Never repeat an ADC conversion here. */
+#define QG_MAX_ATTEMPTS 3
+
+static const char *
+qg_pair(struct qg_bus *bus, struct qg_reading *out, bool *changed)
 {
 	uint8_t type[2], present, usb, state, flags, bytes[4], check[4];
+	const char *err;
 
-	*out = (struct qg_reading){ .mv = -1, .tenths = QG_NO_TEMP };
-	if (!bus->gauge || !qg_get(bus->gauge, 4, type, 2) || type[0] != 0x0d ||
-	    (type[1] != 3 && type[1] != 4) || !qg_get(bus->gauge, 8, &present, 1) || !(present & 1) ||
-	    !qg_get(bus->usb, 0x10, &usb, 1) || !qg_get(bus->charger, 6, &state, 1) ||
-	    !qg_get(bus->charger, 0x0d, &flags, 1) || !qg_get(bus->gauge, 0xc0, bytes, 4) ||
-	    !qg_get(bus->gauge, 0xc0, check, 4) || memcmp(bytes, check, 4)) {
-		return false;
+	out->field = "route";
+	if (!bus->gauge || !bus->usb || !bus->charger) return "missing channel";
+	out->field = "gauge type";
+	if ((err = qg_read(bus->gauge, 4, type, 2))) return err;
+	if (type[0] != 0x0d || (type[1] != 3 && type[1] != 4)) return "unsupported peripheral";
+	out->field = "battery presence";
+	if ((err = qg_read(bus->gauge, 8, &present, 1))) return err;
+	if (!(present & 1)) return "absent";
+	out->field = "USB";
+	if ((err = qg_read(bus->usb, 0x10, &usb, 1))) return err;
+	out->field = "charger state";
+	if ((err = qg_read(bus->charger, 6, &state, 1))) return err;
+	out->field = "charger flags";
+	if ((err = qg_read(bus->charger, 0x0d, &flags, 1))) return err;
+	out->field = "voltage/current";
+	if ((err = qg_read(bus->gauge, 0xc0, bytes, 4))) return err;
+	if ((err = qg_read(bus->gauge, 0xc0, check, 4))) return err;
+	if (memcmp(bytes, check, 4)) {
+		*changed = true;
+		return "changed between reads";
 	}
 	uint16_t v = bytes[0] | (bytes[1] << 8);
 	uint16_t i = bytes[2] | (bytes[3] << 8);
 	int mv = (int)((uint64_t)v * 194637u / 1000000u);
-	if (v == 0x8000 || i == 0x8000 || mv < 2700 || mv > 4600) {
-		return false;
-	}
+	if (v == 0x8000) return "invalid voltage code";
+	if (i == 0x8000) return "invalid current code";
+	if (mv < 2700 || mv > 4600) return "voltage out of range";
 	out->mv = mv;
 	out->ma = (int)((int64_t)(int16_t)i * (type[1] == 3 ? 152588 : 305176) / 1000000);
 	out->usb = !!(usb & 0x10);
 	out->state = state & 7;
 	out->flags = flags;
-	out->tenths = qg_temperature(bus, 0x4a);
-	return true;
+	return NULL;
+}
+
+static bool
+qg_sample(struct qg_bus *bus, struct qg_reading *out)
+{
+	*out = (struct qg_reading){ .mv = -1, .tenths = QG_NO_TEMP };
+	for (;;) {
+		bool changed = false;
+		out->attempts++;
+		out->problem = qg_pair(bus, out, &changed);
+		if (!out->problem) {
+			out->tenths = qg_temperature(bus, 0x4a);
+			return true;
+		}
+		if (out->attempts == QG_MAX_ATTEMPTS ||
+		    (!changed && strcmp(out->problem, SPMI_SAYS_DROPPED))) return false;
+	}
 }
 #endif

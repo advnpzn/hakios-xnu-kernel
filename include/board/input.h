@@ -79,6 +79,8 @@ bool hakios_ufs_dev(dev_t dev);           /* one of the storage's devices */
 int hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes); /* for drivers */
 bool hakios_battery_qg_ready(void);    /* a recent, in-range local voltage and thermistor reading */
 bool hakios_battery_board_temps(int32_t *nvm, int32_t *quiet);
+/* Cell, NVM, quiet and LCD in tenths of a degree C at one gauge poll. */
+bool hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at);
 void hakios_a618_init(void);           /* fixed offscreen work on a board with gpu-a618 */
 void hakios_sm7125_radio_init(void);   /* timed MPSS, QMI LOC and WCN3990 stages */
 void hakios_battery_init(void);        /* boot-arg battery=1: Qualcomm UEFI charger state shared by xnuloader */
