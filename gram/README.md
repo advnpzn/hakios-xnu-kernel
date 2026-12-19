@@ -72,6 +72,13 @@ On 2026-12-19 the FT8756 acknowledged the firmware and the kernel logged
 One malformed startup report remains under investigation. The latest
 startup timing change has not been verified on hardware.
 
+## Storage
+
+`boot.system-partition` names the existing UFS partition on the development
+handset. Standard Gram builds offer this one partition read-only through
+UEFI Block I/O. The label alone never grants write access. The public
+package contains no handset-specific GPT identifier or writable bounds.
+
 ## SM7125 GPU, Wi-Fi and GNSS
 
 Use this revision with the matching `gram-ios27` product. The SoC file

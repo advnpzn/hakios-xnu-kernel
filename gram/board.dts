@@ -98,6 +98,8 @@
 	// Atoll uses PPI 19. The CPU recorded here is the one Mu releases for XNU.
 	boot {
 		fastboot-product = "gram";
+		// Existing GPT label on the dedicated development handset. No write grant here.
+		system-partition = "userdata";
 		cpus = <1>;
 		bootargs = "rd=md0", "vtimer_intid=19", "fbwidth=0", "fbheight=0", "bootcpu=7", "ufs=0", "rtc=0", "cpufreq=0", "thermal=1", "loader_return_after=14";
 	};
