@@ -60,6 +60,8 @@
 		// Stock ATOLL-AB Gram overlay and V14.0.5.0.SJPINXM normal profile.
 		// ADC5 NVM input, secondary ADC PPID, quiet and LCD inputs.
 		thermistors = <0x52 0x431 0x4d 0x4f>;
+		aux-adc-channel = <188>;
+		nvm-gpio = <0x0c0>;
 		// Temperatures are tenths C. Cluster order is Silver, Gold.
 		nvm-trip = <530 500>;
 		nvm-clear = <510 480>;
