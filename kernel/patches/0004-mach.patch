@@ -33,8 +33,8 @@ diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
  {
 +#if defined(ARM64_BOARD_CONFIG_BCM2837)
 +	/*
-+	 * hakios: no kext and no dext is ever loaded here, and iOS 27 has no kernelmanagerd: nothing would ever say
-+	 * the IOKit daemon has launched (iokitDaemonLaunched), and the busy count IOKit's start adds for it
++	 * hakios: no kext and no dext is loaded here. Optional driverkitd IPC must not require
++	 * the IOKit daemon to launch (iokitDaemonLaunched). The busy count IOKit's start adds for it
 +	 * would keep the registry busy for good. iOS's configd waits for the registry to be quiet before it makes
 +	 * the network's default configuration, and Wi-Fi had no service: no address from it, no internet for
 +	 * Safari. As xnu-8796 had it for a restore environment: no daemon.
@@ -44,7 +44,130 @@ diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
  #if XNU_TARGET_OS_XR || XNU_TARGET_OS_BRIDGE
  	int notused;
  	if (PE_parse_boot_argn("-restore", &notused, sizeof(notused))) {
-@@ -15715,7 +15725,11 @@ OSKext::foreachKextInBacktrace(
+@@ -10284,6 +10294,38 @@ OSKext::iokitDaemonActive()
+ 	return result;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#include "hakios_driverkit.h"
++
++/* hakios_driverkit=1 accepts authenticated driverkitd queue, readiness and
++ * empty catalogue requests without waiting for an extension loader. */
++static enum hk_dk_action
++hakios_driverkit_request(OSString *predicate, OSDictionary *dict)
++{
++	uint32_t mode = 0;
++#if !NO_KEXTD
++	PE_parse_boot_argn("hakios_driverkit", &mode, sizeof(mode));
++#endif
++	enum hk_dk_request request = HK_DK_OTHER;
++	if (predicate->isEqualTo(kKextRequestPredicateGetKernelRequests)) {
++		request = HK_DK_QUEUE;
++	} else if (predicate->isEqualTo(kKextRequestPredicateDaemonReady)) {
++		request = HK_DK_READY;
++	} else if (predicate->isEqualTo(kKextRequestPredicateLoadFileSetKC)) {
++		request = HK_DK_FILESET;
++	}
++	OSObject *raw = dict->getObject(kKextRequestArgumentsKey);
++	OSDictionary *args = OSDynamicCast(OSDictionary, raw);
++	OSArray *list = args ? OSDynamicCast(OSArray, args->getObject(kKextRequestArgumentCodelessPersonalities)) : NULL;
++	if (request == HK_DK_FILESET && args && (args->getObject(kKextRequestArgumentPageableKCFilename) ||
++	    args->getObject(kKextRequestArgumentAuxKCFilename))) {
++		return HK_DK_REJECT;
++	}
++	return hk_driverkit_action(mode, request, raw != NULL, args != NULL, args ? args->getCount() : 0,
++	           list != NULL, list ? list->getCount() : 0);
++}
++#endif
++
+ /*********************************************************************
+ * XXX - this function is a big ugly mess
+ *********************************************************************/
+@@ -10323,6 +10365,9 @@ OSKext::handleRequest(
+ 	OSArray      * kextIdentifiers    = NULL;        // do not release
+ 	OSKext       * theKext            = NULL;        // do not release
+ 	OSBoolean    * boolArg            = NULL;        // do not release
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	const char   * daemonRequest      = NULL;
++#endif
+ 
+ 
+ 	IORecursiveLockLock(sKextLock);
+@@ -10399,9 +10444,14 @@ OSKext::handleRequest(
+ 	    predicate->isEqualTo(kKextRequestPredicateMissingAuxKCBundles) ||
+ 	    predicate->isEqualTo(kKextRequestPredicateAuxKCBundleAvailable) ||
+ 	    predicate->isEqualTo(kKextRequestPredicateDaemonReady)) {
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		/* Predicate matched the fixed management list above. Never log arbitrary input. */
++		daemonRequest = predicate->getCStringNoCopy();
++#else
+ 		if (!iokitDaemonAvailable()) {
+ 			panic("Received unexpected request in environment where " kIOKitDaemonName " is unavailable");
+ 		}
++#endif
+ 		if (hostPriv == HOST_PRIV_NULL) {
+ 			OSKextLog(/* kext */ NULL,
+ 			    kOSKextLogErrorLevel |
+@@ -10446,6 +10496,29 @@ OSKext::handleRequest(
+ 		 * management entitlement, or it has the BootKC-only
+ 		 * entitlement and the request is about the BootKC.
+ 		 */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		switch (hakios_driverkit_request(predicate, requestDict)) {
++		case HK_DK_REGISTER:
++			/* No deferred matches and no outstanding registry busy reference.
++			 * Publish readiness only after the daemon actually registered. */
++			if (!iokitDaemonActive()) {
++				sOSKextWasResetAfterUserspaceReboot = false;
++				OSKext::setIOKitDaemonActive();
++				IOService::publishUserResource(gIOResourceIOKitKey);
++			}
++			result = kOSReturnSuccess;
++			goto finish;
++		case HK_DK_DISPATCH:
++			/* Use XNU's request queue and its real active-state query below. */
++			break;
++		case HK_DK_MALFORMED:
++			result = kOSKextReturnInvalidArgument;
++			goto finish;
++		default:
++			result = kOSKextReturnUnsupported;
++			goto finish;
++		}
++#endif
+ 	}
+ 
+ 	/* Get common args in anticipation of use.
+@@ -10771,6 +10844,16 @@ OSKext::handleRequest(
+ 
+ finish:
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (daemonRequest) {
++		static unsigned reports;
++		if (reports < 24) {
++			reports++;
++			printf("driverkit: %s result 0x%x, registered %d\n", daemonRequest, (unsigned)result,
++			    iokitDaemonActive());
++		}
++	}
++#endif
+ 	/* Gather up the collected log messages for user space. Any messages
+ 	 * messages past this call will not make it up as log messages but
+ 	 * will be in the system log. Note that we ignore the return of the
+@@ -12933,7 +13016,11 @@ OSKext::requestDaemonLaunch(
+ 		return kOSKextReturnInvalidArgument;
+ 	}
+ 	if (!iokitDaemonAvailable()) {
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		return kOSKextReturnUnsupported;
++#else
+ 		panic("Received unexpected request in environment where " kIOKitDaemonName " is unavailable");
++#endif
+ 	}
+ 
+ 	if (serverDUI != NULL) {
+@@ -15715,7 +15802,11 @@ OSKext::foreachKextInBacktrace(
  		IOLockLock(sKextSummariesLock);
  	}
  
