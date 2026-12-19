@@ -409,6 +409,7 @@ GenericARMPE::start(IOService * provider)
 	MiniFairPlayStart();
 	MiniIOHIDResourceStart();
 	MiniIOReportStart();
+	MiniIOWatchdogStart();
 	registerWakeSettings();
 	return true;
 }
