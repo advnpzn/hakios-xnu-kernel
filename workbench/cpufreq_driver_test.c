@@ -465,6 +465,20 @@ governor_leaves_a_shared_group(void)
 }
 
 static void
+osm_bursts(void)
+{
+	struct gov_group g = { 0 };
+	uint32_t before_wrap = UINT32_MAX - 777;
+	gov_sample_top(&g, 10 * NSEC_PER_MSEC, before_wrap);
+	gov_sample_top(&g, 30 * NSEC_PER_MSEC, before_wrap + 36096000u);
+	CHECK(g.measured_khz == 1804800, "20 ms across an OSM counter wrap");
+	gov_sample_top(&g, 50 * NSEC_PER_MSEC, before_wrap + 72000000u);
+	CHECK(g.measured_khz == 1800000 && g.longest_ns == 40 * NSEC_PER_MSEC, "longest window wins");
+	gov_sample_top(&g, 2100 * NSEC_PER_MSEC, 1234);
+	CHECK(g.measured_khz == 1800000 && g.first_cycle == 1234, "discard long gaps");
+}
+
+static void
 adaptive_osm(void)
 {
 	static const uint8_t silver[] = { 30, 40, 53, 65, 69, 79, 84, 89, 94 };
@@ -607,6 +621,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "adaptive_osm", adaptive_osm },
+		{ "osm_bursts", osm_bursts },
 		{ "every_group", every_group }, { "one_core", one_core }, { "some_cores", some_cores }, { "another_soc", another_soc },
 		{ "not_in_charge", not_in_charge }, { "core_counts_said", core_counts_said }, { "odd_tables", odd_tables }, { "off_by_default", off_by_default }, { "not_listed", not_listed },
 		{ "unknown_board", unknown_board }, { "governor_starts", governor_starts }, { "governor_row_past_the_table", governor_row_past_the_table },

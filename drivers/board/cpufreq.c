@@ -501,10 +501,30 @@ static struct gov_group {
 	uint32_t hint_row;              /* the lowest row while the interface moves (gov_hint_pct) */
 	uint32_t hint_pct;              /* ...for that floor */
 	uint32_t floor, restore;        /* loader's cluster keeps its firmware floor */
+	uint64_t since_ns, longest_ns;  /* top-row counter window, diagnostic boots only */
+	uint32_t first_cycle, measured_khz;
 	uint64_t looks_at[GOV_ROWS];    /* (for the log: how many looks at each row) */
 } gov[CPUFREQ_GROUPS];
 static bool gov_on;
 static bool gov_adaptive;
+static uint32_t gov_measure;
+
+/* Capture actual short bursts that the half-second TSENS averages smooth
+ * out. Report the longest continuous interval, never the largest ratio.
+ * A 32-bit domain counter can wrap once in a window on Atoll. */
+static void
+gov_sample_top(struct gov_group *g, uint64_t ns, uint32_t cycles)
+{
+	uint64_t span = ns - g->since_ns;
+	if (g->since_ns && span >= 5 * NSEC_PER_MSEC && span < 1000 * NSEC_PER_MSEC && span > g->longest_ns) {
+		g->measured_khz = (uint32_t)((uint64_t)(cycles - g->first_cycle) * 1000000 / span);
+		g->longest_ns = span;
+	}
+	if (!g->since_ns || span >= 500 * NSEC_PER_MSEC) {
+		g->since_ns = ns;
+		g->first_cycle = cycles;
+	}
+}
 
 static uint32_t
 gov_ceiling(void)
@@ -533,6 +553,7 @@ static void
 gov_set(struct gov_group *g, uint32_t row)
 {
 	if (row != g->row) {
+		g->since_ns = 0;
 		wr(g->base + layout->perf_state, row);
 		g->row = row;
 	}
@@ -547,6 +568,8 @@ gov_start(void)
 	uint32_t on = 1, thermal = 1, had[CPUFREQ_GROUPS] = { 0 };
 
 	PE_parse_boot_argn("cpu_gov", &on, sizeof(on));
+	/* cpufreq_table=1 also measures top-row intervals by the OSM cluster cycle counter. */
+	if (gov_adaptive) PE_parse_boot_argn("cpufreq_table", &gov_measure, sizeof(gov_measure));
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
 	if (!on || thermal >= 2) {
 		printf("cpufreq: every group at its top row (%s)\n", !on ? "cpu_gov=0" : "thermal=2 holds them back itself");
@@ -632,6 +655,12 @@ gov_look(const uint32_t *busy)
 
 		if (g->base == 0) {
 			continue;
+		}
+		if (gov_measure && g->row == g->top) {
+			uint64_t ns;
+			uint32_t cycles = rd(g->base + CPUFREQ_OSM_CYCLES);
+			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+			gov_sample_top(g, ns, cycles);
 		}
 		for (unsigned int i = 0; i < 32; i++) {
 			if ((g->cores >> i) & 1) {
@@ -758,6 +787,11 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			for (uint32_t d = 0; gov_on && d < CPUFREQ_GROUPS && at < sizeof(rows) - 16; d++) {
 				if (gov[d].base == 0) {
 					continue;
+				}
+				if (gov[d].longest_ns) {
+					hakios_tl("tl: osm_top g%u requested_khz %u measured_khz %u duration_us %u\n",
+					    d, gov[d].khz[gov[d].top], gov[d].measured_khz, (uint32_t)(gov[d].longest_ns / 1000));
+					gov[d].longest_ns = gov[d].since_ns = 0;
 				}
 				at += (size_t)snprintf(rows + at, sizeof(rows) - at, " g%u", d);
 				for (uint32_t r = 0; r < gov[d].rows && at < sizeof(rows) - 12; r++) {

@@ -25,6 +25,10 @@ the floor. The thermal thread never races the governor for OSM writes.
 
 Use `cpufreq_table=1` to log the frequency rows. Compare the requests in
 `tl: h` with `tl: osm` for actual average kHz between OSM counter samples.
+For a short boost, `tl: osm_top` also reports the longest measured
+interval at the top request during each ten-second reporting period.
+The samples are taken on governor ticks and split after half a second.
+This observation never requests a boost.
 
 ## Direct thermal control
 
