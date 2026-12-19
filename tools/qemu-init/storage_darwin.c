@@ -4,6 +4,8 @@
 #include "init.h"
 #ifdef CONSOLE_DISK_DARWIN
 #define SYS_chdir 12
+#define SYS_unlink 10
+#define SYS_rename 128
 #define SYS_symlink 57
 #define SYS_readlink 58
 #define SYS_execve 59
@@ -209,6 +211,12 @@ applications(void)
 	return 1;
 }
 
+/* Older Linux restore exports retained the extraction prefix on 190
+ * absolute links. The System mount is immutable. Recreate only the
+ * missing directory chain and alias its System child for this mount.
+ * Both independent probes must agree. Never log the host pathname. */
+#include "storage_links.h"
+
 /* The owner supplied this restore's var.skel. Create missing directories
  * and links only. Never truncate a user file or reformat a volume. */
 static int
@@ -240,6 +248,8 @@ populate_data(void)
 			if (!done) return 0;
 			dirs++;
 		} else if (same(kind, "l")) {
+			if (same(line, VAR "/db/timezone/zoneinfo") && same(value, "/usr/share/zoneinfo"))
+				value = "/usr/share/zoneinfo.default";
 			long rc = syscall6(SYS_symlink, (long)value, (long)line, 0, 0, 0, 0);
 			if (rc != -EEXIST && !ok(line, rc)) return 0;
 			links++;
@@ -476,7 +486,7 @@ storage_boot(void)
 		return;
 	}
 	if (virt) say("storage: QEMU, read-only virtio disk and volatile Data\n");
-	if (populate_data() && (virt || seed_var())) {
+	if (populate_data() && (virt || (legacy_system_links() && timezone_links() && seed_var()))) {
 #ifdef CONSOLE_GRAM_DISPLAY
 		if (virt || !same(board, "gram") || !gram_display()) {
 			say("storage: firmware preflight stopped\n");

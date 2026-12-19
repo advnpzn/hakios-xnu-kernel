@@ -51,6 +51,13 @@ class Trust(unittest.TestCase):
 
 
 class Gram(unittest.TestCase):
+    def test_installed_restore_links(self):
+        with tempfile.TemporaryDirectory() as out:
+            test = Path(out) / 'gram-links'
+            subprocess.run([os.environ.get('HOSTCC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            ROOT / 'workbench/gram_links_test.c', '-o', test], check=True)
+            subprocess.run([test], check=True)
+
     def test_local_thermal_profile(self):
         keys = ['TG0B', 'Tc0x', 'Tg2x', 'TN0n'] + [f'P{i:03}' for i in range(58)]
         sensors = [{'4CharCode': key, 'requiresWatchDog': n < 49} for n, key in enumerate(keys)]
