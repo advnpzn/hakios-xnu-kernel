@@ -1,10 +1,10 @@
+/* Part of the loader (included by loader.c, not compiled alone): claim optional lower memory banks. */
 /* Optional lower banks. This runs only after choose_window owns the main
  * region. The board bounds exclude firmware carveouts, and AllocateAddress
  * is authoritative even if the UEFI map changes during allocation. */
 #include "../../kernel/hakios_ram.h"
 
 static struct hakios_ram_bank extra_banks[HAKIOS_EXTRA_RAM_BANKS];
-static unsigned int extra_bank_count;
 
 static int
 extra_contains(uint64_t pa, uint64_t size)

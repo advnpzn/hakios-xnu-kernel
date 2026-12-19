@@ -73,7 +73,8 @@ print_memory_map(void)
 static uint64_t low_dma;
 
 #ifdef RAM_EXTRA_START
-#include "extra_ram.h"
+static unsigned int extra_bank_count;
+static void claim_extra_ram(uint8_t *map, uint64_t capacity);
 #endif
 
 /*

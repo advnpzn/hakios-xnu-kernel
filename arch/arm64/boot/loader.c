@@ -52,6 +52,9 @@ static int starts_with(const char *s, const char *prefix);
 #include "src/partition_named.c"  /* a partition of the phone's storage, by its name */
 #include "src/dsu_extents.c"      /* where the DSU image lies in userdata: Android's lp_metadata, read */
 #include "src/dsu_place.c"        /* the DSU image found on the phone, and read through its extents */
+#ifdef RAM_STORAGE_DATA
+#include "src/storage_layout.h"   /* the private UFS Data window and APFS superblocks */
+#endif
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
 #include "src/charger_start.c"    /* the firmware's charger protocols found, the first reading (charger.c reads) */
 #include "src/othercore_start.c"  /* the kernel on another core: started through the firmware's power interface, watched */
@@ -61,6 +64,9 @@ static int starts_with(const char *s, const char *prefix);
 #include "src/nvram.c"            /* the NVRAM image the kernel is given */
 #include "src/unit.c"             /* this unit's identity: serial numbers, ECID, addresses, from one seed */
 #include "src/window.c"           /* the kernel's memory: the firmware's map and the block chosen from it */
+#ifdef RAM_EXTRA_START
+#include "src/extra_ram.h"        /* separately claimed RAM for CPU use */
+#endif
 #include "src/pac.c"              /* pointer authentication of the kernel image: keys, and the image's pointers signed */
 #include "src/run.c"              /* the kernel loaded, given its device tree and boot arguments, and run */
 #include "src/usb.c"              /* the USB command channel: a small server of the fastboot protocol */

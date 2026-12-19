@@ -47,9 +47,11 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #ifndef USB_KEEP_BELOW
 #define USB_KEEP_BELOW      0ULL
 #endif
-#if USB_KEEP_BELOW && (USB_KEEP_BELOW >= 0x100000000ULL || (USB_KEEP_BELOW & (BASE_ALIGN - 1)) || \
-    (PAYLOAD_BASE < 0x100000000ULL && PAYLOAD_BASE + PAYLOAD_MAX_SIZE > USB_KEEP_BELOW))
+#if USB_KEEP_BELOW
+#if USB_KEEP_BELOW >= 0x100000000ULL || (USB_KEEP_BELOW & (BASE_ALIGN - 1)) || \
+    (PAYLOAD_BASE < 0x100000000ULL && PAYLOAD_BASE + PAYLOAD_MAX_SIZE > USB_KEEP_BELOW)
 #error USB_KEEP_BELOW must start a block-aligned range below 4 GiB clear of the payload
+#endif
 #endif
 
 #if defined(RAM_EXTRA_START) || defined(RAM_EXTRA_END)

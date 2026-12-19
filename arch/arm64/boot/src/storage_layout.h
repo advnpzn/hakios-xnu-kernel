@@ -1,3 +1,4 @@
+/* Part of the loader (included by loader.c, not compiled alone): validate the UFS Data window. */
 /* HKSPLIT1, one private layout record at the end of the read-only area.
  * All integers are little endian. Block zero of each APFS container has
  * its own object checksum, size and container UUID. A stock Android disk,

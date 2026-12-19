@@ -20,6 +20,7 @@ static void format_into(char *buf, size_t size, const char *fmt, ...) { (void)bu
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #include "src/window.c"
+#include "src/extra_ram.h"
 
 #define MIB (1ULL << 20)
 #define END 0x1ff27d000ULL

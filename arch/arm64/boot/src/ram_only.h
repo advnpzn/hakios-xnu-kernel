@@ -1,4 +1,4 @@
-/* Part of the loader (included by loader.c): USB diagnostics with an optional bounded UFS service. */
+/* Part of the loader (included by loader.c, not compiled alone): USB diagnostics with an optional bounded UFS service. */
 #if defined(RAM_STORAGE_DATA) && (!defined(LOADER_RAM_ONLY) || !defined(RAM_STORAGE_PARTITION))
 #error The data window requires the restricted single-partition loader.
 #endif

@@ -49,6 +49,7 @@ as when it was one file.
 | `src/partition_named.c` | A partition of the phone's storage, by its name. |
 | `src/dsu_extents.c` | Where the DSU image lies in userdata: Android's `lp_metadata`, read. |
 | `src/dsu_place.c` | The DSU image found on the phone, and read through its extents. |
+| `src/storage_layout.h` | Checks the enrolled APFS recovery and Data containers against the private layout record before offering writes. |
 | `src/ufs_service.c` | `ufs=2`, the service itself: the storage's units and partitions listed, the kernel's requests answered. |
 | `src/charger_start.c` | The firmware's charger protocols found, the first reading (`charger.c` reads). |
 | `src/othercore_start.c` | The kernel on another core: started through the firmware's power interface, watched. |
@@ -58,6 +59,7 @@ as when it was one file.
 | `src/nvram.c` | The NVRAM image the kernel is given. |
 | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
 | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |
+| `src/extra_ram.h` | Claims extra conventional RAM around the payload on selected boards with no low DMA clients. |
 | `src/pac.c` | Pointer authentication of the kernel image: keys, and the image's pointers signed. |
 | `src/ram_pon.h` | Optional Gen2 PON bootloader restart for a RAM diagnostic. Verify peripheral and SPMI ownership before changing the reboot reason. |
 | `src/ram_only.h` | Optional USB diagnostic command policy and selected display check. |
