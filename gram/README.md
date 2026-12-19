@@ -83,8 +83,10 @@ firmware is part of this package.
 
 On 2026-12-19 the FT8756 acknowledged the firmware and the kernel logged
 26 contact starts, 347 moves and 26 releases. The console received events.
-One malformed startup report remains under investigation. The latest
-startup timing change has not been verified on hardware.
+Later Metal runs still saw malformed reports and unexpected simultaneous
+contacts. A five-finger exit was recorded with nine contacts at peak.
+The supervised manual build keeps touch input and disables this exit
+shortcut. Input accuracy in SpringBoard remains unverified.
 
 ## Storage
 
@@ -100,7 +102,8 @@ and keep that package outside this branch.
 On the tested 6 GiB / 64 GB phone the standalone Gram build loaded from
 the boot partition, switched the root to UFS and preserved a 64 KiB file
 on APFS Data across reboots and an update. A temporary 27.2 boot started
-Apple's launchd from UFS and stopped before SpringBoard. The kernel
+Apple's launchd from UFS. Subsequent Metal boots reached the boot logo
+and the SpringBoard process waited on LaunchServices. The kernel
 branch records the full result and the memory window exposed to XNU.
 
 ## SM7125 GPU, Wi-Fi and GNSS
@@ -119,6 +122,10 @@ revision or rail map needs independent verification. These values apply
 only to the documented Gram variant.
 
 The product keeps all four features off on a normal diagnostic boot.
+The separate `darwin_metal` build passed shared-buffer import, blit and
+512-pixel readback on the phone. The window server used the Adreno 618
+for the boot logo. The highest sampled GPU clock was 750 MHz. This
+does not establish interactive UI performance.
 Earlier experiments on this phone confirmed offscreen A618 draws, a
 WPA2 connection through XNU and QMI LOC reception. There was no confirmed
 satellite fix. See the [product notes](https://github.com/advnpzn/hakios-xnu-kernel/tree/gram-ios27/device/xiaomi/gram)
