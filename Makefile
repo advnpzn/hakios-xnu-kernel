@@ -38,6 +38,8 @@ help:
 	@echo "make clean-out      remove out/target packaging outputs"
 	@echo "make kernel         build the kernel (kernel/build.sh; Documentation/building.md says what it needs)"
 	@echo "make loader         build the loader (arch/arm64/boot/build.sh: clang and lld)"
+	@echo "make miatoll MODEL=... PANEL=...   build one Miatoll RAM diagnostic (device/xiaomi/miatoll/README.md)"
+	@echo "make miatoll-check  validate every selection without firmware"
 	@echo "make kernel-check   compile every file and link the kernel with LLVM's tools, warnings shown (no theos)"
 	@echo "make setup-macos    check the Xcode and Homebrew tools for a native macOS kernel build"
 	@echo "make qemu           boot the built kernel in QEMU, try it from its shell and run its own tests (KERNEL=FILE)"
@@ -186,12 +188,20 @@ qemu:
 DEVICE ?= redwood
 VARIANT ?= userdebug
 MODE ?= auto
+.PHONY: miatoll miatoll-check
+miatoll:
+	python3 device/xiaomi/miatoll/build.py
+
+miatoll-check:
+	python3 workbench/miatoll_test.py
+	python3 device/xiaomi/miatoll/build.py --matrix --headers-only
+
 .PHONY: package bootimage opencore arcturus clean-out
 package:
 	scripts/package.sh --device $(DEVICE) --variant $(VARIANT) --mode $(MODE) $(if $(DEFCONFIG),--defconfig $(DEFCONFIG))
 
 bootimage:
-	scripts/package.sh --device $(DEVICE) --variant $(VARIANT) --mode $(MODE) --no-zip $(if $(DEFCONFIG),--defconfig $(DEFCONFIG))
+	HAKIOS_BOOTIMAGE=1 scripts/package.sh --device $(DEVICE) --variant $(VARIANT) --mode $(MODE) --no-zip $(if $(DEFCONFIG),--defconfig $(DEFCONFIG))
 
 opencore:
 	tools/opencore.sh $(CMD)

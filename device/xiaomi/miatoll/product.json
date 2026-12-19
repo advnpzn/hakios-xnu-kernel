@@ -1,0 +1,26 @@
+{
+  "codename": "miatoll",
+  "vendor": "xiaomi",
+  "title": "Xiaomi Miatoll family (RAM diagnostics)",
+  "product": "hakios_miatoll",
+  "packaging": "ram-diagnostic",
+  "soc": "sm7125",
+  "soc_family": "sm7xxx",
+  "gpu": "Adreno 618",
+  "cpus": 8,
+  "framebuffer": "0x9c000000",
+  "display": {"width": 1080, "height": 2400, "stride": 4320},
+  "default_defconfig": "phone_first",
+  "boot": {
+    "header_version": 1,
+    "page": 2048,
+    "ab": false,
+    "dynamic_partitions": true,
+    "payload_base": "0xb0000000",
+    "payload_size": "0x04000000"
+  },
+  "bootargs": [
+    "rd=md0", "vtimer_intid=19", "fbwidth=0", "fbheight=0", "bootcpu=7",
+    "ufs=0", "rtc=0", "cpufreq=0", "thermal=1", "loader_return_after=14"
+  ]
+}

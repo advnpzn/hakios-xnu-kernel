@@ -1,5 +1,7 @@
 # Documentation
 
+For this branch, see the [Miatoll build and hardware checks](../device/xiaomi/miatoll/README.md).
+
 | Document | What it answers |
 | --- | --- |
 | [sapd](../tools/sapd/README.md) | What the on-device SAP signer is for, where its parts come from, how to build it on Linux, put it into the phone's images and check that it works; the App Store catalog's settings. |

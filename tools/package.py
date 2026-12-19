@@ -114,6 +114,26 @@ def copy_artifact(src: Path, dst: Path) -> Path:
     return dst
 
 
+def ram_diagnostic(args, manifest, product_dir, parser):
+    """Keep a board's UEFI and diagnostic build out of the OpenCore pipeline."""
+    if args.mode == 'full' or args.profile or args.dump or args.kernel or args.loader or args.dtb or args.arg:
+        parser.error('RAM diagnostics need the selected package and its own loader, kernel and console')
+    if args.defconfig and args.defconfig != manifest['default_defconfig'] or args.soc and args.soc != manifest['soc']:
+        parser.error('select the diagnostic stage through the product, without SoC or defconfig overrides')
+    vendor, code = manifest['vendor'], manifest['codename']
+    if not all(value and value == OcProfileLib.slug(value) and value not in ('.', '..') for value in (vendor, code)):
+        parser.error('invalid vendor or codename')
+    script = ROOT / 'device' / vendor / code / 'build.py'
+    if not script.is_file() or not script.resolve().is_relative_to((ROOT / 'device').resolve()):
+        parser.error(f'missing RAM diagnostic builder for {code}')
+    command = [sys.executable, str(script), '--out', str(product_dir), '--variant', args.variant]
+    if os.environ.get('HAKIOS_BOOTIMAGE') == '1':
+        command += ['--uefi', os.environ.get('UEFI') or str(ROOT / 'firmware' / code / 'uefi')]
+    elif not args.no_zip:
+        command.append('--zip')
+    return subprocess.call(command, cwd=ROOT)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--device', '-d', default='redwood', help='Device codename (default: redwood)')
@@ -144,6 +164,8 @@ def main(argv=None) -> int:
     product_dir.mkdir(parents=True, exist_ok=True)
 
     dev_manifest = OcHakiosLib.device_manifest(ROOT, codename)
+    if dev_manifest.get('packaging') == 'ram-diagnostic':
+        return ram_diagnostic(args, dev_manifest, product_dir, ap)
     defconfig = args.defconfig or dev_manifest.get('default_defconfig') or 'qcom_generic'
     dump = find_dump(codename, args.dump)
     profile = OcProfileLib.profile(dump) if dump else OcProfileLib.profile_from_product(

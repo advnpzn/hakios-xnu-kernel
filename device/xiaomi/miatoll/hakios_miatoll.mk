@@ -1,0 +1,6 @@
+PRODUCT_NAME := hakios_miatoll
+PRODUCT_DEVICE := miatoll
+PRODUCT_BRAND := Xiaomi
+PRODUCT_MODEL := Miatoll
+PRODUCT_MANUFACTURER := Xiaomi
+PRODUCT_DEFAULT_DEFCONFIG := phone_first
