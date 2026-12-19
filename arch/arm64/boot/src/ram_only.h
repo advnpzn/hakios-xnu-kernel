@@ -5,6 +5,9 @@
 #if defined(RAM_STORAGE_METAL) && (!defined(RAM_STORAGE_DATA) || !defined(RAM_EXTRA_START))
 #error Metal requires the bounded UFS loader with the VM bank checks.
 #endif
+#if defined(RAM_STORAGE_FIRST_BOOT) && !defined(RAM_STORAGE_METAL)
+#error The first-boot window requires the supervised Metal loader.
+#endif
 /*
  * Only for bring-up. The board and geometry come from the selected package.
  * A common framebuffer cannot distinguish devices with the same UEFI layout.
@@ -92,7 +95,11 @@ ram_storage_args(const char *line)
 		} else if (starts_with(line, "thermal=")) {
 			if (!TOKEN_IS("thermal=1") || thermal++) return 0;
 		} else if (starts_with(line, "loader_return_after=")) {
+#ifdef RAM_STORAGE_FIRST_BOOT
+			if (!TOKEN_IS("loader_return_after=900") || seconds++) return 0;
+#else
 			if (!TOKEN_IS("loader_return_after=360") || seconds++) return 0;
+#endif
 		} else if (starts_with(line, "hakios_watchdog=")) {
 			if (!TOKEN_IS("hakios_watchdog=120") || watchdog++) return 0;
 		} else if (starts_with(line, "hakios_driverkit=")) {

@@ -122,6 +122,13 @@ def read_package(profile, directory):
     return board
 
 
+def first_boot(stage):
+    choice = os.environ.get('GRAM_FIRST_BOOT', '0')
+    require(choice in ('0', '1') and (choice == '0' or stage == METAL_STAGE),
+            'GRAM_FIRST_BOOT=1 requires the timed Gram Metal image')
+    return choice == '1'
+
+
 def boot_line(board, stage='first'):
     """Keep a single device description. Enable each trial only in its boot arguments."""
     require(stage in STAGES, 'unknown diagnostic stage')
@@ -134,6 +141,8 @@ def boot_line(board, stage='first'):
     # phone_first includes debug. Keep the timed console on diagnostic boots,
     # but avoid tracing failed syscalls or scrolling the panel during iOS startup.
     args['systrace'] = 'systrace=0'
+    if first_boot(stage):
+        args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
         if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
@@ -150,6 +159,8 @@ def boot_line(board, stage='first'):
             if len(names) > 1:
                 args.update(at='ustacks_at=75', interval='ustacks_ms=30000', snapshots='ustacks_count=10',
                             cpu='cputop=20')
+                if first_boot(stage):
+                    args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=14')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
@@ -188,6 +199,8 @@ def loader_flags(profile):
             extra += (f'-DRAM_STORAGE_DATA={storage.DATA_FIRST}',)
         if profile['stage'] == METAL_STAGE:
             extra += ('-DRAM_STORAGE_METAL=1',)
+            if first_boot(profile['stage']):
+                extra += ('-DRAM_STORAGE_FIRST_BOOT=1',)
     if profile['stage'] in RADIO_STAGES:
         stage, seconds = RADIO_STAGES[profile['stage']]
         extra = (f'-DRAM_RADIO_STAGE={stage}', f'-DRAM_RADIO_SECONDS={seconds}')

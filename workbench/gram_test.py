@@ -236,6 +236,26 @@ class Gram(unittest.TestCase):
                     subprocess.run([parser, 'cmdline', line], check=True)
                     self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' ufs_write=0']).returncode, 0)
 
+    def test_first_boot_has_its_own_fixed_timer(self):
+        profile = dict(configure.select('darwin_metal'), system_partition='userdata')
+        for seconds in (360, 900):
+            parser = self.out / str(seconds)
+            with patch.dict(os.environ, GRAM_FIRST_BOOT=str(int(seconds == 900)), GRAM_USTACKS='lsd,SpringBoard'):
+                line = build.boot_line(self.board, 'darwin_metal')
+                self.assertIn(f'loader_return_after={seconds}', line.split())
+                self.assertIn('ustacks_count=14' if seconds == 900 else 'ustacks_count=10', line.split())
+                flags = [v for v in build.loader_flags(profile).split() if v.startswith('-DRAM_STORAGE_FIRST_BOOT=')]
+                self.assertEqual(bool(flags), seconds == 900)
+            subprocess.run(['cc', '-I', ROOT / 'arch/arm64/boot', *flags,
+                            ROOT / 'workbench/loader_storage_metal_test.c', '-o', parser], check=True)
+            for test in (0, 360, 899, 900, 901, 10000):
+                trial = line.replace(f'loader_return_after={seconds}', f'loader_return_after={test}')
+                self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, test == seconds)
+            self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' loader_return_after=900']).returncode, 0)
+        for key, target in (('1', 'darwin'), ('1', 'touch'), ('900', 'darwin_metal')):
+            with patch.dict(os.environ, GRAM_FIRST_BOOT=key), self.assertRaises(ValueError):
+                build.boot_line(self.board, target)
+
     def test_metal_hardware_check(self):
         with patch.dict(os.environ, GRAM_METAL_CHECK='1'):
             self.assertIn('metal_fps=draws,mainpass', build.boot_line(self.board, 'darwin_metal').split())

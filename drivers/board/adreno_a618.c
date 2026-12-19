@@ -3143,7 +3143,8 @@ hakios_a618_init(void)
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
 	PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
 	a618_system = CONFIG_ADRENO_A618_SYSTEM && CONFIG_IOKIT_GPU && !draw &&
-	    system_gpu == 1 && metal == 1 && all == 1 && strict == 1 && seconds == 360 && ufs == 2 && battery == 2;
+	    system_gpu == 1 && metal == 1 && all == 1 && strict == 1 && (seconds == 360 || seconds == 900) &&
+	    ufs == 2 && battery == 2;
 	bool diagnostic = !system_gpu && !metal && !all && !strict && a618_blit >= 1 && a618_blit <= 4 &&
 	    seconds >= 35 && seconds <= 60 && !ufs;
 	if ((!a618_system && !diagnostic) || thermal != 1 ||

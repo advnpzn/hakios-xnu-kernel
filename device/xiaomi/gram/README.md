@@ -201,6 +201,12 @@ Its alarm is 25 seconds. The normal boot omits this executable.
 samples at 30-second intervals starting at 75 seconds and enables periodic
 CPU summaries. Stack samples and framebuffer captures stay private.
 
+The normal timer is 360 seconds. To allow LaunchServices to build a new
+application database, build one private image with `GRAM_FIRST_BOOT=1`.
+Its loader accepts only a 900-second timer. Keep the same battery and
+temperature monitoring throughout. Omit the variable and rebuild for
+subsequent boots. The normal loader rejects the longer interval.
+
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
 for the OSM CPU clocks. The hardware check also prints the available rows.
 
