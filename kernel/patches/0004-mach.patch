@@ -307,6 +307,30 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  ipc_sec_policy_config_t*
  ipc_sec_policy_config_get(ipc_sec_policy_t p)
  {
+diff --git a/osfmk/ipc/mach_msg.c b/osfmk/ipc/mach_msg.c
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -1006,6 +1006,20 @@ mach_msg2_trap(
+ send_fail:
+ 	/* if send failed, skip receive */
+ 	if (mr != MACH_MSG_SUCCESS) {
++		/* Distinguish a full queue from an invalid destination during a
++		 * service timeout. Never log port names or message data. */
++		extern unsigned hakios_watchdog_trace;
++		if (hakios_watchdog_trace == 1 && (option64 & MACH64_SEND_MSG)) {
++			extern char *proc_name_address(void *);
++			extern void hakios_tl(const char *format, ...) __printflike(1, 2);
++			void *p = get_bsdtask_info(current_task());
++			static unsigned recorded;
++			if (p && !strcmp(proc_name_address(p), "watchdogd") &&
++			    __atomic_fetch_add(&recorded, 1, __ATOMIC_RELAXED) < 64) {
++				hakios_tl("wd-ipc: watchdogd send failed %#x timed %u timeout_ms %u\n",
++				    (unsigned)mr, !!(option64 & MACH64_SEND_TIMEOUT), (unsigned)msg_timeout);
++			}
++		}
+ 		KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_END, mr);
+ 		goto end;
+ 	}
 diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
 --- a/osfmk/ipc/mach_port.c
 +++ b/osfmk/ipc/mach_port.c

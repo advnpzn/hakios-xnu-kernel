@@ -1479,7 +1479,7 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
  static TUNABLE(unsigned, sigrestrict_arg, "sigrestrict", 0);
  
 +/* Boot-arg hakios_watchdog_trace=1: keep watchdogd's service termination descriptions for SpringBoard and thermalmonitord in the private loader log. */
-+static TUNABLE(unsigned, hakios_watchdog_trace, "hakios_watchdog_trace", 0);
++TUNABLE(unsigned, hakios_watchdog_trace, "hakios_watchdog_trace", 0);
 +
  #if XNU_PLATFORM_WatchOS
  static int
@@ -1499,7 +1499,7 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
  	struct uthread *uth;
  
  	target_act = (thread_t)port_name_to_thread(uap->thread_port,
-@@ -2064,6 +2075,36 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+@@ -2064,6 +2075,45 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
  	char                    *launchd_exit_reason_desc = NULL;
  	boolean_t               update_thread_policy = FALSE;
  
@@ -1517,26 +1517,35 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 +		    signal_reason->osr_namespace == OS_REASON_WATCHDOG && !strcmp(proc_best_name(self), "watchdogd") &&
 +		    (!strcmp(proc_best_name(p), "SpringBoard") || !strcmp(proc_best_name(p), "thermalmonitord"))) {
 +			/* The reason owns the string until psignal_internal releases it.
-+			 * Keep it on one line. No other payloads or report buffers. */
++			 * Bound each loader line separately so the sensor list at the
++			 * end of a long description survives. Never copy other payloads. */
 +			const char *desc = exit_reason_get_string_desc(signal_reason);
-+			snprintf(line, sizeof(line), "exec: watchdogd on %s[%d]: %.144s",
-+			    proc_best_name(p), proc_getpid(p), desc ? desc : "(no description)");
-+			size_t i;
-+			for (i = 0; i < sizeof(line) - 2 && line[i]; i++) {
-+				if ((unsigned char)line[i] < 32 || (unsigned char)line[i] > 126) {
-+					line[i] = ' ';
-+				}
++			if (!desc || !*desc) {
++				desc = "(no description)";
 +			}
-+			line[i] = '\n';
-+			line[i + 1] = 0;
-+			loader_log_line(line);
++			for (size_t off = 0; off < EXIT_REASON_USER_DESC_MAX_LEN && desc[off];) {
++				size_t n = MIN(128u, EXIT_REASON_USER_DESC_MAX_LEN - off);
++				n = strnlen(desc + off, n);
++				snprintf(line, sizeof(line), "exec: watchdogd on %s[%d] +%u: %.*s",
++				    proc_best_name(p), proc_getpid(p), (unsigned)off, (int)n, desc + off);
++				size_t i;
++				for (i = 0; i < sizeof(line) - 2 && line[i]; i++) {
++					if ((unsigned char)line[i] < 32 || (unsigned char)line[i] > 126) {
++						line[i] = ' ';
++					}
++				}
++				line[i] = '\n';
++				line[i + 1] = 0;
++				loader_log_line(line);
++				off += n;
++			}
 +		}
 +	}
 +
  	if ((u_int)signum >= NSIG || signum == 0) {
  		panic("psignal: bad signal number %d", signum);
  	}
-@@ -3111,6 +3152,14 @@ postsig_locked(int signum)
+@@ -3111,6 +3161,14 @@ postsig_locked(int signum)
  			p->p_sigacts.ps_sig = signum;
  			proc_signalend(p, 1);
  			proc_unlock(p);
