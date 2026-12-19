@@ -275,6 +275,7 @@ typedef struct buf {
 	uint32_t count, resid;
 	void *data;
 	bool range_mapped;
+	int range_prot;
 	volatile bool done;
 } *buf_t;
 #define B_READ                  0x00000001
@@ -300,14 +301,23 @@ static inline int buf_map(buf_t bp, caddr_t *io_addr) { *io_addr = (caddr_t)bp->
 static inline int buf_unmap(buf_t bp) { (void)bp; return 0; }
 /* Each fake request already points at its own range. Track its lifetime
  * separately so concurrent requests can be mapped independently. */
+#define VM_PROT_READ 1
+#define VM_PROT_WRITE 2
+#define VM_PROT_DEFAULT (VM_PROT_READ | VM_PROT_WRITE)
 static inline int
-buf_map_range(buf_t bp, caddr_t *io_addr)
+buf_map_range_with_prot(buf_t bp, caddr_t *io_addr, int prot)
 {
 	if (bp->range_mapped || bp->done) {
 		return EBUSY;
 	}
 	bp->range_mapped = true;
+	bp->range_prot = prot;
 	return buf_map(bp, io_addr);
+}
+static inline int
+buf_map_range(buf_t bp, caddr_t *io_addr)
+{
+	return buf_map_range_with_prot(bp, io_addr, VM_PROT_DEFAULT);
 }
 static inline int
 buf_unmap_range(buf_t bp)

@@ -411,6 +411,25 @@ read_only_by_default(void)
 	CHECK(!logged("takes writes"), "nothing is said of writing: %s", log_text);
 }
 
+static void
+pageout_does_not_redirty(void)
+{
+	static uint8_t data[4096], copy[4096];
+	struct buf out = { .data = data, .count = sizeof(data) };
+	struct buf in = { .data = copy, .count = sizeof(copy), .flags = B_READ };
+
+	loader("ufs_write=1");
+	hakios_ufs_init();
+	memset(data, 0x5c, sizeof(data));
+	ufs_var_strategy(&out);
+	CHECK(out.done && !out.error && !out.resid && out.range_prot == VM_PROT_READ,
+	    "pageout reads its source without setting the ARM modified bit");
+	CHECK(writes_asked == 1 && asked[0].lba == UFS_VAR_FIRST, "first data block written once");
+	ufs_var_strategy(&in);
+	CHECK(in.done && !in.error && !in.resid && (in.range_prot & VM_PROT_WRITE) &&
+	    memcmp(data, copy, sizeof(copy)) == 0, "the destination of a read stays writable");
+}
+
 /* with it, the port's own partition takes whole blocks from the block past what the build puts there, and nothing else does */
 static void
 writes_only_past_the_build(void)
@@ -1111,6 +1130,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); unsigned cases; } scenarios[] = {
 		{ "partitions_listed", partitions_listed, 1 }, { "reads_any_alignment", reads_any_alignment, 1 },
 		{ "read_only_by_default", read_only_by_default, 1 }, { "writes_only_past_the_build", writes_only_past_the_build, 1 },
+		{ "pageout_does_not_redirty", pageout_does_not_redirty, 1 },
 		{ "long_write", long_write, 1 }, { "writer_claims_first", writer_claims_first, 1 },
 		{ "partition_must_be_the_ports", partition_must_be_the_ports, 10 }, { "loader_fails", loader_fails, 1 },
 		{ "loader_goes_silent", loader_goes_silent, 1 }, { "not_while_the_list_is_in", not_while_the_list_is_in, 1 },

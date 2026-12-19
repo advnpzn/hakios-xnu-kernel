@@ -908,6 +908,7 @@ static void
 ufs_var_strategy(buf_t bp)
 {
 	uint64_t offset = (uint64_t)buf_blkno(bp) * ufs_var_bsize, len = buf_count(bp), size = ufs_var_bytes();
+	const bool write = !(buf_flags(bp) & B_READ);
 	caddr_t mapped;
 	int error;
 
@@ -923,10 +924,12 @@ ufs_var_strategy(buf_t bp)
 	 * alone. (buf_map() maps the whole UPL, and once: the cluster layer splits one UPL into several requests, which
 	 * this driver's threads serve at once, and the second thread's map failed -- its request ended in an error and
 	 * the UPL's pages were freed while the first still had them mapped: pmap_assert_free. buf_map_range() waits for
-	 * the UPL's mapping to be free instead.)
+	 * the UPL's mapping to be free instead.) ARM pmap marks a writable kernel mapping modified at insertion.
+	 * A write to the device only reads from the UPL. Mapping it writable would dirty the pages all over again
+	 * as the pager was cleaning them, including unchanged files at every subsequent sync.
 	 */
-	if ((error = buf_map_range(bp, &mapped)) == 0) {
-		error = ufs_var_io(!(buf_flags(bp) & B_READ), offset, (uint8_t *)mapped, len);
+	if ((error = buf_map_range_with_prot(bp, &mapped, write ? VM_PROT_READ : VM_PROT_DEFAULT)) == 0) {
+		error = ufs_var_io(write, offset, (uint8_t *)mapped, len);
 		buf_unmap_range(bp);
 	}
 	buf_setresid(bp, (uint32_t)(buf_count(bp) - (error ? 0 : len)));
