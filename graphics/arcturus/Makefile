@@ -172,6 +172,23 @@ else
 IOS_SOURCES += src/fake_gpu.cpp
 endif
 
+# Compile AIR for the phone without a transport. Use the same target, stage
+# layout and compiler generation as the native bundle. Both Mesa builds are
+# needed: the host libraries run the compiler, the iOS archives identify it.
+ifeq ($(CHIP)-$(MESA)-$(IOS_ARCH),618-1-arm64e)
+.PHONY: a618-stage-seed
+a618-stage-seed: $(HOSTOUT)/stage-seed
+$(HOSTOUT)/stage-seed: tools/stage-seed.cpp src/compiler.cpp src/metallib.cpp src/texture.cpp \
+		$(wildcard include/arcturus-engine/*.hpp) $(filter %.a,$(ARCTURUS_ENGINE_MESA_LIBS) $(ARCTURUS_ENGINE_IOS_MESA_LIBS)) Makefile
+	@test -n "$(IOS_CACHE_BUILD)"
+	@diff -qr $(MESA_SRC)/src/compiler/air $(IOS_MESA_SRC)/src/compiler/air
+	@diff -qr $(MESA_SRC)/src/compiler/nir $(IOS_MESA_SRC)/src/compiler/nir
+	@diff -qr -x ir3_disk_cache.c $(MESA_SRC)/src/freedreno/ir3 $(IOS_MESA_SRC)/src/freedreno/ir3
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DARCTURUS_ENGINE_CACHE_BUILD='"$(IOS_CACHE_BUILD)$(CHIP_DIR)"' \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.cpp,$^) $(HOSTLIBS)
+endif
+
 $(IOSOUT)/libarcturus-engine.a: $(IOS_SOURCES) $(wildcard include/arcturus-engine/*.hpp)
 	@mkdir -p $(IOSOUT)/obj
 	cd $(IOSOUT)/obj && for f in $(IOS_SOURCES); do \

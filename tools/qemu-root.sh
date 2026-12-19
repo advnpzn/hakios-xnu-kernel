@@ -122,6 +122,14 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 		install -m 755 "$metadata/ArcturusEngine" "$bundle/ArcturusEngine"
 		install -m 644 "$metadata/Info.plist" "$bundle/Info.plist"
 		chmod 755 "$W/root/lib" "$bundle"
+		if [ "$metal_probe" = 0 ] && [ -d "$metadata/shader-seed" ]; then
+			seed="$W/root/share/arcturus-engine-cache"
+			install -d -m 755 "$W/root/share" "$seed"
+			for stage in "$metadata"/shader-seed/*.stage; do
+				test -f "$stage" && test ! -L "$stage" || exit 2
+				install -m 444 "$stage" "$seed/"
+			done
+		fi
 		if [ "$metal_probe" = 1 ]; then
 			install -m 755 "$metadata"/{metal_probe,metal_model} "$W/root/sbin/"
 		elif [ -f "$metadata/metal_hardware" ]; then

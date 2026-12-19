@@ -285,6 +285,26 @@ class Gram(unittest.TestCase):
                                                        for v in (binary, xml, b'shaders')))
         self.assertIn(b'd\t1777\t0\t0\t/private/var/db/arcturus-engine-cache\n', (self.out / 'var.skel').read_bytes())
 
+    def test_metal_seed_is_private_and_build_specific(self):
+        compiler = 'a' * 24 + '-a618'
+        binary = compiler.encode() + b'\0'
+        name = '00000001-' + 'b' * 32 + '.stage'
+        data = b'HMCS' + bytes(64)
+        (self.out / name).write_bytes(data)
+        info = dict(compiler=compiler, generation='00000001', quartzcore_sha256='c' * 64,
+                    files={name: hashlib.sha256(data).hexdigest()})
+        manifest = self.out / 'seed.json'
+        manifest.write_text(json.dumps(info))
+        dest = self.out / 'staged'
+        self.assertEqual(metal.stage_seed(self.out, dest, binary, 'c' * 64), info)
+        self.assertEqual((dest / name).read_bytes(), data)
+        for i, override in enumerate(({'files': {'../' + name: 'a'}}, {'compiler': 'b' * 24 + '-a618'},
+                                      {'generation': '00000002'}, {'quartzcore_sha256': 'f' * 64},
+                                      {'files': {name: 'e' * 64}}, {'files': {}})):
+            manifest.write_text(json.dumps(dict(info, **override)))
+            with self.assertRaises(ValueError):
+                metal.stage_seed(self.out, self.out / str(i), binary, 'c' * 64)
+
     def test_firmware_size_and_complement(self):
         data = bytearray(400)
         struct.pack_into('>HH4xHH', data, 0x100, 160, 0xffff - 160, 40, 0xffff - 40)

@@ -1,5 +1,7 @@
 """Build-time checks for Gram's private A618 payload. Never edit the restore tree."""
 import hashlib
+import json
+from pathlib import Path
 import plistlib
 import re
 import struct
@@ -83,7 +85,36 @@ def hardware_check(binary):
     return hashlib.sha256(binary).hexdigest()
 
 
-def stage(directory, firmware, plist_path, shaders):
+def stage_seed(seed, destination, binary, library_hash):
+    """Copy only stages generated locally for this plug-in and this restore."""
+    seed = Path(seed)
+    path = seed / 'seed.json'
+    require(not seed.is_symlink() and not path.is_symlink() and path.is_file() and path.stat().st_size < 65536,
+            'missing or oversized Metal seed manifest')
+    info = json.loads(path.read_bytes())
+    require(isinstance(info, dict) and set(info) == {'compiler', 'generation', 'quartzcore_sha256', 'files'},
+            'unexpected Metal seed manifest')
+    compiler, generation, files = info['compiler'], info['generation'], info['files']
+    require(isinstance(compiler, str) and re.fullmatch('[0-9a-f]{24}-a618', compiler) and
+            compiler.encode() + b'\0' in binary and info['quartzcore_sha256'] == library_hash,
+            'different Metal seed compiler or shader library')
+    require(isinstance(generation, str) and re.fullmatch('[0-9a-f]{8}', generation) and
+            isinstance(files, dict) and 0 < len(files) <= 512, 'unexpected Metal seed generation or size')
+    destination.mkdir()
+    total = 0
+    for name, digest in files.items():
+        require(re.fullmatch(generation + r'-[0-9a-f]{32}\.stage', name), 'unexpected stage name')
+        src = seed / name
+        require(not src.is_symlink() and src.is_file() and 0 < src.stat().st_size <= 2 << 20, 'bad stage file')
+        data = src.read_bytes()
+        total += len(data)
+        require(total <= 24 << 20 and data.startswith(b'HMCS') and hashlib.sha256(data).hexdigest() == digest,
+                'invalid, oversized or changed shader stage')
+        (destination / name).write_bytes(data)
+    return info
+
+
+def stage(directory, firmware, plist_path, shaders, seed=None):
     binary, plist = (directory / 'ArcturusEngine').read_bytes(), plist_path.read_bytes()
     check_bundle(binary, plist)
     (directory / 'Info.plist').write_bytes(plist)
@@ -106,6 +137,9 @@ def stage(directory, firmware, plist_path, shaders):
     files = {'fw/' + name: data for name, data in firmware.items()}
     files['lib/ArcturusEngine.bundle/ArcturusEngine'] = binary
     files['lib/ArcturusEngine.bundle/Info.plist'] = plist
-    return dict(chip='0x06010800', arch='arm64e', plugin='HakiosMetal', principal='ArcturusDevice',
-                quartzcore_sha256=hashlib.sha256(shaders).hexdigest(),
-                sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
+    report = dict(chip='0x06010800', arch='arm64e', plugin='HakiosMetal', principal='ArcturusDevice',
+                  quartzcore_sha256=hashlib.sha256(shaders).hexdigest(),
+                  sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
+    if seed:
+        report['seed'] = stage_seed(seed, directory / 'shader-seed', binary, report['quartzcore_sha256'])
+    return report

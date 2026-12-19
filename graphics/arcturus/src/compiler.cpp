@@ -1635,6 +1635,20 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
     const uint32_t layout[3] = {uint32_t(sizeof(Stage)), uint32_t(sizeof(Kernel)), iboBase};
     mix(kCacheBuild, strlen(kCacheBuild));
     mix(layout, sizeof(layout));
+#ifdef ARCTURUS_ENGINE_A618
+    // Metal's bitcodeData can include the LLVM wrapper. The offline reader
+    // returns the same AIR without it. Key both on the exact LLVM payload.
+    if (size >= 20) {
+        uint32_t header[4];
+        memcpy(header, bitcode, sizeof(header));
+        const uint8_t* data = static_cast<const uint8_t*>(bitcode);
+        if (header[0] == 0x0b17c0de && header[1] == 0 && header[2] >= 16 && header[2] <= size &&
+            header[3] >= 4 && header[3] <= size - header[2] && memcmp(data + header[2], "BC\xc0\xde", 4) == 0) {
+            bitcode = data + header[2];
+            size = header[3];
+        }
+    }
+#endif
     mix(bitcode, size);
     // (a multisample target's fetch is another stage; a single-sample one's name is as it always was)
     if (fbSamples > 1) {
@@ -1681,7 +1695,12 @@ std::string stageCacheWritable(const std::string& name) {
 void stageCacheSave(const std::string& path, const CompiledStage& s) {
     CacheWriter w;
     w.u32(kCacheMagic);
-    w.raw(&s.stage, sizeof(s.stage));
+    // The loader rebinds these fields to its own storage. A stage carried
+    // from the build machine to the phone must never carry host addresses.
+    Stage stage = s.stage;
+    stage.k.words = stage.k.immediates = nullptr;
+    stage.k.name = stage.k.source = nullptr;
+    w.raw(&stage, sizeof(stage));
     w.u32(uint32_t(s.words.size()));
     w.raw(s.words.data(), s.words.size() * 4);
     w.u32(uint32_t(s.immediates.size()));

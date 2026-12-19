@@ -131,6 +131,8 @@ def boot_line(board, stage='first'):
     args['systrace'] = 'systrace=0'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
+        if stage == METAL_STAGE and os.environ.get('GRAM_METAL_CHECK') == '1':
+            args['cpufreq_table'] = 'cpufreq_table=1'
         sample = os.environ.get('GRAM_USTACKS', '')
         if sample:
             require(sample in ('backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator'),
@@ -321,7 +323,7 @@ def console_root(env, dest, profile, board):
                 run(dict(env, CHIP='618', OBJ=tmp), 'bash', 'darwin/userland/arcturus.sh',
                     '--native-arm64e', log=dest / 'arcturus.log')
                 plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
-                profile['metal'] = metal.stage(Path(tmp), files, plist, shaders)
+                profile['metal'] = metal.stage(Path(tmp), files, plist, shaders, env.get('GRAM_METAL_SEED'))
                 if env.get('GRAM_METAL_CHECK') == '1':
                     probe = (Path(tmp) / 'metal_hardware').read_bytes()
                     profile['metal']['hardware_check'] = metal.hardware_check(probe)

@@ -4616,6 +4616,9 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 		const unsigned job = hm_window_server() ? __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) : 0;
 		const BOOL sample = job && (job <= 128 || !(job & (job - 1)));
 		if (sample) {
+			hm_print("link %u request target %u samples %u linked %u bytes %lu/%lu\n", job, format,
+			    (unsigned)hm_target_samples([descriptor rasterSampleCount]), linkedCount,
+			    (unsigned long)vsAir.length, (unsigned long)fsAir.length);
 			hm_profile_stage(job, "vs", vs, vsConstants, vsCount);
 			hm_profile_stage(job, "fs", fs, fsConstants, fsCount);
 		}

@@ -198,12 +198,18 @@ tell_look(int32_t t, unsigned which)
 static void
 read_table(unsigned d)
 {
-	uint32_t top_khz = 0, last = 0;
+	uint32_t top_khz = 0, last = 0, report = 0;
 
+	PE_parse_boot_argn("cpufreq_table", &report, sizeof(report));
 	floor_row[d] = UINT32_MAX;
 	for (uint32_t row = 0; row < CPUFREQ_HW_ROWS; row++) {
-		uint32_t khz = cpufreq_hw_khz(rd(epss[d] + cpufreq_hw_row(layout, row)));
+		uint32_t entry = rd(epss[d] + cpufreq_hw_row(layout, row));
+		uint32_t khz = cpufreq_hw_khz(entry);
 
+		if (report) {
+			say("thermal: frequency group %u row %u %#x %u kHz cores %u\n", d, row, entry,
+			    khz, CPUFREQ_HW_CORE_COUNT(entry));
+		}
 		if (row > 0 && khz <= top_khz) {
 			break;                  /* the table ends by repeating its last row */
 		}
