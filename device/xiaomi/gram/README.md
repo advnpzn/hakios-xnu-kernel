@@ -243,8 +243,10 @@ Keep the seed, generated images, manifests and boot logs private. The
 restore device tree supplies the model, while this seed keeps the same
 unit across boots. Without it the loader generates a new unit each run.
 For a manual session, `GRAM_WATCHDOG_TRACE=1` records the reason string
-when watchdogd terminates SpringBoard or thermalmonitord. Keep the log
-private. With `GRAM_USTACKS=SpringBoard,thermalmonitord` this also samples
+when watchdogd terminates SpringBoard or thermalmonitord. It also logs
+the receiving PID and queue depth for up to 64 full queues encountered
+by watchdogd on nonblocking sends. Keep the log private. With
+`GRAM_USTACKS=SpringBoard,thermalmonitord` this also samples
 both processes every ten seconds from second 30. The service start time,
 check-ins and 120-second XNU watchdog period are unchanged.
 
@@ -470,6 +472,13 @@ first two service failures had different causes.
 These events are independent of the 120-second XNU timer that monitors
 watchdogd itself. A SIGKILL of a service does not indicate that the
 kernel timer expired or that a board temperature trip occurred.
+
+On the next boot (`dfe5419a`), the failed send immediately before
+SpringBoard's termination at 114.2 s reported a queue depth of 6/6 with
+PID 1 (launchd) holding the receive right. The active launch cache lists
+`com.apple.springboard.oswatchdog` in SpringBoard's MachServices. Check
+when the shell takes over its endpoint during startup. The queue trace
+does not identify the service name or explain why takeover is late.
 
 ### Console and input
 
