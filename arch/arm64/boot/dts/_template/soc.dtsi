@@ -37,6 +37,13 @@
 
 	// The SoC's own pins (TLMM), for the part drivers that drive them: the touch controllers', the speaker
 	// amplifier's, the haptic motor's, the cameras'.
+	// On a tiled TLMM replace the linear pins node with this one. GPIO n uses
+	// the nth entry, starting at GPIO 0. Tile numbers start at 1, 0 is unmapped.
+	tiled-pins {
+		bases = <0x03500000 0x03900000 0x03d00000>;
+		gpio-tiles = <1 1 1 1 2 2>;
+	};
+
 	pins {
 		tlmm = <0x0f100000>;            // where GPIO 0's registers are; GPIO n's are 0x1000 n further. The pin
 		                                // controller's node (qcom,CODENAME-pinctrl): in Linux's trees its reg; in

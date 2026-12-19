@@ -34,6 +34,12 @@ from what that driver does, not from its code.
 
 ## Other ports of Darwin to phones
 
+The FT8756 software SPI and controller protocol in `drivers/board/ft8756.c`
+are adapted from the HakiOS board port by teamdevds (commit `2feb2c868b0c`,
+APSL-2.0), which credits the original Darwin 16.5 phone driver. This port
+adds per-board wiring, the tiled GPIO map, input checks and pin restoration.
+Vendor controller firmware is supplied locally by the device owner.
+
 What other ports found about Darwin's own side -- what its daemons ask a driver and what they do with the answer --
 is credited where it is used, in the comment beside the code and in the commit: the OnePlus Nord 2 (MediaTek) port of
 iOS, `frxncyyy/ios-denniz`, branch `nord2-port-20261116` (its kernel pieces under APSL-2.0, its own credits in its

@@ -53,8 +53,11 @@ class Gram(unittest.TestCase):
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
                 count = {'bench2': 2, 'bench7': 7}.get(stage, 1)
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
-                                 'ufs=0', 'cpufreq=0', 'touchscreen=0', 'wifi=0', 'gpu=0',
-                                 'loader_return_after=14'} <= set(args))
+                                 'ufs=0', 'cpufreq=0', 'wifi=0', 'gpu=0',
+                                 'loader_return_after=50' if stage == 'touch_live' else 'loader_return_after=14'} <= set(args))
+                self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
+                if stage in ('touch', 'touch_live', 'therm'):
+                    self.assertIn('battery=2', args)
                 if stage == 'light':
                     self.assertTrue({'buttons=0', 'backlight=2', 'bl_level=600'} <= set(args))
                 elif stage == 'probe':
@@ -67,6 +70,24 @@ class Gram(unittest.TestCase):
         self.board['boot']['bootargs'][-1] = 'wifi=1'
         with self.assertRaisesRegex(ValueError, 'defaults'):
             build.boot_line(self.board)
+
+    def test_local_firmware_is_excluded_from_shipping_artifacts(self):
+        from types import SimpleNamespace
+        for stage in configure.TOUCH_STAGES:
+            with self.assertRaisesRegex(ValueError, 'local firmware'):
+                build.build(configure.select(stage), SimpleNamespace(headers_only=False, uefi=False, zip=True))
+
+    def test_firmware_size_and_complement(self):
+        import struct
+        data = bytearray(400)
+        struct.pack_into('>HH4xHH', data, 0x100, 160, 0xffff - 160, 40, 0xffff - 40)
+        build.touch_firmware(data)
+        for bad in (b'', data[:0x11f], data[:-1], data + bytes(0x40000)):
+            with self.assertRaises(ValueError):
+                build.touch_firmware(bad)
+        data[0x10b] ^= 1
+        with self.assertRaises(ValueError):
+            build.touch_firmware(data)
 
     def test_package_search_and_shadowing(self):
         local = self.out / 'internal'

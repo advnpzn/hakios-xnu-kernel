@@ -16,6 +16,12 @@ USB and ADC5 user peripherals by SPMI ID. Confirm `adc-channel` and its
 owner on hardware. `thermistor` identifies the 100 kΩ ratiometric input.
 The loader cache and the local gauge are alternative battery sources.
 
+Use `tiled-pins { }` in the SoC file for a tiled controller. Each entry
+of `gpio-tiles` selects a one-based index in `bases` for that GPIO. Zero
+denotes an unverified pin. Use `touch-spi { }` in the board file for
+FT8756 software SPI. Keep the panel reset out of the four bus pins.
+The controller reads `firmware` from the RAM disk's `fw` directory.
+
 ## The format
 
 Both files are written as a device tree source is: the syntax of the phone's Android tree, the one a

@@ -366,6 +366,35 @@ def pon_priority(node):
     return int('qcom,system-reset' in node.props)
 
 
+def touch_spi_wiring(tree):
+    """Vendor FTS wiring, without guessing the panel or a firmware filename."""
+    found = [n for n in tree.walk() if 'focaltech,fts' in strings(n.props.get('compatible')) and
+             strings(n.props.get('status')) in ([], ['ok'], ['okay']) and 'spi-max-frequency' in n.props]
+    if len(found) != 1:
+        return None
+    chip = found[0]
+    bus = chip.parent
+    if not bus or 'qcom,spi-geni' not in strings(bus.props.get('compatible')) or \
+            strings(bus.props.get('status')) not in ([], ['ok'], ['okay']):
+        return None
+    irq = cells(chip.props.get('focaltech,irq-gpio'))
+    reset = cells(chip.props.get('focaltech,reset-gpio'))
+    bounds = cells(chip.props.get('focaltech,display-coords'))
+    limit = cells(chip.props.get('spi-max-frequency'))
+    if len(irq) < 2 or len(reset) < 2 or len(bounds) != 4 or bounds[:2] != [0, 0] or len(limit) != 1:
+        return None
+    route = dict(interrupt=irq[-2], reset=reset[-2], coordinates=bounds[2:], max_frequency=limit[0])
+    state = referred(tree, bus.props.get('pinctrl-0'))
+    if state:
+        groups = [strings(n.props.get('pins')) for n in state.walk() if any(
+            re.fullmatch(r'qup\d+', f) for f in strings(n.props.get('function')))]
+        if len(groups) == 1 and len(groups[0]) == 4 and all(re.fullmatch(r'gpio\d+', x) for x in groups[0]):
+            pins = [int(x[4:]) for x in groups[0]]
+            if len(set(pins + [irq[-2], reset[-2]])) == 6:
+                route['pins'] = pins
+    return route
+
+
 def pm6150_qg(tree):
     """Read only a complete, unambiguous PM6150 route. The AP-owned ADC channel is measured separately."""
     def enabled(node):
@@ -736,6 +765,9 @@ def from_dts(text, panel=None):
     if len(radio_pins) == 3 and len(set(radio_pins.values())) == 3:
         board.setdefault('wifi', {})['pins'] = [radio_pins[key] for key in ('enable', 'bt_reset', 'bt_sw_ctrl')]
     choose_bus(buses, uses, soc, board, keys, clock, notes)
+    if (spi := touch_spi_wiring(tree)):
+        board['touch_spi'] = spi
+        notes.append('Confirm the SPI pad order and the installed panel independently of the mux group.')
     if (qg := pm6150_qg(tree)):
         board['battery'] = qg
         notes.append('PM6150 QG: measure ADC5 channel and ownership before enabling the battery feature.')

@@ -36,6 +36,7 @@ the two the same. What each key means is in `arch/arm64/boot/dts/_template/soc.d
 | `bluetooth-wcn6750` | `pins { }`; `clocks { }`; `rpmh { }` | `bt-wcn6750 { }`: `serial-engine`, `wrapper` | `bt=-1 looks; bt=1 identifies the controller; bt=2 is Bluetooth for Darwin` |
 | `backlight-wled5` | `spmi { }`: `channels` | `backlight { }`: `type`, `wled-control`, `wled-sink`, `wled-channel`, `wled-strings` | `backlight=1 looks, backlight=2 sets brightness` |
 | `battery-pm6150` | `spmi { }`: `channels` | `battery { }`: `gauge`, `charger`, `usb`, `adc`, `adc-channel`, `thermistor` | `battery=1 reads QG, battery=2 also samples ADC5` |
+| `touch-ft8756` | `tiled-pins { }` | `touch-spi { }`: `pins`, `interrupt`, `reset`, `coordinates`, `max-frequency`, `firmware` | `touchscreen=1` |
 
 DCS and software brightness use `backlight { }`. The PM6150L additionally needs `backlight-wled5`.
 The thermal floors (`thermal { }`), the PMIC clock (`rtc { }` with `spmi { }`) and an optional writable

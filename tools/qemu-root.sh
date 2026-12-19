@@ -4,7 +4,8 @@
 # program with clang and ld64.lld (kernel/host/llvm/place-kernel.py --program makes it one a kernel runs
 # without dyld).
 #
-#   tools/qemu-root.sh OUT.img [--bench]
+#   tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]
+#   --local-fw: include a prepared local firmware directory in /fw. Keep this image private.
 #   --bench: run the built-in CPU and kernel benchmarks once at startup.
 #   Used on a phone when the serial console is output only. No emulator needed.
 #   tools/qemu-kernel.sh --ramdisk OUT.img --boot-args rd=md0 KERNEL
@@ -15,12 +16,22 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(cd "$(dirname "${1:?usage: tools/qemu-root.sh OUT.img}")" && pwd -P)/$(basename "$1")   # (no GNU realpath on macOS)
 L=${XNU_CLANG_DIR:-$(dirname "$(command -v clang)")}
 flags=(-fno-stack-protector -Wall -Wextra)
-if [ "$#" -eq 2 ] && [ "$2" = --bench ]; then
-	flags+=(-DCONSOLE_START_BENCH)
-elif [ "$#" -ne 1 ]; then
-	echo "usage: tools/qemu-root.sh OUT.img [--bench]" >&2
-	exit 2
-fi
+shift
+local_fw=
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
+	--input) flags+=(-DCONSOLE_START_INPUT) ;;
+	--local-fw)
+		shift
+		local_fw=${1:?--local-fw needs a prepared directory}
+		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
+			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
+		;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]" >&2; exit 2 ;;
+	esac
+	shift
+done
 [ -x "$L/ld64.lld" ] || { echo "qemu-root: no ld64.lld beside clang in $L (XNU_CLANG_DIR=DIR)" >&2; exit 1; }
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
@@ -38,4 +49,7 @@ printf '%s\n' "This root was made by tools/qemu-root.sh: an APFS image of nothin
 	"/sbin/launchd, which is tools/qemu-init/, and /dev, where the kernel mounts devfs." > "$W/root/etc/motd"
 python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/root/sbin/launchd" > /dev/null
 chmod 755 "$W/root/sbin/launchd"
+if [ -n "$local_fw" ]; then
+	cp -R "$local_fw" "$W/root/fw"
+fi
 python3 "$HERE/tools/apfs/mkapfs.py" -o "$out" Root="$W/root" | tail -1

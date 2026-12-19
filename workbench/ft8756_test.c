@@ -1,0 +1,157 @@
+/* FT8756 packet and pin lifecycle with synthetic data. No firmware or hardware. */
+#include "fakekernel.h"
+#include <unistd.h>
+#include <string.h>
+
+#define KERNEL 1
+#define HAKIOS_MMIO_TEST
+#pragma GCC diagnostic ignored "-Wformat"
+#include "board/board.c"
+#include "board/ft8756.c"
+#undef printf
+
+static struct hakios_board test_board = {
+	.tiled_pins = { .bases = { 0x100000, 0x900000 }, .gpio_tiles = { 1, 2, 1, 2, 1, 2 } },
+	.touch_spi = { .pins = { 3, 1, 4, 2 }, .interrupt = 5, .reset = 0, .max_frequency = 8000000,
+	    .coordinates = { 800, 1280 }, .firmware = "display.bin" },
+};
+static unsigned mapped, writes, bad, events, last_type, last_finger, last_x, last_y;
+static uint32_t registers[6][4];
+
+vm_offset_t
+ml_io_map(vm_offset_t phys, vm_size_t size)
+{
+	if (size != 0x1000 || phys == 0x100000) bad++;
+	mapped++;
+	return phys;
+}
+
+static uint32_t *
+reg_at(vm_offset_t addr)
+{
+	for (unsigned i = 1; i < 6; i++) {
+		vm_offset_t base = hakios_tiled_gpio(&test_board.tiled_pins, i);
+		if (addr >= base && addr < base + 16 && !(addr & 3)) {
+			return &registers[i][(addr - base) / 4];
+		}
+	}
+	bad++;
+	return registers[0];
+}
+
+uint32_t hakios_test_rd(vm_offset_t addr) { return *reg_at(addr); }
+void hakios_test_wr(vm_offset_t addr, uint32_t value) { writes++; *reg_at(addr) = value; }
+void
+hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+{
+	events++;
+	last_type = type;
+	last_finger = finger;
+	last_x = x;
+	last_y = y;
+}
+
+const uint8_t *
+hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk)
+{
+	*size = 0;
+	return NULL;
+}
+
+#define TEST(s) !strcmp(argv[1], s)
+#define EXPECT(c) do { if (!(c)) { fprintf(stderr, "FAIL %s line %d %s\n", argv[1], __LINE__, #c); return 1; } } while (0)
+
+int
+main(int argc, char **argv)
+{
+	if (argc != 2) {
+		puts("tiles overlap missing bad_frequency bad_geometry bounds pins report multi lost invalid firmware crc");
+		return 0;
+	}
+	struct hakios_board b = test_board;
+	struct hakios_tiled_pins *pins = &b.tiled_pins;
+	if (TEST("tiles")) {
+		EXPECT(hakios_tiled_gpio(pins, 0) == 0x100000 && hakios_tiled_gpio(pins, 5) == 0x905000);
+		EXPECT(!hakios_tiled_gpio(pins, 256) && !hakios_tiled_gpio(pins, 7));
+		pins->gpio_tiles[1] = 5;
+		EXPECT(!hakios_tiled_gpio(pins, 1));
+		pins->bases[0]++;
+		EXPECT(!hakios_tiled_gpio(pins, 0));
+	} else if (TEST("firmware")) {
+		uint8_t data[400] = {0};
+		uint32_t code, constants;
+		data[0x101] = 160; data[0x102] = 255; data[0x103] = 95;
+		data[0x109] = 40; data[0x10a] = 255; data[0x10b] = 215;
+		for (unsigned n = 0; n < sizeof(data); n++) EXPECT(!fw_layout(data, n, &code, &constants));
+		EXPECT(fw_layout(data, sizeof(data), &code, &constants) && code == 320 && constants == 80);
+		data[0x10b] ^= 1;
+		EXPECT(!fw_layout(data, sizeof(data), &code, &constants));
+	} else if (TEST("crc")) {
+		EXPECT(fts_crc((const uint8_t *)"123456789", 9) == 0x6f91);
+		EXPECT(!fts_read(0, NULL, UINT32_MAX));
+		EXPECT(!fts_write(NULL, 0));
+	} else if (TEST("overlap") || TEST("missing") || TEST("bad_frequency") || TEST("bad_geometry")) {
+		if (TEST("overlap")) b.touch_spi.reset = 1;
+		if (TEST("missing")) pins->gpio_tiles[1] = 0;
+		if (TEST("bad_frequency")) b.touch_spi.max_frequency = 1;
+		if (TEST("bad_geometry")) b.touch_spi.coordinates[0] = 1;
+		EXPECT(!map_pins(&b) && !mapped && !writes);
+	} else {
+		EXPECT(map_pins(&b) && mapped == 5);
+		if (TEST("pins")) {
+			for (unsigned i = 1; i <= 5; i++) {
+				registers[i][0] = 0x80 + i;
+				registers[i][1] = 2;
+			}
+			registers[5][2] = 22;
+			spi_init();
+			interrupt_catch();
+			EXPECT(registers[5][2] == TLMM_INTR_FALLING && registers[5][0] == 0x85);
+			registers[5][1] = registers[5][3] = 1;
+			EXPECT(interrupt_pending() && !interrupt_pending());
+			hakios_ft8756_quiesce();
+			EXPECT(registers[5][2] == 22);
+			for (unsigned i = 1; i <= 4; i++) {
+				EXPECT(registers[i][0] == 0x80 + i && registers[i][1] == 2);
+			}
+			unsigned before = writes;
+			hakios_ft8756_quiesce();
+			EXPECT(writes == before && !begin_transfer());
+		} else {
+			uint8_t packet[REPORT_LENGTH];
+			memset(packet, 0xff, sizeof(packet));
+			packet[0] = 0x90; packet[1] = 1;
+			packet[2] = 3; packet[3] = 31; packet[4] = 0x24; packet[5] = 255;
+			if (TEST("invalid")) packet[1] = 11;
+			if (TEST("bounds")) packet[3] = 32;
+			EXPECT(report_decode(packet));
+			if (TEST("invalid") || TEST("bounds")) {
+				EXPECT(!events);
+			} else {
+				EXPECT(events == 1 && last_type == HAKIOS_TOUCH_DOWN && last_x == 65535 && last_y == 65535);
+				EXPECT(report_decode(packet) && events == 1);
+				if (TEST("multi")) {
+					memcpy(packet + 8, packet + 2, 6);
+					packet[10] = 0x34;
+					packet[1] = 2;
+					EXPECT(report_decode(packet) && events == 2 && last_finger == 3);
+					release_contacts();
+					EXPECT(events == 4 && contacts_up == 2);
+				} else if (TEST("lost")) {
+					memset(packet, 0xef, 3);
+					EXPECT(!report_decode(packet));
+					release_contacts();
+					EXPECT(events == 2 && last_type == HAKIOS_TOUCH_UP);
+				} else {
+					packet[2] = 0x80; packet[3] = 0;
+					EXPECT(report_decode(packet) && last_type == HAKIOS_TOUCH_MOVE && last_x == 0);
+					packet[2] = 0x40;
+					EXPECT(report_decode(packet) && last_type == HAKIOS_TOUCH_UP && events == 3);
+				}
+			}
+		}
+	}
+	EXPECT(!bad);
+	printf("%-20s ok\n", argv[1]);
+	return 0;
+}

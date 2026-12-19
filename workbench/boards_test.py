@@ -320,6 +320,31 @@ class Sandbox(unittest.TestCase):
 
 
 class Check(Sandbox):
+    def test_tiled_spi_needs_a_known_distinct_pad_for_every_wire(self):
+        self.board('"cpufreq-epss"', '"cpufreq-epss", "touch-ft8756"')
+        self.board('\tthermal {', '\ttouch-spi {\n\t\tpins = <0 1 2 3>;\n\t\tinterrupt = <4>;\n\t\treset = <5>;\n'
+                   '\t\tcoordinates = <800 1280>;\n\t\tmax-frequency = <8000000>;\n\t\tfirmware = "display.bin";\n\t};\n\tthermal {')
+        self.assertIn('tiled-pins', self.problems())
+        self.soc('\tthermal {', '\ttiled-pins {\n\t\tbases = <0x100000 0x800000>;\n'
+                 '\t\tgpio-tiles = <1 2 1 2 1 2>;\n\t};\n\tthermal {')
+        self.assertEqual(self.problems(), '')
+        table = boards.table_text(*boards.load())
+        self.assertIn('.gpio_tiles = { 1, 2, 1, 2, 1, 2 }', table)
+        self.assertIn('.firmware = "display.bin"', table)
+        for change, good, bad, msg in (
+                (self.board, '<0 1 2 3>', '<0 1 2 5>', 'distinct mapped'),
+                (self.board, '<800 1280>', '<1 4097>', 'sensor width'),
+                (self.board, '<8000000>', '<1000>', 'allow 1 MHz'),
+                (self.board, '"display.bin"', '"../other.bin"', 'simple .bin'),
+                (self.soc, '0x800000>', '0x100000>', 'tile bases'),
+                (self.soc, '0x800000>', '0x810000>', 'tile bases'),
+                (self.soc, '<1 2 1 2 1 2>', '<1 2 1 2 1 3>', 'one index'),
+                (self.soc, '<1 2 1 2 1 2>', '<1 2 1 2 1 0>', 'distinct mapped')):
+            with self.subTest(bad=bad):
+                change(good, bad)
+                self.assertIn(msg, self.problems())
+                change(bad, good)
+
     def test_qg_route_is_separate_from_charger_control(self):
         self.board('"cpufreq-epss"', '"cpufreq-epss", "battery-pm6150"')
         self.assertIn('battery { }', self.problems())
@@ -1478,6 +1503,22 @@ class Generate(Sandbox):
 
 
 class DeviceTree(Sandbox):
+    def test_focaltech_spi_only_reports_the_connected_pad_group(self):
+        source = """/ {
+            state { phandle = <10>; mux { pins = "gpio40", "gpio41", "gpio42", "gpio43"; function = "qup4"; }; };
+            spi@1000 {
+                compatible = "qcom,spi-geni"; pinctrl-0 = <10>;
+                touch { compatible = "focaltech,fts"; spi-max-frequency = <8000000>;
+                    focaltech,reset-gpio = <4 8 1>; focaltech,irq-gpio = <4 9 2>;
+                    focaltech,display-coords = <0 0 800 1280>; };
+            };
+        };"""
+        self.assertEqual(devicetree.from_dts(source)[1]['touch_spi'],
+                         dict(pins=[40, 41, 42, 43], reset=8, interrupt=9, coordinates=[800, 1280], max_frequency=8000000))
+        for bad in [source.replace('qup4', 'gpio'), source.replace('gpio40', 'gpio8'), source.replace('<10>;', '<9>;', 1)]:
+            self.assertNotIn('pins', devicetree.from_dts(bad)[1]['touch_spi'])
+        self.assertNotIn('touch_spi', devicetree.from_dts(source * 2)[1])
+
     def test_qg_needs_the_connected_battery_thermistor(self):
         source = """/ {
             qcom,pm6150@2 {

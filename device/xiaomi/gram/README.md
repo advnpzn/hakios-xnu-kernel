@@ -100,6 +100,8 @@ Keep `boot.img` and `run.bin` from the same `<stage>/boot/` directory.
 | --- | --- |
 | `first` | One core, console and temperature monitoring |
 | `probe` | Read the PMIC keys and WLED5 route without changing brightness |
+| `touch` | Start the FT8756, sample the thermistor and show the first input records |
+| `touch_live` | The same touch test with a 50-second window for manual contact tests |
 | `gauge` | Read voltage, current, USB presence and charger status without writing to the PMIC |
 | `therm` | Also measure the battery thermistor through the idle ADC5 user peripheral and restore its controls |
 | `light` | Request level 600 and restore the original value on return |
@@ -109,6 +111,13 @@ Run `probe` before `light` and confirm the sink, ownership, string mask
 and initial level. The [backlight driver](../../../Documentation/backlight.md)
 checks the PMIC configuration before changing the register.
 
+For the touch stages, place the exact Huaxing firmware from the handset
+in `firmware/gram/ft8756.bin` or set `GRAM_FIRMWARE` to a directory containing
+that file. The driver checks the controller and confirms each transfer.
+It leaves the panel reset alone. Use `make bootimage` for these local stages.
+The console root and `run.bin` contain firmware and must stay private.
+No local firmware enters an open product archive.
+
 For `therm`, run `gauge` first and verify the ADC route and owner. A positive
 current indicates discharge. `-2730` means the thermistor is unavailable.
 The driver reads the battery without setting charging parameters. It has
@@ -116,11 +125,21 @@ no calibrated percentage estimate for this cell.
 
 ## Evidence and limits
 
-The earlier development build on this phone booted from USB, mounted
+On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
 `md0` and started the repository's PID 1. The 1080 × 2400 framebuffer
 used 4320 bytes per row. PMIC probes read the power key on channel 154,
 volume GPIO on 192 and WLED5 sink on 213. Register readback confirmed
 1702 → 1504 → 1702. Optical brightness was not measured.
+
+The one, two and seven-core trials reported the requested online CPU
+counts. The same short parallel workload took 801, 400 and 119 ms,
+respectively. The hottest TSENS reading in these trials was 40.9 °C.
+Each timed run returned to OEM fastboot on request.
+
+The `7fe627d4` gauge and thermistor trials read 4326–4342 mV and
+20–76 mA with USB present. Each of the three ADC5 samples read 33.8 °C.
+The gauge-only run reported the temperature as unavailable. These are
+short measurements with the phone plugged in.
 
 The CPU reported no address authentication feature. A successful console
 run establishes neither compatibility with the iOS 27.2 userland nor

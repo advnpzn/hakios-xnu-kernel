@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -21,7 +22,7 @@ import defconfig  # noqa: E402
 import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
-from configure import BENCH_CPUS, NAME, PRODUCT, STAGES, require, select, verify_mu  # noqa: E402
+from configure import BENCH_CPUS, NAME, PRODUCT, STAGES, TOUCH_STAGES, require, select, verify_mu  # noqa: E402
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
@@ -78,7 +79,7 @@ def read_package(profile, directory):
     require(board['loader']['fb_base'] == int(PRODUCT['framebuffer'], 0) and
             board['uefi']['header_version'] == PRODUCT['boot']['header_version'], 'wrong firmware layout')
     require('storage' not in board, 'diagnostics cannot include a writable partition')
-    require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150'} <= set(board['features']) and
+    require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150', 'touch-ft8756'} <= set(board['features']) and
             board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
             and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
     profile['features'] = board['features']
@@ -107,7 +108,7 @@ def check_headers(profile, path):
             '.features = ' + (features or '0') + ',' in records[0], 'wrong generated board row')
     require((path / 'platforms.h').read_text().count('&platform_' + NAME + ',') == 1, 'wrong platform count')
     config = (path / 'kconfig.h').read_text()
-    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
+    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
         require('#define CONFIG_' + setting + '\n' in config, f'expected CONFIG_{setting}')
 
 
@@ -199,7 +200,30 @@ def finish(dest, profile, files, cmdline, variant, archive):
                 bundle.write(dest / name, name)
 
 
+def touch_firmware(data):
+    """Check the vendor image's two lengths and complements before packing it."""
+    require(0x120 <= len(data) <= 0x40000, 'bad FT8756 firmware size')
+    code, check, constants, other = struct.unpack_from('>HH4xHH', data, 0x100)
+    require(code + check == constants + other == 0xffff and 0x120 <= 2 * code and
+            2 * (code + constants) <= len(data), 'invalid FT8756 firmware lengths')
+
+
+def console_root(env, dest, profile, board):
+    args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
+    with tempfile.TemporaryDirectory() as tmp:
+        if profile['stage'] in TOUCH_STAGES:
+            name = board['touch_spi']['firmware']
+            path = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / name
+            data = path.read_bytes()
+            touch_firmware(data)
+            (Path(tmp) / name).write_bytes(data)
+            args += ['--input', '--local-fw', tmp]
+        run(env, 'tools/qemu-root.sh', dest / 'console.apfs', *args, log=dest / 'root.log')
+
+
 def build(profile, options):
+    if profile['stage'] in TOUCH_STAGES and not options.headers_only:
+        require(options.uefi and not options.zip, 'local firmware requires make bootimage DEVICE=gram without --zip')
     base = options.out.resolve() / profile['stage']
     pkg = package_dir()
     env = environment(profile, pkg.parent)
@@ -223,8 +247,7 @@ def build(profile, options):
     files = ['loader.efi', 'usb.bin']
     if not options.loader_only:
         kernel = build_kernel(profile, dest, env)
-        extra = ['--bench'] if profile['stage'] in BENCH_CPUS else []
-        run(env, 'tools/qemu-root.sh', dest / 'console.apfs', *extra, log=dest / 'root.log')
+        console_root(env, dest, profile, board)
         payload(dest, 'run.bin', [('kernel', kernel), ('ramdisk', (dest / 'console.apfs').read_bytes()),
                                   ('cmdline', cmdline.encode() + b'\0')])
         files += ['kernel', 'console.apfs', 'run.bin']

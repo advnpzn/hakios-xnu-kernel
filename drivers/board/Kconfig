@@ -200,6 +200,14 @@ config TOUCH_FTS
 	help
 	  A FocalTech FT3658U on a serial engine as SPI (board/fts.c, the board's "touch-ft3658u").
 
+config TOUCH_FT8756
+	bool "FocalTech FT8756 on a tiled GPIO controller"
+	default y
+	select QCOM_TLMM
+	help
+	  The FT8756 on a powered panel with software SPI (board/ft8756.c).
+	  The flashless controller can load local vendor firmware from the RAM disk.
+
 config TOUCH_FT5X06
 	bool "FocalTech FT5x06-family touch screens on I2C"
 	default y

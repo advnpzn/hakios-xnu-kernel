@@ -8,9 +8,12 @@ PRODUCT = json.loads((HERE / 'product.json').read_text())
 NAME = PRODUCT['codename']
 HARDWARE = PRODUCT['hardware']
 BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
+TOUCH_STAGES = ('touch', 'touch_live')
 STAGES = {
     'first': (),
     'gauge': ('battery=1',),
+    'touch': ('touchscreen=1', 'battery=2'),
+    'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),
     'therm': ('battery=2',),
     'probe': ('buttons=1', 'backlight=1'),
     'light': ('backlight=2', 'bl_level=600'),

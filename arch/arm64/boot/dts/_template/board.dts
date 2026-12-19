@@ -30,6 +30,16 @@
 	// this board.
 	features = <>;
 
+	// touch-ft8756 uses tiled-pins in the SoC file. Wiring order is MISO, MOSI, clock, CS.
+	// touch-spi {
+		// pins = <0 1 2 3>;
+		// interrupt = <4>;
+		// reset = <5>;
+		// coordinates = <1080 2400>;
+		// max-frequency = <8000000>;
+		// firmware = "ft8756.bin";
+	// };
+
 	// For battery-pm6150, use the wired PM6150 peripherals (slave << 8 | peripheral).
 	// Confirm the ADC5 user channel and owner from the running arbiter.
 	// battery {

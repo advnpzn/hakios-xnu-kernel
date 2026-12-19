@@ -102,6 +102,7 @@ SOC_SCHEMA = {
     'adreno': {'gpu': (int, True), 'gmu': (int, True), 'gpucc': (int, True), 'cx_misc': (int, True), 'rscc': (int, True),
                'smmu': (int, True), 'pdc': (int, True), 'qfprom': (int, True), 'tsens': (int, False)},
     'pins': {'tlmm': (int, True)},
+    'tiled_pins': {'bases': ([int], True), 'gpio_tiles': ([int], True)},
     'smmu': {'apps': (int, True), 'audio_stream': ([int], False), 'wifi_stream': ([int], False),
              'camera_stream': ([int], False)},
     'camera': {'camcc': (int, True), 'ife': (int, True), 'csid': (int, True), 'csiphy': (int, True),
@@ -149,6 +150,8 @@ BOARD_SCHEMA = {
               'interrupt': (int, True), 'reset': (int, True), 'io_supply': (str, True), 'analog_supply': (str, False),
               'analog_enable': (int, False), 'vendor_pins': ([int], False), 'coordinates': ([int], False)},
     # a touch controller on two of the SoC's pins as I2C (board/ft5x06.c): nothing of a serial engine's
+    'touch_spi': {'pins': ([int], True), 'interrupt': (int, True), 'reset': (int, True),
+                  'coordinates': ([int], True), 'max_frequency': (int, True), 'firmware': (str, True)},
     'touch_i2c': {'sda': (int, True), 'scl': (int, True), 'interrupt': (int, True), 'reset': (int, True),
                   'address': (int, True), 'contacts': (int, True), 'coordinates': ([int], True),
                   'io_supply': (str, False), 'analog_supply': (str, False), 'analog_millivolts': (int, False),
@@ -197,6 +200,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
                  # for a part's supply, and give a device its addresses in the SMMU
                  'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
+                 'touch-ft8756': ('tiled_pins',),
                  'touch-ft5x06': ('pins',),      # (and rpmh, if its touch_i2c names a supply: feature_needs())
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
@@ -223,6 +227,7 @@ FEATURE_BOOTARGS = {
     'virtio': 'virtio_net=1, virtio_input=1',
     'touch-goodix': 'touchscreen=1',
     'touch-ft3658u': 'touchscreen=1',
+    'touch-ft8756': 'touchscreen=1',
     'touch-ft5x06': 'touchscreen=-1 looks; touchscreen=1',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
     'haptic-aw86927': 'haptic=N',
@@ -240,13 +245,13 @@ PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'imu', 'torch', 'came
 # ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
-                          'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
+                          'touch-ft3658u': 'touch', 'touch-ft5x06': 'touch_i2c', 'touch-ft8756': 'touch_spi', 'camera-sm7325': 'camera', 'imu-lsm6dso': 'imu',
                           'imu-bmi160': 'imu', 'bluetooth-wcn6750': 'bt_wcn6750', 'backlight-wled5': 'backlight',
                           'battery-pm6150': 'battery'}
 # ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('analog_supply',)}
 # the touch controllers' drivers, each a feature: a board has one controller (board/drivers.c starts one)
-TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft5x06')
+TOUCH_CHIPS = ('touch-goodix', 'touch-ft3658u', 'touch-ft5x06', 'touch-ft8756')
 # what a chip of the FT5x06 family can say (board/ft5x06_report.h): so many fingers, coordinates of 12 bits; and the
 # analog supply its data sheets allow, 2.6 to 3.6 V
 FT5X06_CONTACTS, FT5X06_COORDINATE_MAX, FT5X06_ANALOG_MV = 10, 0xfff, (2600, 3600)
@@ -620,6 +625,16 @@ def load_soc(path, problems):
         problems.add(shown(path), str(error))
         return None
     check_file(path, data, SOC_SCHEMA, problems)
+    tiled = data.get('tiled_pins')
+    if isinstance(tiled, dict):
+        bases, tiles = tiled.get('bases', []), tiled.get('gpio_tiles', [])
+        if 'pins' in data:
+            problems.add(shown(path), 'choose either tiled_pins or linear pins')
+        if not 1 <= len(bases) <= 4 or len(set(bases)) != len(bases) or any(
+                not 0 < base <= 0xfff00000 or base & 0xfffff for base in bases):
+            problems.add(shown(path), 'tiled_pins needs one to four distinct MiB-aligned tile bases')
+        if not 1 <= len(tiles) <= 256 or any(not 0 <= index <= len(bases) for index in tiles):
+            problems.add(shown(path), 'gpio_tiles needs one index per GPIO, 1 through the number of bases, 0 if absent')
     lpass = data.get('lpass')
     if isinstance(lpass, dict) and isinstance(lpass.get('swr_tx_pins'), list) and isinstance(lpass.get('swr_tx_slew'), list):
         pins, slew = lpass['swr_tx_pins'], lpass['swr_tx_slew']
@@ -801,6 +816,20 @@ def load(problems=None):
                 problems.add(f'{rel} [touch]', 'votes are five different bits of the vote register, 0 to 31')
             if touch['serial_engine'] == 0 or touch['serial_engine'] & 0xfff:
                 problems.add(f'{rel} [touch]', 'serial_engine is where the engine\'s registers are: a page\'s address, not 0')
+        if 'touch_spi' in data:
+            spi = data['touch_spi']
+            where = f'{rel} [touch_spi]'
+            wires = spi['pins'] + [spi['interrupt'], spi['reset']]
+            tiles = soc.get('tiled_pins', {}).get('gpio_tiles', [])
+            if len(wires) != 6 or len(set(wires)) != 6 or any(
+                    not 0 <= pin < min(len(tiles), 256) or not tiles[pin] for pin in wires):
+                problems.add(where, 'expected four SPI pins, interrupt and reset on distinct mapped GPIOs')
+            if len(spi['coordinates']) != 2 or any(not 2 <= size <= 4096 for size in spi['coordinates']):
+                problems.add(where, 'coordinates are the sensor width and height, each from 2 to 4096')
+            if not 1000000 <= spi['max_frequency'] <= 50000000:
+                problems.add(where, 'max_frequency must allow 1 MHz SPI')
+            if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,54}\.bin', spi['firmware']):
+                problems.add(where, 'firmware must be a simple .bin filename')
         wired = data.get('touch_i2c')
         if wired is not None:
             wires = [wired[key] for key in ('sda', 'scl', 'interrupt', 'reset')] + \
@@ -1129,6 +1158,19 @@ def table_text(socs, boards):
                     f'\t\t\t.gpu = {adreno["gpu"]:#010x}, .gmu = {adreno["gmu"]:#010x}, .gpucc = {adreno["gpucc"]:#010x},',
                     f'\t\t\t.cx_misc = {adreno["cx_misc"]:#010x}, .rscc = {adreno["rscc"]:#010x}, .smmu = {adreno["smmu"]:#010x},',
                     f'\t\t\t.pdc = {adreno["pdc"]:#010x}, .qfprom = {adreno["qfprom"]:#010x}, .tsens = {adreno.get("tsens", 0):#010x},',
+                    '\t\t},']
+        if 'tiled_pins' in soc:
+            tiled = soc['tiled_pins']
+            bases = ', '.join(f'{base:#010x}' for base in tiled['bases'])
+            tiles = ', '.join(map(str, tiled['gpio_tiles']))
+            out.append(f'\t\t.tiled_pins = {{ .bases = {{ {bases} }}, .gpio_tiles = {{ {tiles} }} }},')
+        if 'touch_spi' in board:
+            spi = board['touch_spi']
+            out += ['\t\t.touch_spi = {',
+                    '\t\t\t.pins = { ' + ', '.join(map(str, spi['pins'])) + ' },',
+                    f'\t\t\t.interrupt = {spi["interrupt"]}, .reset = {spi["reset"]},',
+                    '\t\t\t.coordinates = { ' + ', '.join(map(str, spi['coordinates'])) + ' },',
+                    f'\t\t\t.max_frequency = {spi["max_frequency"]}, .firmware = {c_string(spi["firmware"])},',
                     '\t\t},']
         pins = soc.get('pins')
         if pins:
@@ -1713,6 +1755,9 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
                  "the engine's clocks and votes, the bus's pins and the supplies are yours to fill in",
                  '(arch/arm64/boot/dts/_template/board.dts says where each is).'), 'touch',
                 [(key, wired[key]) for key in ('serial_engine', 'interrupt', 'reset', 'coordinates') if key in wired], commented=True)
+    if 'touch_spi' in board:
+        section(('For touch-ft8756, verify the panel and MISO, MOSI, CLK, CS order. Add a local firmware filename.',
+                 'Confirm each pad in tiled-pins of the SoC file.'), 'touch_spi', board['touch_spi'].items(), commented=True)
     dsp = board.get('adsp', {})
     if 'memory' in dsp:
         section(('The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with',

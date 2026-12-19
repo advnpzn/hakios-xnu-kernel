@@ -68,6 +68,7 @@ enum {
 	HAKIOS_HAS_BLUETOOTH_WCN6750 = 1u << 22, /* a WCN6750's Bluetooth on serial engine 7 of the first QUP, BT_EN on pin 85,
 	                                         * as redwood has it (board/bt_wcn6750.c, board/bt_host.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
+	HAKIOS_HAS_TOUCH_FT8756 = 1u << 25,   /* FocalTech FT8756 on software SPI */
 	HAKIOS_HAS_BATTERY_PM6150 = 1u << 24,  /* the local QG and optional ADC5 battery thermistor */
 	HAKIOS_HAS_BACKLIGHT_WLED5 = 1u << 23,  /* a PM6150L WLED5 driving an LCD, as backlight { } says */
 };
@@ -78,6 +79,22 @@ enum {
 	HAKIOS_BACKLIGHT_DCS  = 1,              /* MIPI DCS 0x51 through the SoC's DSI controller */
 	HAKIOS_BACKLIGHT_SOFT = 2,              /* the display driver darkens the picture */
 	HAKIOS_BACKLIGHT_WLED5 = 3,             /* PM6150L, running 12-bit modulator */
+};
+
+#define HAKIOS_TLMM_TILES 4
+#define HAKIOS_TLMM_GPIOS 256
+
+struct hakios_tiled_pins {
+	uint32_t bases[HAKIOS_TLMM_TILES];
+	uint8_t gpio_tiles[HAKIOS_TLMM_GPIOS];  /* one-based, zero if unknown */
+};
+
+struct hakios_touch_spi {
+	uint8_t pins[4];                        /* MISO, MOSI, CLK, CS */
+	uint8_t interrupt, reset;
+	uint16_t coordinates[2];
+	uint32_t max_frequency;
+	const char *firmware;
 };
 
 struct hakios_qg {
@@ -184,6 +201,8 @@ struct hakios_board {
 	struct {
 		uint32_t tlmm;                  /* where GPIO 0's registers are; GPIO n's are 0x1000 n further */
 	} pins;
+	struct hakios_tiled_pins tiled_pins;
+	struct hakios_touch_spi touch_spi;
 
 	/* the SMMU that stands between the SoC's devices and memory (soc: smmu { }); the GPU has its own (adreno { }) */
 	struct {

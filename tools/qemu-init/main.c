@@ -499,6 +499,11 @@ start_with_stack(long *stack)
 	run(bench);
 #endif
 	say("a shell on the console: help lists what it can do\n");
+#ifdef CONSOLE_START_INPUT
+	char input[] = "input 32";
+	say("Touch test: tap or swipe the screen.\n");
+	run(input);
+#endif
 	for (;;) {
 		say("# ");
 		long got = syscall6(SYS_read, console, (long)text, sizeof(text) - 1, 0, 0, 0);

@@ -46,6 +46,12 @@ touch_controller_init(void)
 		} else {
 			hakios_say("touch: this board's FocalTech FT3658U has no driver in this kernel (CONFIG_TOUCH_FTS)\n");
 		}
+	} else if (hakios_board_has(HAKIOS_HAS_TOUCH_FT8756)) {
+		if (CONFIG_TOUCH_FT8756) {
+			hakios_ft8756_init();
+		} else {
+			hakios_say("touch: this board's FT8756 has no driver in this kernel (CONFIG_TOUCH_FT8756)\n");
+		}
 	} else if (hakios_board_has(HAKIOS_HAS_TOUCH_FT5X06)) {
 		if (CONFIG_TOUCH_FT5X06) {
 			hakios_ft5x06_init();
