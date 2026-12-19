@@ -88,9 +88,8 @@ def reg_named(node, name):
     return address or None
 
 
-def cpufreq_block(node, compatible):
-    """[cpufreq] of a cpufreq-hw node, but its groups' cores: the layout (EPSS, or the OSM's before it), the first
-    group's block and the blocks' size, and each group's address where they are not one size apart (an SM8150's)"""
+def reg_ranges(node):
+    """The (base, size) pairs in reg, in the order of reg-names when present."""
     reg = cells(node.props.get('reg'))
     # an address and a size of as many cells as the parent says (2 and 2 unless said, as a SoC node of an arm64 tree)
     parent = node.parent
@@ -110,7 +109,25 @@ def cpufreq_block(node, compatible):
             value = value << 32 | word
         return value
     step = address + sizes
-    blocks = [(number(reg[i * step:i * step + address]), number(reg[i * step + address:(i + 1) * step])) for i in range(count)]
+    return [(number(reg[i * step:i * step + address]), number(reg[i * step + address:(i + 1) * step])) for i in range(count)]
+
+
+def cpufreq_block(node, compatible):
+    """[cpufreq] of a cpufreq-hw node, but its groups' cores: the layout (EPSS, or the OSM's before it), the first
+    group's block and the blocks' size, and each group's address where they are not one size apart (an SM8150's)"""
+    blocks = reg_ranges(node)
+    if not blocks:
+        return None
+    if 'qcom,clk-cpu-osm-atoll' in compatible:
+        # Atoll's CPU clock also exposes L3. Select only its two named CPU
+        # resources, in cluster order, before deciding the size and spacing.
+        names = strings(node.props.get('reg-names'))
+        wanted = ('osm_pwrcl_base', 'osm_perfcl_base')
+        if len(names) != len(blocks) or any(names.count(name) != 1 for name in wanted):
+            return None
+        blocks = [blocks[names.index(name)] for name in wanted]
+        if any(not base or not size for base, size in blocks) or blocks[0][0] == blocks[1][0]:
+            return None
     bases, size = [base for base, _ in blocks], min(size for _, size in blocks)
     entry = {'epss': bases[0], 'epss_domain_size': size}
     if not any('epss' in c for c in compatible):
@@ -320,6 +337,35 @@ def compatibles(text):
     return found
 
 
+def sde_intf1(node):
+    """Some SDE trees give INTF1 as an offset in mdp_phys, instead of its own reg."""
+    offsets = cells(node.props.get('qcom,sde-intf-off'))
+    kinds = strings(node.props.get('qcom,sde-intf-type'))
+    names = strings(node.props.get('reg-names'))
+    if len(offsets) != len(kinds) or len(kinds) < 2 or kinds[1] != 'dsi' or names.count('mdp_phys') != 1:
+        return None
+    ranges = reg_ranges(node)
+    if not ranges or len(ranges) != len(names):
+        return None
+    base, size = ranges[names.index('mdp_phys')]
+    offset = offsets[1]
+    if base and offset % 4 == 0 and offset + 4 <= size:
+        return base + offset
+    return None
+
+
+def pon_priority(node):
+    """Prefer a controller wired to the power key over an empty companion PMIC's PON."""
+    if node is None:
+        return -1
+    if any(cells(child.props.get('linux,code')) == [0x74] and strings(child.props.get('status')) != ['disabled']
+           for child in node.children):
+        return 3                        # KEY_POWER
+    if 'kpdpwr' in strings(node.props.get('interrupt-names')):
+        return 2
+    return int('qcom,system-reset' in node.props)
+
+
 def from_dts(text, panel=None):
     """What a device tree says of a board, and what it leaves open. Returns (soc_values, board_values, notes)."""
     tree = parse_dts(text)
@@ -354,6 +400,10 @@ def from_dts(text, panel=None):
             soc.setdefault('display', {})['dsi0'] = reg_named(node, 'dsi_ctrl')
         if reg_named(node, 'mdp_intf_base') and node.props.get('cell-index', '<0>').strip() in ('<0>', '<0x00>', '<0x0>'):
             soc.setdefault('display', {})['intf1'] = reg_named(node, 'mdp_intf_base')
+        if 'qcom,sde-kms' in compatible and strings(node.props.get('status')) != ['disabled']:
+            intf1 = sde_intf1(node)
+            if intf1:
+                soc.setdefault('display', {}).setdefault('intf1', intf1)
         if reg_named(node, 'tsens_tm_physical'):
             tsens.append(reg_named(node, 'tsens_tm_physical'))
         elif 'qcom,tsens-v2' in compatible and first_reg(node):
@@ -361,7 +411,8 @@ def from_dts(text, panel=None):
             tsens.append(first_reg(node))
         # the cores' frequency block: Linux's "qcom,cpufreq-epss" and "qcom,cpufreq-hw" (with or without the chip's name
         # before), the vendor's "qcom,cpufreq-hw-epss" and "qcom,cpufreq-hw"; not the vendor's "...-debug" beside it
-        if any(re.fullmatch(r'qcom,([a-z0-9]+-)?cpufreq-(epss|hw|hw-epss)', c) for c in compatible):
+        if ('qcom,clk-cpu-osm-atoll' in compatible and strings(node.props.get('status')) != ['disabled']
+                or any(re.fullmatch(r'qcom,([a-z0-9]+-)?cpufreq-(epss|hw|hw-epss)', c) for c in compatible)):
             entry = cpufreq_block(node, compatible)
             if entry:
                 soc['cpufreq'] = entry
@@ -369,7 +420,11 @@ def from_dts(text, panel=None):
             soc.setdefault('clocks', {})['dispcc'] = unit_address(node)
         if any(re.fullmatch(r'qcom,.*-gcc(-.*)?|qcom,gcc-.*', c) for c in compatible) and unit_address(node):
             soc.setdefault('clocks', {})['gcc'] = unit_address(node)
-        if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) and 'gpio-controller' in node.props:
+        if 'qcom,atoll-pinctrl' in compatible and 'gpio-controller' in node.props:
+            # pinctrl-atoll.c assigns a tile per GPIO. The second resource is spi_cfg.
+            notes.append('Atoll TLMM uses west, north and south tiles. Do not use a linear pins { } block.')
+        elif any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) and not c.endswith('lpi-pinctrl')
+                 for c in compatible) and 'gpio-controller' in node.props:
             reg = cells(node.props.get('reg'))
             tiles = [name for name in strings(node.props.get('reg-names')) if name in ('north', 'south', 'east', 'west', 'center')]
             if tiles:
@@ -561,7 +616,7 @@ def from_dts(text, panel=None):
             # the power-on block of the PMIC with the keys: power on KPDPWR_N, volume down on RESIN_N. The vendor's
             # qcom,qpnp-power-on, Linux's qcom,pm8998-pon and the like (a PMK8350's at its HLOS half, its unit address)
             slave, pmic = pmic_of(node)
-            if slave is not None:
+            if slave is not None and pon_priority(node) > pon_priority(uses.get('pon')):
                 keys.update(pon=slave << 8 | unit_address(node) >> 8, pon_name=f"the {pmic}'s power-on block")
                 uses['pon'] = node
         if not clock and strings(node.props.get('status')) != ['disabled']:

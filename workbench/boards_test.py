@@ -1412,6 +1412,64 @@ class Generate(Sandbox):
 
 
 class DeviceTree(Sandbox):
+    def test_atoll_tiled_pins_and_audio_subsystem_are_not_a_linear_gpio_bank(self):
+        blocks = [
+            'pinctrl@3400000 { compatible = "qcom,atoll-pinctrl"; gpio-controller; '
+            'reg = <0x3400000 0x989000 0x17c000f0 0x60>; reg-names = "pinctrl", "spi_cfg"; };',
+            'lpi_pinctrl@627c0000 { compatible = "qcom,lpi-pinctrl"; gpio-controller; reg = <0x627c0000 0>; };']
+        for order in [blocks, blocks[::-1]]:
+            soc, _, notes = devicetree.from_dts('/ { soc { ' + ' '.join(order) + ' }; };')
+            self.assertNotIn('pins', soc)
+            self.assertTrue(any('tiles' in note for note in notes))
+
+    def test_power_key_wins_over_companion_pon_in_both_orders(self):
+        pmics = [
+            'qcom,pm6150@0 { compatible = "qcom,spmi-pmic"; reg = <0 0>; '
+            'qcom,power-on@800 { compatible = "qcom,qpnp-power-on"; qcom,system-reset; '
+            'qcom,pon_1 { linux,code = <0x74>; }; }; };',
+            'qcom,pm6150l@4 { compatible = "qcom,spmi-pmic"; reg = <4 0>; '
+            'qcom,power-on@800 { compatible = "qcom,qpnp-power-on"; }; };']
+        for order in [pmics, pmics[::-1]]:
+            _, board, _ = devicetree.from_dts('/ { soc { ' + ' '.join(order) + ' }; };')
+            self.assertEqual(board['buttons']['pon'], 0x008)
+
+    def test_atoll_uses_cpu_domains_after_l3_and_sde_dsi_offset(self):
+        soc, _, _ = devicetree.from_dts('/ { soc { '
+            'qcom,cpucc@18321000 { compatible = "qcom,clk-cpu-osm-atoll"; '
+            'reg = <0x18321000 0x1400 0x18323000 0x1400 0x18325800 0x1400>; '
+            'reg-names = "osm_l3_base", "osm_pwrcl_base", "osm_perfcl_base"; }; '
+            'mdp@ae00000 { compatible = "qcom,sde-kms"; reg = <0xae00000 0x84208>; '
+            'reg-names = "mdp_phys"; qcom,sde-intf-off = <0x6b000 0x6b800>; '
+            'qcom,sde-intf-type = "dp", "dsi"; }; }; };')
+        self.assertEqual(soc['cpufreq'], {'block': 'osm', 'epss': 0x18323000, 'epss_domain_size': 0x1400,
+                                          'domains': [0x18323000, 0x18325800]})
+        self.assertEqual(soc['display']['intf1'], 0xae6b800)
+
+    def test_atoll_uses_named_domains_even_if_l3_is_smaller_or_last(self):
+        source = ('/ { soc { #address-cells = <2>; #size-cells = <1>; clock@1000 { '
+                  'compatible = "qcom,clk-cpu-osm-atoll"; '
+                  'reg = <0 0x5000 0x1000 0 0x4000 0x1000 0 0x1000 0x800>; '
+                  'reg-names = "osm_perfcl_base", "osm_pwrcl_base", "osm_l3_base"; }; }; };')
+        soc = devicetree.from_dts(source)[0]
+        self.assertEqual(soc['cpufreq'], {'block': 'osm', 'epss': 0x4000, 'epss_domain_size': 0x1000})
+        for bad in [source.replace('osm_pwrcl_base', 'osm_perfcl_base'), source.replace('0x5000', '0x4000'),
+                    source.replace('0x5000', '0'), source.replace('clock@1000 {', 'clock@1000 { status = "disabled";')]:
+            self.assertNotIn('cpufreq', devicetree.from_dts(bad)[0])
+
+    def test_sde_offsets_do_not_replace_an_explicit_interface_or_escape_the_region(self):
+        node = ('mdp@8000 { compatible = "qcom,sde-kms"; reg = <0x8000 0x2000>; reg-names = "mdp_phys"; '
+                'qcom,sde-intf-off = <0x400 0x800>; qcom,sde-intf-type = "dp", "dsi"; };')
+        interface = 'intf@c000 { reg = <0xc000 0x1000>; reg-names = "mdp_intf_base"; };'
+
+        def display(nodes):
+            return devicetree.from_dts('/ { soc { ' + nodes + ' }; };')[0].get('display', {})
+        self.assertEqual(display(node)['intf1'], 0x8800)
+        for pair in [node + interface, interface + node]:
+            self.assertEqual(display(pair)['intf1'], 0xc000)
+        for bad in [node.replace('0x800>', '0x2000>'), node.replace('0x800>', '0x801>'),
+                    node.replace(', "dsi"', ''), node.replace('"dsi"', '"dp"')]:
+            self.assertNotIn('intf1', display(bad))
+
     def test_the_frequency_blocks_layout_is_read(self):
         def found(node):
             soc, _, _ = devicetree.from_dts('/ {\n' + node + '\n};\n')
