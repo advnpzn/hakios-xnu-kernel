@@ -1,20 +1,6 @@
 /* Part of the loader (included by loader.c, not compiled alone): ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered. */
 /* Qualcomm's UEFI sometimes exposes raw Block I/O but omits EFI_PARTITION_INFO_PROTOCOL.
  * Read GPT directly in that case; this is read-only and keeps the same partition bounds. */
-static uint32_t
-block_gpt_crc32(const uint8_t *p, uint64_t n)
-{
-	uint32_t crc = ~0u;
-
-	for (uint64_t i = 0; i < n; i++) {
-		crc ^= p[i];
-		for (unsigned b = 0; b < 8; b++) {
-			crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
-		}
-	}
-	return ~crc;
-}
-
 static uint64_t
 block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 {
@@ -40,7 +26,7 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 		return 0;
 	}
 	*(uint32_t *)(header + 16) = 0;
-	if (block_gpt_crc32(header, header_size) != saved_crc) {
+	if (ufs_crc32(header, header_size) != saved_crc) {
 		print("ufs: unit GPT header CRC failed; refusing its partitions\n");
 		return 0;
 	}
@@ -51,7 +37,7 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 	}
 	read = (bytes + bs - 1) / bs * bs;
 	if (EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, entries_lba, read, block_buffer)) ||
-	    block_gpt_crc32(block_buffer, bytes) != entries_crc) {
+	    ufs_crc32(block_buffer, bytes) != entries_crc) {
 		print("ufs: unit GPT table CRC failed; refusing its partitions\n");
 		return 0;
 	}

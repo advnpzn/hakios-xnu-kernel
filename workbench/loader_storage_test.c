@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "src/ufs_crc32.h"
 
 struct platform {
 	uint64_t fb_base, io_base, io_size, qcom_restart_reason;
@@ -67,13 +68,27 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		puts("arguments layout");
+		puts("arguments layout crc32");
 		return 0;
 	}
 	if (str_eq(argv[1], "cmdline") && argc == 3) {
 		return ram_storage_args(argv[2]) ? 0 : 1;
 	}
-	if (str_eq(argv[1], "arguments")) {
+	if (str_eq(argv[1], "crc32")) {
+		uint8_t sample[4096 + 8];
+		for (unsigned i = 0; i < sizeof(sample); ++i) sample[i] = (uint8_t)(i * 17u + (i >> 3));
+		for (int hw = 0; hw <= 1; hw++) {
+			EXPECT(ufs_crc32_bytes((const uint8_t *)"123456789", 9, hw) == 0xcbf43926u);
+			EXPECT(ufs_crc32_bytes(NULL, 0, hw) == 0);
+		}
+		for (unsigned skip = 0; skip < 8; ++skip) {
+			const uint8_t *p = sample + skip;
+			for (unsigned n = 0; n <= 32; ++n) {
+				EXPECT(ufs_crc32_bytes(p, n, 1) == ufs_crc32_bytes(p, n, 0));
+				EXPECT(ufs_crc32_bytes(p, 4096 - n, 1) == ufs_crc32_bytes(p, 4096 - n, 0));
+			}
+		}
+	} else if (str_eq(argv[1], "arguments")) {
 #define DISK "rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=1"
 #ifdef RAM_STORAGE_METAL
 #define SERVICES " battery=2 thermal=1 loader_return_after=360 hakios_watchdog=120 hakios_driverkit=1 systrace=0" \

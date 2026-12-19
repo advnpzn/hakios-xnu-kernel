@@ -98,19 +98,18 @@ ufs_hash_partition(efi_block_io *bio, const char *name, uint64_t bytes)
 	    (READ_SYSREG(CNTVCT_EL0) - started) * 1000 / READ_SYSREG(CNTFRQ_EL0));
 }
 
-/* CRC-32 as GPT uses it (IEEE 802.3, reflected, 0xedb88320) */
+#include "ufs_crc32.h"
+
+static int
+ufs_crc32_hw(void)
+{
+	return ((READ_SYSREG(ID_AA64ISAR0_EL1) >> 16) & 15u) == 1;
+}
+
 static uint32_t
 ufs_crc32(const uint8_t *p, uint64_t n)
 {
-	uint32_t c = 0xffffffffu;
-
-	for (uint64_t i = 0; i < n; i++) {
-		c ^= p[i];
-		for (int k = 0; k < 8; k++) {
-			c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1)));
-		}
-	}
-	return ~c;
+	return ufs_crc32_bytes(p, n, ufs_crc32_hw());
 }
 
 /*
