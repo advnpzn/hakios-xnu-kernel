@@ -178,7 +178,8 @@ BOARD_SCHEMA = {
              'dsp_memory_size': (int, False), 'pins': ([int], False), 'supplies': ([str], False)},
     'storage': {'type_guid': (str, True), 'unique_guid': (str, True), 'first_lba': (U64, True), 'last_lba': (U64, True),
                 'write_first': (U64, True)},
-    'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False)},
+    'loader': {'fb_base': (U64, False), 'log_other_cpu': (bool, False), 'uefi_charger': (bool, False),
+               'qcom_restart_reason': (U64, False)},
     'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
@@ -910,6 +911,13 @@ def load(problems=None):
             elif soc['platform'].get('io_base') == 0:
                 problems.add(rel, 'soc.dtsi [platform]: io_base must not be 0 (XNU then takes the '
                                   'machine for one without a SoC)')
+            elif 'qcom_restart_reason' in data['loader']:
+                address = data['loader']['qcom_restart_reason']
+                start, size = soc['platform']['io_base'], soc['platform']['io_size']
+                if not data['loader'].get('fb_base'):
+                    problems.add(rel, '[loader] qcom_restart_reason needs fb_base')
+                if address % 4 or not start <= address <= start + size - 4:
+                    problems.add(rel, '[loader] qcom_restart_reason needs one aligned word in the I/O window')
         cores = soc.get('platform', {}).get('cores')
         if isinstance(cores, int) and not 1 <= cores <= 8:
             # (the loader keeps a table of eight cores' MPIDRs, arch/arm64/boot/src/run.c, and HAKIOS's boards have eight)
@@ -1312,6 +1320,8 @@ def platforms_text(socs, boards):
                    f'.timeout_scale = {platform.get("timeout_scale", 0)}',
                    f'.small_cores = {platform.get("small_cores", 0):#x}',
                    f'.fb_base = {loader.get("fb_base", 0):#010x}']
+        if 'qcom_restart_reason' in loader:
+            fields.append(f'.qcom_restart_reason = {loader["qcom_restart_reason"]:#010x}')
         own = board.get('storage')
         if own:
             fields.append(f'.own = {{ .type = {c_guid(own["type_guid"])}, .unique = {c_guid(own["unique_guid"])},\n'

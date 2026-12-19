@@ -450,6 +450,9 @@ class Check(Sandbox):
             (self.board, '\tloader {', '\tboot {\n\t\tfastboot-product = "phone";\n\t\tcpus = <8>;\n\t\tbootargs = "gpu=0", "cpus=8", "gpu=1";\n\t};\n\tloader {',
              'bootargs: "gpu" is there twice'),
             (self.soc, 'io-base = <0x400000>;', 'io-base = <0>;', 'io-base must not be 0'),
+            (self.board, '\tloader {', '\tloader {\n\t\tqcom-restart-reason = <0x400001>;', 'one aligned word'),
+            (self.board, '\tloader {', '\tloader {\n\t\tqcom-restart-reason = <0x40000000>;', 'one aligned word'),
+            (self.board, 'fb-base = <0xe1000000>;', 'qcom-restart-reason = <0x400000>;', 'needs fb-base'),
             (self.board, '"cpufreq-epss"', '"cpufreq-epss", "display-scan"', 'feature "display-scan" needs intf1'),
             (self.board, '"cpufreq-epss";\n\tbacklight {\n\t\ttype = "dcs";\n\t\tpanel-mode = "command";',
              '"display-scan";\n\tbacklight {\n\t\ttype = "dcs";\n\t\tpanel-mode = "video";', 'needs intf1 in display { }'),   # (a video panel's readout is followed too: what it needs is the SoC's interface)
@@ -1419,6 +1422,9 @@ class Generate(Sandbox):
         listed = text[text.index('platforms[] = {'):]
         self.assertIn('&platform_phone,', listed)
         self.assertNotIn('&platform_emu,', listed)
+        self.assertNotIn('.qcom_restart_reason', text)
+        self.board('\tloader {', '\tloader {\n\t\tqcom-restart-reason = <0x3ffffffc>;')
+        self.assertEqual(boards.platforms_text(*boards.load()).count('.qcom_restart_reason = 0x3ffffffc,'), 1)
 
     def test_user_space_gets_what_it_is_told_of_each_board(self):
         text = boards.user_boards_text(*boards.load())

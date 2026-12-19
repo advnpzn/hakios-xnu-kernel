@@ -4,9 +4,9 @@
 #include <string.h>
 
 struct platform {
-	uint64_t fb_base;
+	uint64_t fb_base, io_base, io_size, qcom_restart_reason;
 };
-static const struct platform selected = { 0x12340000 };
+static struct platform selected = { 0x12340000, 0x4000, 0x1000, 0 };
 #define LOADER_RAM_ONLY 1
 #define RAM_PLATFORM selected
 #define RAM_WIDTH 1200
@@ -30,7 +30,7 @@ main(int argc, char **argv)
 	struct platform other = selected;
 
 	if (argc < 2) {
-		puts("commands display");
+		puts("commands display restart");
 		return 0;
 	}
 	if (str_eq(argv[1], "commands")) {
@@ -45,6 +45,24 @@ main(int argc, char **argv)
 				CHECK(!ram_command(never[i], busy));
 			}
 		}
+	} else if (str_eq(argv[1], "restart")) {
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		selected.qcom_restart_reason = 0x4ffc;
+		CHECK(ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		other = selected;
+		CHECK(!ram_reboot_word(&other, selected.fb_base, 1200, 1920, 4864));
+		CHECK(!ram_reboot_word(NULL, selected.fb_base, 1200, 1920, 4864));
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4800));
+		selected.qcom_restart_reason = 0x5000;
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		selected.qcom_restart_reason = 0x3ffc;
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		selected.qcom_restart_reason = 0x4001;
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		selected.qcom_restart_reason = 0x4000;
+		CHECK(ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
+		selected.io_size = 3;
+		CHECK(!ram_reboot_word(&selected, selected.fb_base, 1200, 1920, 4864));
 	} else if (str_eq(argv[1], "display")) {
 		CHECK(str_eq(RAM_NAME(RAM_SELECTION), "some_model_panel"));
 		CHECK(ram_display_matches(&selected, selected.fb_base, 1200, 1920, 4864));

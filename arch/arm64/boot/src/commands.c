@@ -407,6 +407,15 @@ fb_command(char *cmd)
 
 			fb_reply("OKAY", "");
 			BS->stall(200000);
+#ifdef LOADER_RAM_ONLY
+			/* Some UEFI ports map every platform reset to a cold reset. Qualcomm's
+			 * msm-poweroff.c also records the bootloader request in an IMEM word.
+			 * The address comes only from the selected board, never over USB. */
+			if (ram_reboot_word(PLAT, SCREEN.base, SCREEN.width, SCREEN.height, SCREEN.stride)) {
+				*(volatile uint32_t *)(uintptr_t)PLAT->qcom_restart_reason = 0x77665500;
+				__asm__ volatile("dsb sy" ::: "memory");
+			}
+#endif
 			ST->rt->reset_system(3 /* EfiResetPlatformSpecific */, 0, sizeof(data), &data);
 			ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
 		} else if (starts_with(cmd, "reboot") || starts_with(cmd, "oem reboot")) {

@@ -288,6 +288,8 @@
 	// loader {
 		// fb-base = <0xE1000000>;      // what the loader prints at start: "display W x H at ..." (Documentation/porting.md,
 		//                              // step 3). Only the emulator's board goes without.
+		// qcom-restart-reason = <...>; // Optional IMEM word from qcom,msm-imem-restart_reason. Only for RAM
+		//                              // diagnostics on UEFI ports that ignore the Qualcomm reset parameter.
 		// log-other-cpu;               // keep notes in the log partition while a kernel starts on another core
 		// uefi-charger;                // the firmware has Qualcomm's charger protocols: the loader reads the battery
 		//                              // through them and hands it to the kernel (feature "battery-uefi")

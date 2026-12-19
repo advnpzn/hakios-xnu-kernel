@@ -16,6 +16,17 @@ ram_display_matches(const struct platform *platform, uint64_t base, uint32_t w, 
 }
 
 static int
+ram_reboot_word(const struct platform *platform, uint64_t base, uint32_t w, uint32_t h, uint32_t stride)
+{
+	if (!ram_display_matches(platform, base, w, h, stride)) {
+		return 0;
+	}
+	uint64_t addr = platform->qcom_restart_reason;
+	return addr && !(addr & 3) && addr >= platform->io_base && platform->io_size >= 4 &&
+	       addr - platform->io_base <= platform->io_size - 4;
+}
+
+static int
 ram_command(const char *cmd, int busy)
 {
 	/* Use exact names even where the standard dispatcher accepts prefixes. */
