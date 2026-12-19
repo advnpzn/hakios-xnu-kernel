@@ -161,7 +161,6 @@ struct dmi_system_id {
  */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
-#pragma GCC diagnostic ignored "-Wdiscarded-qualifiers"
 #define printf		lx_base_printf
 #define log		lx_base_log
 #define explicit_bzero	lx_base_explicit_bzero

@@ -466,7 +466,8 @@ word_lock(volatile uintptr_t *word)
 			lx_os_unlock();
 			lx_os_panic("lx: a lock taken twice by the thread that has it");
 		}
-		lx_os_sleep(word, SLICE_NS);
+		/* The wait channel uses the address only, never the lock's contents. */
+		lx_os_sleep((const void *)word, SLICE_NS);
 	}
 	*word = self;
 	lx_os_unlock();
@@ -477,7 +478,7 @@ word_unlock(volatile uintptr_t *word)
 {
 	lx_os_lock();
 	*word = 0;
-	lx_os_wakeup(word);
+	lx_os_wakeup((const void *)word);
 	lx_os_unlock();
 }
 
