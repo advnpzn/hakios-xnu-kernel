@@ -473,7 +473,7 @@ bool dropUnreadScratch(nir_shader* nir) {
 // offsets and weights into scratch and reads three of them back each turn of its loop, the texture coordinates waiting
 // on them: 3.1-5.3 ms for 77x184 to 184x125 pixels on the phone, iconservicesagent's icons blocking the window server's
 // frames behind them on the GPU. Every access must be one dwords can serve: 32-bit components at a 4-byte alignment,
-// 64-bit ones as two dwords, an 8- or 16-bit scalar inside one dword (a store read, merged and written back); else the
+// 64-bit ones as two dwords, each 8- or 16-bit component inside one dword (a store read, merged and written back); else the
 // scratch is left as it is. ARCTURUS_ENGINE_KEEP_SCRATCH=1: never (a bisect).
 bool scratchToLocal(nir_shader* nir) {
     if (nir->scratch_size == 0 || nir->scratch_size > 256 || getenv("ARCTURUS_ENGINE_KEEP_SCRATCH") != nullptr) return false;
@@ -490,12 +490,10 @@ bool scratchToLocal(nir_shader* nir) {
                 if (!load && !store) continue;
                 if (impl != entry) ok = false;
                 const unsigned bits = load ? in->def.bit_size : in->src[0].ssa->bit_size;
-                const unsigned comps = load ? in->def.num_components : in->src[0].ssa->num_components;
                 const unsigned align = nir_intrinsic_align(in);
                 if (bits == 32 || bits == 64) ok = ok && align >= 4;
-                else if (bits == 16) ok = ok && comps == 1 && align >= 2;
-                else if (bits == 8) ok = ok && comps == 1;
-                else ok = false;
+                else if (bits == 16) ok = ok && align >= 2;
+                else if (bits != 8) ok = false;
                 uses.push_back(in);
             }
         }
@@ -513,6 +511,13 @@ bool scratchToLocal(nir_shader* nir) {
         auto at = [&](nir_def* index) { return nir_build_deref_array(&b, nir_build_deref_var(&b, var), index); };
         const unsigned bits = load ? in->def.bit_size : in->src[0].ssa->bit_size;
         const unsigned comps = load ? in->def.num_components : in->src[0].ssa->num_components;
+        // A packed vector may span words. Take the word and shift from the
+        // component's byte address, including any lanes skipped by the mask.
+        auto packed = [&](unsigned c, nir_def*& shift) {
+            nir_def* lane = c ? nir_iadd_imm(&b, off, c * (bits / 8)) : off;
+            shift = nir_imul_imm(&b, nir_iand_imm(&b, lane, 3), 8);
+            return at(nir_ushr_imm(&b, lane, 2));
+        };
         if (load) {
             nir_def* got[NIR_MAX_VEC_COMPONENTS];
             for (unsigned c = 0; c < comps; c++) {
@@ -523,8 +528,8 @@ bool scratchToLocal(nir_shader* nir) {
                     nir_def* hi = nir_load_deref(&b, at(nir_iadd_imm(&b, word, 2 * c + 1)));
                     got[c] = nir_pack_64_2x32_split(&b, lo, hi);
                 } else {
-                    nir_def* w = nir_load_deref(&b, at(word));
-                    nir_def* shift = nir_imul_imm(&b, nir_iand_imm(&b, off, 3), 8);
+                    nir_def* shift;
+                    nir_def* w = nir_load_deref(&b, packed(c, shift));
                     got[c] = nir_u2uN(&b, nir_ushr(&b, w, shift), bits);
                 }
             }
@@ -541,8 +546,8 @@ bool scratchToLocal(nir_shader* nir) {
                     nir_store_deref(&b, at(nir_iadd_imm(&b, word, 2 * c)), nir_unpack_64_2x32_split_x(&b, v), 1);
                     nir_store_deref(&b, at(nir_iadd_imm(&b, word, 2 * c + 1)), nir_unpack_64_2x32_split_y(&b, v), 1);
                 } else {
-                    nir_deref_instr* d = at(word);
-                    nir_def* shift = nir_imul_imm(&b, nir_iand_imm(&b, off, 3), 8);
+                    nir_def* shift;
+                    nir_deref_instr* d = packed(c, shift);
                     nir_def* keep = nir_inot(&b, nir_ishl(&b, nir_imm_int(&b, int((1u << bits) - 1)), shift));
                     nir_def* w = nir_iand(&b, nir_load_deref(&b, d), keep);
                     nir_store_deref(&b, d, nir_ior(&b, w, nir_ishl(&b, nir_u2u32(&b, v), shift)), 1);
