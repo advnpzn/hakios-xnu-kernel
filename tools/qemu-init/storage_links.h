@@ -5,7 +5,7 @@ static int
 restore_prefix(char *first, const char *second)
 {
 	static const char a[] = "/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex";
-	static const char b[] = "/System/Library/Frameworks/IdentityLookup.framework/IdentityLookup";
+	static const char b[] = "/System/Library/Frameworks/CoreTelephony.framework";
 	static const char root[] = "/rootfs";
 	size_t n = length(first), m = length(second);
 	if (n <= sizeof(a) || m <= sizeof(b)) return 0;
@@ -43,7 +43,7 @@ static int
 legacy_system_links(void)
 {
 	const char *a = "/System/Library/LocationBundles/MercuryPosterExtension.appex";
-	const char *b = "/usr/lib/swift/libswiftIdentityLookup.dylib";
+	const char *b = "/System/Library/LocationBundles/CoreTelephony.framework";
 	char first[512], second[512];
 	long n = syscall6(SYS_readlink, (long)a, (long)first, sizeof(first), 0, 0, 0);
 	long m = syscall6(SYS_readlink, (long)b, (long)second, sizeof(second), 0, 0, 0);
@@ -62,8 +62,13 @@ legacy_system_links(void)
 		}
 		first[i] = c;
 	}
-	if (!set("kern.apfs_synthetic", first) || !open_probe(a, O_DIRECTORY) || !open_probe(b, 0)) return 0;
-	say("storage: legacy System aliases verified through location and Swift links\n");
+	if (!set("kern.apfs_synthetic", first)) return 0;
+	if (!open_probe("/System/Library/LocationBundles/MercuryPosterExtension.appex/Info.plist", 0) ||
+	    !open_probe("/System/Library/LocationBundles/CoreTelephony.framework/Info.plist", 0)) {
+		say("storage: legacy LocationBundles probe failed\n");
+		return 0;
+	}
+	say("storage: legacy System aliases verified through two LocationBundles\n");
 	return 1;
 }
 

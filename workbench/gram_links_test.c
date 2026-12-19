@@ -16,10 +16,10 @@ enum { SYS_close, SYS_open, SYS_readlink, SYS_symlink, SYS_rename, SYS_unlink };
 #define HOME "/home/"
 #define EXTRACT HOME "build/project/ios27/rootfs"
 #define LOCATION "/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"
-#define SWIFT "/System/Library/Frameworks/IdentityLookup.framework/IdentityLookup"
+#define TELEPHONY "/System/Library/Frameworks/CoreTelephony.framework"
 #define TZ "/usr/share/zoneinfo"
 #define DB TZ ".default"
-static const char *first = EXTRACT LOCATION, *second = EXTRACT SWIFT;
+static const char *first = EXTRACT LOCATION, *second = EXTRACT TELEPHONY;
 static const char *system_target = "var/db/timezone/zoneinfo", *data_target = TZ;
 static int aliases, replacements, pending, fail_rename;
 static int set(const char *name, const char *arg)
@@ -43,7 +43,7 @@ static long syscall6(long nr, long a, long b, long c, long d, long e, long f)
 	if (nr == SYS_readlink) {
 		const char *link = same(path, TZ) ? system_target :
 		    same(path, VAR "/db/timezone/zoneinfo") ? data_target :
-		    strstr(path, "LocationBundles") ? first : second;
+		    strstr(path, "MercuryPosterExtension") ? first : second;
 		if (!link) return -22;
 		assert((long)length(link) < c);
 		memcpy((char *)b, link, length(link));
@@ -74,7 +74,7 @@ int main(void)
 	assert(legacy_system_links() && aliases == 6);
 	assert(timezone_links() && aliases == 10 && replacements == 1 && !pending);
 	first = LOCATION;
-	second = SWIFT;
+	second = TELEPHONY;
 	system_target = "/var/db/timezone/zoneinfo";
 	assert(legacy_system_links() && timezone_links() && aliases == 10 && replacements == 1);
 	data_target = NULL;
@@ -89,10 +89,10 @@ int main(void)
 	first = EXTRACT LOCATION;
 	assert(legacy_system_links() && aliases == 10);
 	first = HOME "test/../rootfs" LOCATION;
-	second = HOME "test/../rootfs" SWIFT;
+	second = HOME "test/../rootfs" TELEPHONY;
 	assert(legacy_system_links() && aliases == 10);
 	first = HOME "a=b/rootfs" LOCATION;
-	second = HOME "a=b/rootfs" SWIFT;
+	second = HOME "a=b/rootfs" TELEPHONY;
 	assert(legacy_system_links() && aliases == 10);
 	puts("Gram restore links ok");
 	return 0;
