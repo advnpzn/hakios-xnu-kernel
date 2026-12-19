@@ -36,13 +36,17 @@ check() {
 		failed=1
 	fi
 }
-check "all four processors start and run" grep -q 'all started: 4 processors running' "$W/log"
-check "the kernel says four to programs (hw.ncpu, hw.activecpu)" bash -c "grep -qx 'hw.ncpu: 4' '$W/log' && grep -qx 'hw.activecpu: 4' '$W/log'"
+# The readiness summary goes to the loader's log.
+# Check each registration on serial and the active count from the guest.
+for cpu in 0 1 2 3; do
+	check "processor $cpu registers" grep -axq "GenericARMCPU: cpu $cpu .* registered" "$W/log"
+done
+check "the kernel says four to programs (hw.ncpu, hw.activecpu)" bash -c "grep -Fxq 'hw.ncpu: 4' '$W/log' && grep -Fxq 'hw.activecpu: 4' '$W/log'"
 # (four threads side by side take well under the time of one doing it all -- where this computer has the four
 # processors to run them on; on fewer, that they run at all)
 if [ "$(nproc)" -ge 4 ]; then
 	check "four threads run on four processors at once" bash -c "grep -oE '^threads: 4 threads on 4 processors did in [0-9]+ ms what one does in [0-9]+ ms' '$W/log' |
-		awk '{ exit !(\$9 * 2 < \$15) }'"
+		awk '\$9 * 2 < \$15 { side_by_side = 1 } END { exit !side_by_side }'"
 else
 	check "four threads run (this computer has fewer than four processors: how fast is not judged)" \
 		grep -qE '^threads: 4 threads on 4 processors did in' "$W/log"
@@ -63,11 +67,12 @@ check "on four processors, a directory emptied as it is read, a file watched thr
 check "no panic" bash -c "! grep -aq 'panic(' '$W/log'"
 
 "$HERE/../tools/qemu-kernel.sh" --cpus 1 --ramdisk "$W/root.img" --boot-args 'rd=md0' \
-	--until 'a shell on the console|panic\(' --seconds 600 --type 'sysctl hw.ncpu\nthreads 2\nlocks 4\n' \
+	--until 'a shell on the console|panic\(' --seconds 600 --type 'sysctl hw.ncpu hw.activecpu\nthreads 2\nlocks 4\n' \
 	--log "$W/serial1.log" "$KERNEL" > "$W/out1" 2>&1
 tr -d '\r' < "$W/serial1.log" > "$W/log1"
-check "on one processor: it starts, and programs are told one" bash -c "grep -q 'all started: 1 processor running' '$W/log1' &&
-	grep -qx 'hw.ncpu: 1' '$W/log1'"
+check "on one processor: it registers" grep -axq 'GenericARMCPU: cpu 0 .* registered' "$W/log1"
+check "on one processor: the guest reports one CPU online" bash -c "grep -Fxq 'hw.ncpu: 1' '$W/log1' &&
+	grep -Fxq 'hw.activecpu: 1' '$W/log1'"
 check "on one processor: two threads take turns on it, and four under one lock lose no count" bash -c "
 	grep -qE '^threads: 2 threads on 1 processor did in' '$W/log1' &&
 	grep -qE '^locks: 4 threads added 800000 of 800000 under one lock' '$W/log1' && ! grep -aq 'panic(' '$W/log1'"
