@@ -6,6 +6,11 @@ and a RAM root. A shell does not establish that iOS, SpringBoard or any app
 works. The upstream home-screen results in the top-level README concern other
 devices.
 
+On 2026-12-19 a POCO M2 Pro with a Huaxing panel booted this product
+over USB. The loader, APFS RAM root, console, framebuffer, temperature
+monitoring, PMIC reads, backlight change and return to fastboot were
+tested. [Hardware evidence](#evidence-and-limits) describes the limits.
+
 ## Choose one phone and its active panel
 
 | Mu model | Fastboot product | Retail SKU | Model | Overlay ID |
@@ -136,6 +141,10 @@ fastboot -s xnuloader oem run
 fastboot -s xnuloader getvar result           # poll until returned
 fastboot -s xnuloader oem log
 fastboot -s xnuloader get_staged run.log
+# After "returned", save the logs before requesting an OEM reboot.
+fastboot -s xnuloader reboot bootloader
+fastboot -s "$SERIAL" getvar product
+# From the repository root, run tools/logcheck.py /path/to/run.log
 ```
 
 Use one loader at a time. Its selection string reports what was built.
@@ -146,6 +155,31 @@ keys and, only with a measured route, reads the WLED state. Its output is
 under `probe/`. A new panel must have its own routing evidence before it can
 acquire that feature. The [backlight driver](../../../Documentation/backlight.md)
 also checks the feature, peripheral identities, modulator, mask and ownership.
+
+Only after a successful probe on a matching device, the optional
+`MIATOLL_STAGE=light` build requests level 600 for the timed run. Read
+the `wled:` lines in the full log for both the change and restoration.
+This stage rejects a matrix build and any selection without a measured
+route. It leaves the key driver off. Build and use the files from the
+same stage together.
+
+```sh
+make bootimage DEVICE=miatoll MODEL=5 PANEL=huaxing MIATOLL_STAGE=probe
+# Check the probe first. Only the verified combination supports this stage.
+make bootimage DEVICE=miatoll MODEL=5 PANEL=huaxing MIATOLL_STAGE=light
+```
+
+The 14-second timeout returns to the USB loader. A separate
+`reboot bootloader` requests Xiaomi fastboot. Mu's PSCI reset implementation
+does not forward Qualcomm's reset parameter. On the tested board the
+IMEM word alone led to a normal restart. The original device tree also
+selects a non-legacy Gen2 PON for storing the hard reset reason.
+The loader checks the configured channel and owner and changes only
+the boot reason bits on this explicit command. Verify the
+[reset code](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/blob/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/power/reset/msm-poweroff.c)
+and [PON layout](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/blob/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/input/misc/qpnp-power-on.c)
+before describing another board. The other products use firmware reset.
+A normal reboot starts whatever is already installed on the device.
 
 ## Evidence and limits
 
@@ -159,9 +193,25 @@ also checks the feature, peripheral identities, modulator, mask and ownership.
   supplies the GCC and DISPCC branch offsets. The [WLED driver](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/blob/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/video/backlight/qcom-spmi-wled.c)
   describes the PM6150L registers. Only model 5 with Huaxing has a measured
   sink channel. The comparison against that live tree agrees on 31 values,
-  with 17 outside the tree and no conflicting values.
+  with 19 outside the comparison and no conflicts for the light stage.
+  The restart word and system reset settings were checked separately.
 * On 2026-12-19 all 18 first-stage choices linked as ARM64 XNU kernels and
   ARM64 EFI applications. Each used one selected external board. The
   physical test device is a POCO M2 Pro with the Huaxing panel.
+* The first run mounted `md0` and ran the repository's console as PID 1.
+  The boot CPU reported `ID_AA64ISAR1_EL1=0x100001` and
+  `ID_AA64ISAR2_EL1=0`, with no address authentication feature.
+  The loader selected 4,064 MiB of contiguous RAM and reported a 63 MiB
+  single USB payload limit. It accepts neither storage commands nor the
+  normal loader's resident system image commands. The 4 MiB APFS root
+  contains the open console. The Darwin system boot in step 7 of the
+  porting checklist remains unverified.
+* The framebuffer was 1080 × 2400 with a 4320-byte stride. The probe
+  read the primary PON on channel 154, the volume GPIO on channel 192
+  and the WLED5 sink on channel 213. The light run lasted 14.31 seconds
+  with 13 temperature readings between 39.5 and 39.9 °C. The driver
+  verified raw brightness 1702 → 1504 → 1702 by register readback.
+  Optical output was not measured. Both a loader-only test and timed
+  kernel runs returned directly to OEM fastboot on request.
 * Touch, hardware-accelerated system graphics, Wi-Fi, LTE and a GPS position
   are unverified on this branch. Leave the unrelated Snapdragon drivers off.
