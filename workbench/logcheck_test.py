@@ -45,6 +45,17 @@ def run(text, *more):
 
 
 class LogCheck(unittest.TestCase):
+    def test_wled_probe_change_and_readback_failure(self):
+        probe = GOOD + 'wled: control 17/12 sink 17/13 strings 70 sync 3, channel 213 owned 1\n'
+        changed = probe + 'wled: verified boot change from 1702 to 1504\n'
+        self.assertRegex(run(probe)[1], r'WLED5 +said')
+        self.assertRegex(run(changed + 'wled: restored the boot level 1702\n')[1], r'WLED5 +ok +wled: verified')
+        for line in ['cannot read the PM6150L', 'refused brightness control', 'transfer or readback failed',
+                     'board.dts needs the feature backlight-wled5']:
+            code, said = run(changed + 'wled: ' + line + '\n')
+            self.assertEqual(code, 1)
+            self.assertRegex(said, r'WLED5 +STOPPED')
+
     def test_a_run_that_went_well(self):
         code, said = run(GOOD)
         self.assertEqual(code, 0, said)

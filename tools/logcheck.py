@@ -57,6 +57,8 @@ PARTS = [
     ('Memory bandwidth', 'ddr', [r'memory bandwidth vote \d+ on'], [r'no vote']),
     ('Temperature', 'thermal', [r'trip \d'], [r'does not hold', r'answered before (is|are) silent']),
     ('Brightness', 'backlight', [r'brightness'], [r'reports an error', r'switched off: no more']),
+    ('WLED5', 'wled', [r'verified boot change from \d+ to \d+'],
+     [r'cannot read', r'refused brightness control', r'transfer or readback failed', r'needs the feature']),
     ('Battery', 'battery', [r'%'], [r'failed']),
 ]
 PANIC = re.compile(r'panic\(cpu \d+ caller|^panic:|Kernel panic|Debugger called: <panic>')

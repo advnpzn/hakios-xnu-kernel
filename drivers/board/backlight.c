@@ -774,6 +774,9 @@ hakios_backlight_init(void)
 			return;
 		}
 		if (!wled_start(&board->backlight.wled, mode >= 2)) {
+			if (mode >= 2) {
+				say("wled: refused brightness control. Check the handoff and channel ownership\n");
+			}
 			profile.backend = BL_NONE;
 			return;
 		}
