@@ -86,6 +86,25 @@ class Gram(unittest.TestCase):
             with patch.dict(os.environ, GRAM_KERNEL_CONFIG=invalid), self.assertRaises(ValueError):
                 build.environment(metal_profile, self.out)
 
+    def test_kernel_copy_with_both_configurations_built(self):
+        profile = configure.select('darwin_metal')
+        obj = self.out / 'BUILD/obj'
+        obj.mkdir(parents=True)
+        marker = struct.pack('<II', 0xfeedfacf, 0x0100000c) + profile['description'].encode() + b'\0'
+        (self.out / 'warnings-ours.txt').touch()
+        paths = {}
+        for config in ('DEVELOPMENT', 'RELEASE'):
+            paths[config] = obj / f'mach.{config.lower()}.bcm2837'
+            paths[config].write_bytes(marker + f'/{config}_ARM64_BCM2837'.encode())
+        with patch.object(build, 'run'), patch.object(build, 'HEADERS', ()):
+            for config, path in paths.items():
+                env = dict(XNU_SRC=self.out, XNUDEPS=self.out, KERNEL_CONFIG=config)
+                build.build_kernel(profile, self.out, env)
+                self.assertEqual((self.out / 'kernel').read_bytes(), path.read_bytes())
+            paths['RELEASE'].write_bytes(paths['DEVELOPMENT'].read_bytes())
+            with self.assertRaisesRegex(ValueError, 'wrong XNU kernel configuration'):
+                build.build_kernel(profile, self.out, dict(env, KERNEL_CONFIG='RELEASE'))
+
     def test_stages_are_explicit_and_isolated(self):
         selected = set()
         for stage in configure.STAGES:
