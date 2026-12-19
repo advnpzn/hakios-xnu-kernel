@@ -90,6 +90,8 @@ python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/roo
 chmod 755 "$W/root/sbin/launchd"
 if [ "$disk" = --disk-darwin ]; then
 	mkdir -p "$W/root/flash" "$W/root/Cryptexes"/{App,OS,Supplemental}
+	# The old root becomes /private/preboot after the switch: user processes must traverse it.
+	chmod 755 "$W/root" "$W/root/flash" "$W/root/Cryptexes" "$W/root/Cryptexes"/{App,OS,Supplemental}
 	cp "$metadata"/{var.skel,stock-files,stock-apps} "$W/root/etc/"
 	printf 'Private restore metadata for a storage boot, with the open bootstrap on md0.\n' > "$W/root/etc/motd"
 elif [ "$disk" = --disk-boot ] || [ "$disk" = --storage ]; then

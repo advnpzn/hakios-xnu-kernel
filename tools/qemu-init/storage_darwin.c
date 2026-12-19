@@ -15,6 +15,9 @@
 #define SYS_mount 167
 #define O_NOFOLLOW 0x100
 #define O_DIRECTORY 0x100000
+#define O_CREAT 0x200
+#define O_TRUNC 0x400
+#define O_EXCL 0x800
 #define MNT_RDONLY 1
 #define EEXIST 17
 #define DEVICE "/dev/ufs_darwin"
@@ -209,6 +212,99 @@ populate_data(void)
 	return 1;
 }
 
+
+/* Runtime state an iPhone's restore leaves in /private/var; the unpacked
+ * IPSW does not carry it. Create only files that are not there yet. */
+static int
+ensure_dir(const char *path, unsigned mode)
+{
+	long rc = syscall6(SYS_mkdir, (long)path, mode, 0, 0, 0, 0);
+	return rc == 0 || rc == -EEXIST || ok(path, rc);
+}
+
+static int
+create_var_file(const char *path, const char *text, unsigned mode, unsigned uid, unsigned gid)
+{
+	long fd = syscall6(SYS_open, (long)path, O_WRONLY | O_CREAT | O_EXCL, mode, 0, 0, 0);
+	long len = (long)length(text), wrote;
+	int done;
+
+	if (fd == -EEXIST) return 1;
+	if (!ok(path, fd)) return 0;
+	wrote = syscall6(SYS_write, fd, (long)text, len, 0, 0, 0);
+	done = wrote == len &&
+	    ok("file owner", syscall6(SYS_fchown, fd, uid, gid, 0, 0, 0)) &&
+	    ok("file mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0));
+	syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+	return done;
+}
+
+static const char persona_plist[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\"><dict>\n"
+	"<key>UsePersonaManifestVersion</key><integer>1</integer>\n"
+	"<key>UsePersonaGenerationID</key><integer>1</integer>\n"
+	"<key>UserPersonaDictionary</key><dict/>\n"
+	"</dict></plist>\n";
+
+static const char migration_plist[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\"><dict>\n"
+	"<key>LastSystemVersion</key><string>24B119</string>\n"
+	"<key>DMLastMigrationResults</key><dict>\n"
+	"<key>success</key><true/>\n"
+	"<key>buildVersion</key><string>24B119</string>\n"
+	"</dict></dict></plist>\n";
+
+static const char purplebuddy_plist[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\"><dict>\n"
+	"<key>SetupDone</key><true/>\n"
+	"<key>SetupVersion</key><integer>99</integer>\n"
+	"<key>SetupFinishedAllSteps</key><true/>\n"
+	"<key>SetupState</key><string>SetupUsingAssistant</string>\n"
+	"<key>ForceNoBuddy</key><true/>\n"
+	"</dict></plist>\n";
+
+static const char springboard_plist[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\"><dict>\n"
+	"<key>BKNoWatchdogs</key><true/>\n"
+	"<key>FBLaunchWatchdogScale</key><real>20</real>\n"
+	"<key>SBAutoLockTime</key><integer>-1</integer>\n"
+	"<key>SBShowBatteryPercentage</key><true/>\n"
+	"</dict></plist>\n";
+
+static const char frontboard_plist[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\"><dict>\n"
+	"<key>FBLaunchWatchdogScale</key><real>20</real>\n"
+	"</dict></plist>\n";
+
+static int
+seed_var(void)
+{
+	static const char prefs[] = "/private/var/mobile/Library/Preferences";
+	if (!ensure_dir("/private/var/keybags", 0700) ||
+	    !ensure_dir("/private/var/mobile/Library", 0755) ||
+	    !ensure_dir(prefs, 0755) ||
+	    !create_var_file("/private/var/keybags/persona.kb", persona_plist, 0600, 0, 0) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist", purplebuddy_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.springboard.plist", springboard_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.frontboard.plist", frontboard_plist, 0644, 501, 501)) {
+		return 0;
+	}
+	syscall6(SYS_sync, 0, 0, 0, 0, 0, 0);
+	say("storage: seeded /private/var metadata\n");
+	return 1;
+}
+
 void
 storage_boot(void)
 {
@@ -224,7 +320,7 @@ storage_boot(void)
 		say("storage: firmware preflight stopped\n");
 		return;
 	}
-	if (populate_data()) {
+	if (populate_data() && seed_var()) {
 		for (long i = 0; i < 3; i++) {
 			if (console != i) syscall6(SYS_dup2, console, i, 0, 0, 0, 0);
 		}
