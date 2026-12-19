@@ -221,7 +221,7 @@ tell_look(int32_t t, unsigned which)
 		aa += (size_t)snprintf(asked + aa, sizeof(asked) - aa, "%s%u", d ? "," : "", row_mhz(d, rd(epss[d] + layout->perf_state)));
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
-	hakios_tl("tl: h at %llu hottest %d sensor %u limit %s asked %s gpu %u\n", now_ns / 1000, t, which,
+	hakios_tl("tl: h at %llu hottest %d sensor %u limit %s asked %s gpu %u\n", (unsigned long long)(now_ns / 1000), t, which,
 	    limits[0] ? limits : "-", asked[0] ? asked : "-", hakios_adreno_core_mhz());
 	/* The Atoll OSM driver samples core zero's copy in cluster mode. The
 	 * unsigned delta handles a wrap. Do not infer a rate over a long gap. */

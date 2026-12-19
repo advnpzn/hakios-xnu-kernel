@@ -27,6 +27,14 @@ Use `cpufreq_table=1` to log the frequency rows. Compare the requests in
 `tl: h` with `tl: osm` for actual average kHz between OSM counter samples.
 For a short boost, `tl: osm_top` also reports the longest measured
 interval at the top request during each ten-second reporting period.
+
+`a618_dvfs=1` on the Metal target uses this ceiling for the GPU as well.
+The GMU starts at 267 MHz. An outstanding fence or at least 50% busy time
+requests the highest permitted row in the fused speed table. A lighter
+load can step up a row. After 50 ms without demand it returns to 267 MHz.
+`adreno: A618 DCVS` reports requests in kHz. The GPU field of `tl: h`
+reports a separate hardware clock measurement in MHz. A brief boost
+can end between those samples.
 The samples are taken on governor ticks and split after half a second.
 This observation never requests a boost.
 
