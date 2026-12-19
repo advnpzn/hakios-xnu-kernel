@@ -7420,6 +7420,28 @@ hm_touch_lat_on(void)
 
 - (arcturus_engine_cb *)hakiosCommandBuffer { return _cb; }
 
+#ifdef HM_A618_PROFILE
+/* Only the opt-in hardware diagnostic selects a path for its own command buffer.
+ * Each comparison records two draws in a single pass. Reject a split or a fallback. */
+- (void)gramSetTiled:(BOOL)tiled
+{
+	arcturus_engine_cb_set_gmem(_cb, tiled);
+	arcturus_engine_cb_set_gmem_min_draws(_cb, 0);
+	arcturus_engine_cb_set_gmem_max_tiles(_cb, 0);
+	arcturus_engine_cb_set_gmem_tuned(_cb, 0);
+}
+- (NSInteger)gramTileCount
+{
+	unsigned passes, draws, tiled, tiles;
+	arcturus_engine_cb_counts(_cb, &passes, &draws, NULL, NULL, NULL);
+	arcturus_engine_cb_gmem_counts(_cb, &tiled, &tiles);
+	if (passes != 1 || draws != 2 || tiled != (tiles != 0)) return -1;
+	if (!tiled && arcturus_engine_cb_gmem_refusal(_cb)[0])
+		hm_print("hardware check sysmem: %s\n", arcturus_engine_cb_gmem_refusal(_cb));
+	return tiles;
+}
+#endif
+
 - (id)device               { return [_queue device]; }
 - (id)commandQueue         { return _queue; }
 - (BOOL)retainedReferences { return YES; }

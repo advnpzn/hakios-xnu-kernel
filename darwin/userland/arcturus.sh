@@ -85,8 +85,8 @@ fi
 if [ "$native" = 0 ]; then pac_strip "$OBJ/ArcturusEngine"; fi
 "$LDID" -S "$OBJ/ArcturusEngine"
 if [ "$native" = 1 ] && [ "$CHIP" = 618 ] && [ "${GRAM_METAL_CHECK:-0}" = 1 ]; then
-	# This client has no linked-in driver. Discovery goes through iOS Metal.
-	"${link[@]}" -Wall -Werror -framework Foundation -framework Metal -lobjc \
+	# Objective-C++ for the engine's own AIR fixtures. Only the plug-in links a driver.
+	"${link[@]}" -x objective-c++ -std=c++17 -Wall -Werror -framework Foundation -framework Metal -lobjc -lc++ \
 		"$M/runtime/validation/metal_hardware.m" -o "$OBJ/metal_hardware"
 	"$LDID" -S "$OBJ/metal_hardware"
 fi

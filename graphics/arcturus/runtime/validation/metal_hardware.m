@@ -6,6 +6,11 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include "../../validation/fixtures/fill_id_bc.hpp"
+#include "../../validation/fixtures/tri_pos_vs_bc.hpp"
+#include "../../validation/fixtures/tri_color_fs_bc.hpp"
+
+using namespace arcturus::engine::kernels;
 
 #define LOG(...) dprintf(2, "metal-hardware: " __VA_ARGS__)
 #define CHECK(expr) do { if (!(expr)) { LOG("failed line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
@@ -22,6 +27,227 @@
 @protocol GramVariant <MTLFunction>
 - (NSData *)arcturusConstants;
 @end
+
+@protocol GramPass <MTLCommandBuffer>
+- (void)gramSetTiled:(BOOL)tiled;
+- (NSInteger)gramTileCount;
+@end
+
+/* The hand-written shaders under tools/kernels are already AIR. Expose
+ * the same bitcodeData input that Arcturus reads from a library function.
+ * Compilation, encoding, submission and completion stay in the OS plug-in. */
+@interface GramAIR : NSObject <MTLFunction, NSCopying>
+@property (nonatomic, readonly) NSData *bitcodeData;
+@end
+
+@implementation GramAIR
+@synthesize name = _name, functionType = _type, device = _device, label = _label;
++ (id)function:(NSString *)name type:(MTLFunctionType)type device:(id<MTLDevice>)device
+         bytes:(const uint8_t *)bytes length:(NSUInteger)length
+{
+    GramAIR *f = [[[self alloc] init] autorelease];
+    f->_device = [device retain];
+    f->_name = [name copy];
+    f->_type = type;
+    f->_bitcodeData = [[NSData alloc] initWithBytes:bytes length:length];
+    return f;
+}
+- (void)dealloc
+{
+    [_name release]; [_label release]; [_device release]; [_bitcodeData release];
+    [super dealloc];
+}
+- (id)copyWithZone:(NSZone *)zone { return [self retain]; }
+- (MTLPatchType)patchType { return MTLPatchTypeNone; }
+- (NSInteger)patchControlPointCount { return -1; }
+- (MTLFunctionOptions)options { return MTLFunctionOptionNone; }
+- (NSArray *)vertexAttributes { return nil; }
+- (NSArray *)stageInputAttributes { return nil; }
+- (NSDictionary *)functionConstantsDictionary { return @{}; }
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index { return nil; }
+// MTLFunction still requires this selector in the 16.5 SDK.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index
+                                               reflection:(MTLAutoreleasedArgument *)reflection
+{
+    if (reflection) *reflection = nil;
+    return nil;
+}
+#pragma clang diagnostic pop
+@end
+
+static int finish(id<MTLCommandBuffer> cmd)
+{
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.error) LOG("command failed: %s\n", cmd.error.localizedDescription.UTF8String);
+    CHECK(cmd.status == MTLCommandBufferStatusCompleted && !cmd.error);
+    return 0;
+}
+
+static int check_compute(id<MTLDevice> device, id<MTLCommandQueue> queue)
+{
+    LOG("dispatching fill_id\n");
+    id<MTLFunction> kernel = [GramAIR function:@"fill_id" type:MTLFunctionTypeKernel device:device
+        bytes:fill_id_bc length:sizeof(fill_id_bc)];
+    NSError *error = nil;
+    id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:kernel error:&error];
+    if (!state) LOG("compute pipeline: %s\n", error.localizedDescription.UTF8String);
+    CHECK(state);
+    const uint32_t count = 1024, add = 0x512ac9d7;
+    id<MTLBuffer> output = [device newBufferWithLength:(count + 1) * 4 options:MTLResourceStorageModeShared];
+    CHECK(output.contents);
+    memset(output.contents, 0xa5, output.length);
+    id<MTLCommandBuffer> cmd = queue.commandBuffer;
+    id<MTLComputeCommandEncoder> enc = cmd.computeCommandEncoder;
+    CHECK(enc);
+    [enc setComputePipelineState:state];
+    [enc setBuffer:output offset:0 atIndex:0];
+    [enc setBytes:&add length:sizeof(add) atIndex:1];
+    [enc dispatchThreadgroups:MTLSizeMake(count / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc endEncoding];
+    CHECK(!finish(cmd));
+    const uint32_t *words = (const uint32_t *)output.contents;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t expected = i * 0x9e3779b1u + add;
+        if (words[i] != expected) {
+            LOG("fill_id at %u got %#x expected %#x\n", i, words[i], expected);
+            return 1;
+        }
+    }
+    CHECK(words[count] == 0xa5a5a5a5);
+    [output release];
+    [state release];
+    LOG("compute fill_id readback 1024/1024 passed\n");
+    return 0;
+}
+
+/* At 32 x 1008 there is room for both attachments, but the A618 bin height
+ * limit requires splitting the pass. Depth stays in the tiles. Verify it
+ * via occlusion and repeat without depth writes to check the overlap. */
+static int draw_pair(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLRenderPipelineState> state,
+                     BOOL tiled, BOOL writeDepth)
+{
+    const unsigned w = 32, h = 1008;
+    const char *mode = tiled ? "GMEM" : "sysmem";
+    LOG("%s indirect + indexed indirect, depth write %d\n", mode, writeDepth);
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        width:w height:h mipmapped:NO];
+    desc.storageMode = MTLStorageModeShared;
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> color = [device newTextureWithDescriptor:desc];
+    desc.pixelFormat = MTLPixelFormatDepth32Float;
+    desc.storageMode = MTLStorageModePrivate;
+    desc.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> depth = [device newTextureWithDescriptor:desc];
+    MTLDepthStencilDescriptor *ds = [[MTLDepthStencilDescriptor alloc] init];
+    ds.depthCompareFunction = MTLCompareFunctionLess;
+    ds.depthWriteEnabled = writeDepth;
+    id<MTLDepthStencilState> test = [device newDepthStencilStateWithDescriptor:ds];
+    [ds release];
+    CHECK(depth && color && test);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = color;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.clearDepth = 1;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+
+    // Near red left half, then a far green indexed quad covering both halves.
+    const float red[][8] = {
+        {-1,-1,.25,1, 1,0,0,1}, {0,-1,.25,1, 1,0,0,1}, {-1, 1,.25,1, 1,0,0,1},
+        {-1, 1,.25,1, 1,0,0,1}, {0,-1,.25,1, 1,0,0,1}, { 0, 1,.25,1, 1,0,0,1}
+    };
+    const float green[][8] = {
+        {-1,-1,.75,1, 0,1,0,1}, {1,-1,.75,1, 0,1,0,1},
+        {-1, 1,.75,1, 0,1,0,1}, {1, 1,.75,1, 0,1,0,1}
+    };
+    const uint16_t idx[] = {0,1,2, 2,1,3};
+    struct Args {
+        MTLDrawPrimitivesIndirectArguments first;
+        MTLDrawIndexedPrimitivesIndirectArguments second;
+    };
+    const Args args = {{6, 1, 0, 0}, {6, 1, 0, 0, 0}};
+    id<MTLBuffer> indices = [device newBufferWithBytes:idx length:sizeof(idx) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> source = [device newBufferWithBytes:&args length:sizeof(args) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> indirect = [device newBufferWithLength:sizeof(args) options:MTLResourceStorageModeShared];
+    CHECK(indices && source && indirect.contents);
+    memset(indirect.contents, 0, sizeof(args));
+    id<GramPass> cmd = (id)queue.commandBuffer;
+    CHECK([cmd respondsToSelector:@selector(gramSetTiled:)] && [cmd respondsToSelector:@selector(gramTileCount)]);
+    [cmd gramSetTiled:tiled];
+    // Only the preceding GPU copy can provide nonzero counts to these draws.
+    id<MTLBlitCommandEncoder> copy = cmd.blitCommandEncoder;
+    CHECK(copy);
+    [copy copyFromBuffer:source sourceOffset:0 toBuffer:indirect destinationOffset:0 size:sizeof(args)];
+    [copy endEncoding];
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    CHECK(enc);
+    [enc setRenderPipelineState:state];
+    [enc setDepthStencilState:test];
+    [enc setVertexBytes:red length:sizeof(red) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:indirect indirectBufferOffset:0];
+    [enc setVertexBytes:green length:sizeof(green) atIndex:0];
+    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0
+        indirectBuffer:indirect indirectBufferOffset:offsetof(Args, second)];
+    [enc endEncoding];
+    CHECK(!finish(cmd));
+    NSInteger tiles = [cmd gramTileCount];
+    LOG("%s recorded %ld tiles\n", mode, (long)tiles);
+    CHECK(tiled ? tiles >= 2 : tiles == 0);
+    CHECK(!memcmp(indirect.contents, &args, sizeof(args)));
+    NSMutableData *data = [NSMutableData dataWithLength:w * h * 4];
+    CHECK(data.mutableBytes);
+    [color getBytes:data.mutableBytes bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    const uint32_t *pixels = (const uint32_t *)data.bytes;
+    for (unsigned i = 0; i < w * h; i++) {
+        const uint32_t expected = writeDepth && i % w < w / 2 ? 0xff0000ffu : 0xff00ff00u;
+        if (pixels[i] != expected) {
+            LOG("%s at (%u,%u) got %#x expected %#x\n", mode, i % w, i / w, pixels[i], expected);
+            return 1;
+        }
+    }
+    [indirect release]; [source release]; [indices release];
+    [test release]; [depth release]; [color release];
+    LOG("%s color readback %u/%u passed, depth write %d\n", mode, w * h, w * h, writeDepth);
+    return 0;
+}
+
+static int check_render(id<MTLDevice> device, id<MTLCommandQueue> queue)
+{
+    MTLRenderPipelineDescriptor *pipe = [[MTLRenderPipelineDescriptor alloc] init];
+    pipe.vertexFunction = [GramAIR function:@"tri_pos_vs" type:MTLFunctionTypeVertex device:device
+        bytes:tri_pos_vs_bc length:sizeof(tri_pos_vs_bc)];
+    pipe.fragmentFunction = [GramAIR function:@"tri_color_fs" type:MTLFunctionTypeFragment device:device
+        bytes:tri_color_fs_bc length:sizeof(tri_color_fs_bc)];
+    MTLVertexDescriptor *layout = [MTLVertexDescriptor vertexDescriptor];
+    for (NSUInteger i = 0; i < 2; i++) {
+        layout.attributes[i].format = MTLVertexFormatFloat4;
+        layout.attributes[i].offset = i * 16;
+        layout.attributes[i].bufferIndex = 0;
+    }
+    layout.layouts[0].stride = 32;
+    layout.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
+    pipe.vertexDescriptor = layout;
+    pipe.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    pipe.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    NSError *error = nil;
+    id<MTLRenderPipelineState> state = [device newRenderPipelineStateWithDescriptor:pipe error:&error];
+    [pipe release];
+    if (!state) LOG("render pipeline: %s\n", error.localizedDescription.UTF8String);
+    CHECK(state);
+    CHECK(!draw_pair(device, queue, state, NO, YES));
+    LOG("indirect and indexed indirect readback passed\n");
+    CHECK(!draw_pair(device, queue, state, YES, YES));
+    CHECK(!draw_pair(device, queue, state, YES, NO));
+    LOG("tiled GMEM color and depth occlusion passed\n");
+    [state release];
+    return 0;
+}
 
 static int check_variants(id<MTLDevice> device)
 {
@@ -111,7 +337,7 @@ static int run(void)
             [cmd commit];
             [cmd waitUntilCompleted];
             CHECK(cmd.status == MTLCommandBufferStatusCompleted && !cmd.error);
-            const uint8_t *bytes = copy.contents;
+            const uint8_t *bytes = (const uint8_t *)copy.contents;
             for (NSUInteger i = 0; i < n; ++i) {
                 CHECK(bytes[i] == 0x7c && ((uint8_t *)p)[i] == (i < n / 2 ? 0x7c : 0x93));
             }
@@ -144,8 +370,10 @@ static int run(void)
     for (size_t i = 0; i < 512; ++i) CHECK(pixels[i] == 0xffff00ff);
     LOG("render pass clear and readback 512/512 passed\n");
     [tex release];
-    [queue release];
     CHECK(!check_variants(device));
+    CHECK(!check_compute(device, queue));
+    CHECK(!check_render(device, queue));
+    [queue release];
     [device release];
     return 0;
 }
