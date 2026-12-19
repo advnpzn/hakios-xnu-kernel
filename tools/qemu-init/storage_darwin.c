@@ -216,10 +216,25 @@ populate_data(void)
 /* Runtime state an iPhone's restore leaves in /private/var; the unpacked
  * IPSW does not carry it. Create only files that are not there yet. */
 static int
-ensure_dir(const char *path, unsigned mode)
+ensure_dir(const char *path, unsigned mode, unsigned uid, unsigned gid)
 {
 	long rc = syscall6(SYS_mkdir, (long)path, mode, 0, 0, 0, 0);
-	return rc == 0 || rc == -EEXIST || ok(path, rc);
+
+	if (rc == -EEXIST) {
+		return 1;
+	}
+	if (rc < 0) {
+		return ok(path, rc);
+	}
+	/* Newly made by this boot: set the owner and mode even under a restrictive umask. */
+	long fd = syscall6(SYS_open, (long)path, O_DIRECTORY | O_NOFOLLOW, 0, 0, 0, 0);
+	if (!ok(path, fd)) {
+		return 0;
+	}
+	int done = ok("directory owner", syscall6(SYS_fchown, fd, uid, gid, 0, 0, 0)) &&
+	    ok("directory mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0));
+	syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+	return done;
 }
 
 static int
@@ -289,15 +304,27 @@ static const char frontboard_plist[] =
 static int
 seed_var(void)
 {
-	static const char prefs[] = "/private/var/mobile/Library/Preferences";
-	if (!ensure_dir("/private/var/keybags", 0700) ||
-	    !ensure_dir("/private/var/mobile/Library", 0755) ||
-	    !ensure_dir(prefs, 0755) ||
+
+	if (!ensure_dir("/private/var/keybags", 0700, 0, 0) ||
+	    !ensure_dir("/private/var/mobile/Library", 0755, 501, 501) ||
+	    !ensure_dir("/private/var/mobile/Library/Preferences", 0755, 501, 501) ||
+	    !ensure_dir("/private/var/mobile/Library/Preferences/ByHost", 0755, 501, 501) ||
+	    !ensure_dir("/private/var/root", 0755, 0, 0) ||
+	    !ensure_dir("/private/var/root/Library", 0755, 0, 0) ||
+	    !ensure_dir("/private/var/root/Library/Preferences", 0755, 0, 0) ||
+	    !ensure_dir("/private/var/root/Library/Preferences/ByHost", 0755, 0, 0) ||
 	    !create_var_file("/private/var/keybags/persona.kb", persona_plist, 0600, 0, 0) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist", purplebuddy_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.springboard.plist", springboard_plist, 0644, 501, 501) ||
-	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.frontboard.plist", frontboard_plist, 0644, 501, 501)) {
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.frontboard.plist", frontboard_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/root/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 0, 0)) {
 		return 0;
 	}
 	syscall6(SYS_sync, 0, 0, 0, 0, 0, 0);
