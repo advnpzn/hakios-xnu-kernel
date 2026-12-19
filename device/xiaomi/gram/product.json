@@ -28,6 +28,7 @@
     "ab": false,
     "dynamic_partitions": true,
     "payload_base": "0xb0000000",
+    "usb_keep_below": "0xc0000000",
     "payload_size": "0x04000000"
   }
 }

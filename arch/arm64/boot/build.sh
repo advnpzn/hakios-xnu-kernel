@@ -12,6 +12,8 @@
 # elsewhere than at 0xF0000000, or reserves more than 64 MB for it, say so here, e.g.
 #   LOADER_CFLAGS="-DPAYLOAD_BASE=0xE8000000ULL -DPAYLOAD_MAX_SIZE=0x08000000ULL" arch/arm64/boot/build.sh
 # (arch/arm64/boot/src/conventions.h has both).
+# A board whose free bank crosses 4 GiB can also set USB_KEEP_BELOW to the
+# bank's lower edge while USB starts. See device/xiaomi/gram/storage.md.
 #
 # Which iPhone Darwin is told it runs on is identity.h, made here from the device tree of your own IPSW: the one
 # darwin/tools/unpack.sh leaves as $IOS/DeviceTree.bin (IOS: ios27 beside the repository), or IDENTITY=FILE.

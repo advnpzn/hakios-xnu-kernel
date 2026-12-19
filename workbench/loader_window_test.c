@@ -107,6 +107,55 @@ allocate_pages(int how, int kind, uint64_t pages, uint64_t *at)
 static efi_boot_services services = { .get_memory_map = get_memory_map, .allocate_pages = allocate_pages };
 static struct payload_info payload;
 
+/* The USB driver takes its buffers during start, including on some failed starts. */
+static unsigned usb_calls, released;
+static int driver_ready = 1;
+static efi_status release_status;
+
+static int
+start_usb(void)
+{
+	++usb_calls;
+	CHECK(!released, "USB must start before the temporary claim is released");
+	return driver_ready;
+}
+
+static efi_status EFIAPI
+free_pages(uint64_t addr, uint64_t pages)
+{
+	CHECK(usb_calls == 1 && claim_count == 1 && claims[0].how == AllocateAddress &&
+	    claims[0].kind == EfiLoaderData, "release follows one USB start and one exact claim");
+	CHECK(addr == 0xc0000000ULL && pages == (GB >> 12) && addr == claims[0].at && pages == claims[0].pages,
+	    "release exactly the held GiB");
+	++released;
+	return release_status;
+}
+
+static void
+usb_placement(void)
+{
+	BS = &services;
+	services.free_pages = free_pages;
+	CHECK(usb_preserve_window(0, start_usb) == 1 && usb_calls == 1 && !claim_count && !released,
+	    "other boards do not change memory placement");
+	usb_calls = 0;
+	claim_status = EFI_ERROR_BIT | 9;
+	CHECK(usb_preserve_window(0xc0000000ULL, start_usb) == 1 && usb_calls == 1 && claim_count == 1 && !released,
+	    "on allocation failure start normally and never free an unowned range");
+	claim_status = 0;
+	for (driver_ready = 0; driver_ready <= 1; ++driver_ready) {
+		usb_calls = released = claim_count = 0;
+		CHECK(usb_preserve_window(0xc0000000ULL, start_usb) == driver_ready && released == 1,
+		    "release even on USB failure and preserve the driver result");
+	}
+	usb_calls = released = claim_count = 0;
+	driver_ready = 1;
+	release_status = EFI_ERROR_BIT | 2;
+	CHECK(usb_preserve_window(0xc0000000ULL, start_usb) == 1 && released == 1 &&
+	    strstr(said, "leaving it reserved") != NULL && !win_size && !maps_asked,
+	    "a failed release does not create a kernel window");
+}
+
 static int
 choose(void)
 {
@@ -364,6 +413,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "usb_placement", usb_placement },
 		{ "result_line", result_line }, { "format_lines", format_lines },
 		{ "phone_8gb", phone_8gb }, { "payload_near_the_end", payload_near_the_end }, { "ends_are_cut", ends_are_cut },
 		{ "more_than_the_kernel_takes", more_than_the_kernel_takes }, { "largest_free_range", largest_free_range },

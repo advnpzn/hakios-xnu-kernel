@@ -65,6 +65,10 @@ class Gram(unittest.TestCase):
                     count = 7
                 seconds = 50 if stage == 'touch_live' or stage in configure.GPU_STAGES else 14
                 flags = build.loader_flags(profile)
+                self.assertIn('-DUSB_KEEP_BELOW=0xc0000000ULL', flags.split())
+                boot = build.PRODUCT['boot']
+                self.assertLessEqual(int(boot['payload_base'], 0) + int(boot['payload_size'], 0),
+                                     int(boot['usb_keep_below'], 0))
                 if stage == 'storage':
                     seconds = 30
                 if stage in configure.DISK_STAGES:

@@ -150,6 +150,7 @@ def loader_flags(profile):
     return ' '.join((*extra, '-Werror', '-DLOADER_RAM_ONLY=1', f'-DRAM_PLATFORM=platform_{NAME}',
                      f'-DRAM_SELECTION={selection(profile)}', f'-DRAM_WIDTH={display["width"]}',
                      f'-DRAM_HEIGHT={display["height"]}', f'-DRAM_STRIDE={display["stride"]}',
+                     f'-DUSB_KEEP_BELOW={boot["usb_keep_below"]}ULL',
                      f'-DPAYLOAD_BASE={boot["payload_base"]}ULL', f'-DPAYLOAD_MAX_SIZE={boot["payload_size"]}ULL'))
 
 

@@ -53,7 +53,7 @@ usb_dummy_notify(void *event, void *ctx)
 }
 
 static int
-usb_start(void)
+usb_start_driver(void)
 {
 	static const efi_guid usb_guid = HAKIOS_USB_DEVICE_GUID;
 	static const efi_guid qcom_usb_guid = QCOM_USB_DEVICE_GUID;
@@ -93,8 +93,17 @@ usb_start(void)
 		print("usb: no transfer buffers\n");
 		return 0;
 	}
+	if (USB_KEEP_BELOW) {
+		print("usb: transfer buffers rx %x tx %x\n", (uint64_t)(uintptr_t)usb_rx_buf, (uint64_t)(uintptr_t)usb_tx_buf);
+	}
 	print("usb: started\n");
 	return 1;
+}
+
+static int
+usb_start(void)
+{
+	return usb_preserve_window(USB_KEEP_BELOW, usb_start_driver);
 }
 
 /*

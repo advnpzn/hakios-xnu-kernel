@@ -56,6 +56,34 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL    /* 128 MB: the sound (64 KiB), the Wi-Fi chip's firmware, its memory and rings, the driver's buffers (124 MB from 4 MB on; 60 ran out before the first receive buffers: run wifi22) */
 static uint64_t low_dma;
 
+/*
+ * Some USB drivers take a buffer at the highest address they can reach.
+ * A single page just below 4 GiB splits a free bank in two. Hold the lower
+ * part while the driver starts, then release it even on a USB error. Never
+ * move a live buffer. choose_window() still needs a fresh map and a claim.
+ */
+static int
+usb_preserve_window(uint64_t base, int (*start)(void))
+{
+	if (!base) {
+		return start();
+	}
+	uint64_t addr = base, pages = (0x100000000ULL - base) >> 12;
+	efi_status status = BS->allocate_pages(AllocateAddress, EfiLoaderData, pages, &addr);
+	if (EFI_ERROR(status)) {
+		print("usb: cannot hold %x to 4 GiB (%x), using normal buffer placement\n", base, status);
+		return start();
+	}
+	int ready = start();
+	status = BS->free_pages(addr, pages);
+	if (EFI_ERROR(status)) {
+		print("usb: release of %x to 4 GiB failed (%x), leaving it reserved\n", addr, status);
+	} else {
+		print("usb: released %x to 4 GiB after buffer allocation\n", addr);
+	}
+	return ready;
+}
+
 static int
 choose_window(const struct payload_info *pi)
 {
