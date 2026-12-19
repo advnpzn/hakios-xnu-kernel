@@ -129,6 +129,10 @@ repository; it passes the same board name.
 
 ## USB diagnostics in RAM
 
+Set `LOADER_OUT` and `LOADER_HEADERS` to per-build directories and
+`LOADER_IDENTITY` to a placeholder header to leave the checkout's default
+identity and board table unchanged. Create the output directory first.
+
 A bring-up build can define `LOADER_RAM_ONLY` in `LOADER_CFLAGS`. Supply
 `RAM_PLATFORM` (the generated platform symbol), `RAM_WIDTH`, `RAM_HEIGHT`,
 `RAM_STRIDE` (bytes per row) and `RAM_SELECTION` (a single identifier for
@@ -138,5 +142,4 @@ A bring-up build can define `LOADER_RAM_ONLY` in `LOADER_CFLAGS`. Supply
 In this mode a host stages the kernel and its inline root over USB. The
 loader keeps logs in memory, declines storage service requests and skips
 one-shot boot. The host can fetch a log or screenshot, stop a run and
-request the bootloader after the kernel returns. The loader cannot contain
-an arbitrary kernel. Use a trusted build with a RAM root and storage off.
+request the bootloader after the kernel returns. These restrictions apply to the loader alone. Use a trusted build with a RAM root and storage off.

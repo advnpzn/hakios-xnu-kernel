@@ -27,20 +27,26 @@ export HAKIOS
 DT=${IDENTITY:-${IOS:-$TOP/../ios27}/DeviceTree.bin}
 # LOADER_OUT=DIR: loader.efi (and loader.obj) there instead of here, e.g. one of another PAYLOAD_BASE for QEMU
 OUT=$(cd "${LOADER_OUT:-$HERE}" && pwd)
+# LOADER_HEADERS=DIR: variant builds can give the loader its own board table as well.
+HEADERS=${LOADER_HEADERS:-$TOP/build/boards}
+mkdir -p "$HEADERS"
+HEADERS=$(cd "$HEADERS" && pwd)
 cd "$HERE"
-if [ -s "$DT" ]; then
+if [ -n "${LOADER_IDENTITY:-}" ]; then
+	test -s "$LOADER_IDENTITY" || { echo "build.sh: missing LOADER_IDENTITY header" >&2; exit 1; }
+elif [ -s "$DT" ]; then
 	python3 mkidentity.py "$DT" > identity.h.new
 elif [ ! -f identity.h ] || grep -q -- '--placeholder' identity.h; then
 	python3 mkidentity.py --placeholder > identity.h.new
 	echo "build.sh: no iPhone device tree ($DT): the loader is built with a placeholder identity, and Darwin will not start" >&2
 fi
-if [ -f identity.h.new ]; then
+if [ -z "${LOADER_IDENTITY:-}" ] && [ -f identity.h.new ]; then
 	if cmp -s identity.h.new identity.h; then rm identity.h.new; else mv identity.h.new identity.h; fi
 fi
-"$TOP/tools/gen_headers.py" > /dev/null
+"$TOP/tools/gen_headers.py" --out "$HEADERS" > /dev/null
 # shellcheck disable=SC2086  # (LOADER_CFLAGS: flags, one a word)
 "$LOADER_CC" --target="$LOADER_TARGET" -ffreestanding -fno-builtin -fno-stack-protector -fshort-wchar \
-  -mgeneral-regs-only -O1 -Wall -Wextra -Wno-unused-parameter -I"$TOP/build/boards" $LOADER_CFLAGS \
+  -mgeneral-regs-only -O1 -Wall -Wextra -Wno-unused-parameter -I"$HEADERS" $LOADER_CFLAGS \
   ${LOADER_IDENTITY:+-DLOADER_IDENTITY="\"$(realpath "$LOADER_IDENTITY")\""} -c loader.c -o "$OUT/loader.obj"
 # /base: UEFI loads an image at its preferred address when that is free. The PE default (0x140000000)
 # is in the middle of the phone's largest block of RAM, which XNU needs in one piece.
