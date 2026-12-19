@@ -26,7 +26,8 @@ LOC_STAGES = {'gnss', 'wifi_gnss'}
 LOCAL_STAGES = {*TOUCH_STAGES, *GPU_STAGES, *RADIO_STAGES, *DISK_STAGES}
 STAGES = {
     **{name: ('cpus=7', 'battery=2', f'a618_draw={step}', 'loader_return_after=50') for name, step in GPU_STAGES.items()},
-    **{name: ('cpus=7', 'battery=2', f'sm7125_radio={step}', f'loader_return_after={seconds}')
+    **{name: ('cpus=7', 'battery=2', f'sm7125_radio={step}', f'loader_return_after={seconds}',
+              *(('cpufreq=2', 'th_board=1', 'th_period_ms=100') if name == 'wifi_gnss' else ()))
        for name, (step, seconds) in RADIO_STAGES.items()},
     'first': ('ufs=2',),
     'storage': ('ufs=2', 'cpus=7', 'battery=2', 'loader_return_after=30'),

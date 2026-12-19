@@ -96,6 +96,9 @@ def product(directory):
     cmdline = manifest['cmdline']
     require({f'sm7125_radio={level}', f'loader_return_after={seconds}', 'rd=md0', 'ufs=0', 'thermal=1', 'battery=2', 'cpus=7'}
             <= set(cmdline.split()), 'wrong radio command line')
+    if stage == 'wifi_gnss':
+        require({'cpufreq=2', 'th_board=1', 'th_period_ms=100'} <= set(cmdline.split()),
+                'combined station and location run needs the board cooling policy')
     require(image.payload_entries(data['run.bin']) == [('kernel', data['kernel']), ('cmdline', cmdline.encode() + b'\0')],
             'unexpected kernel payload')
     return profile, data, cmdline
