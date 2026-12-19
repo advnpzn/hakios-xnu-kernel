@@ -403,6 +403,23 @@ static struct ufs_mailbox_stats {
 	struct ufs_observation path[OBS_SCOPES][4];
 } ufs_mailbox[2];
 
+/* Return can overlap another caller holding ufs_lock. Publish occasional
+ * completed snapshots under their own try-lock. Neither side ever waits
+ * for profiling, even if the other side is stalled in teardown. */
+static LCK_MTX_DECLARE(ufs_sample_lock, &ufs_lck_grp);
+static struct ufs_mailbox_stats ufs_sample[2];
+static uint64_t ufs_sample_count;
+
+static void
+ufs_sample_publish(void)
+{
+	uint64_t count = ufs_mailbox[0].matched + ufs_mailbox[1].matched;
+	if (!count || (count & 255) != 0 || !lck_mtx_try_lock(&ufs_sample_lock)) return;
+	memcpy(ufs_sample, ufs_mailbox, sizeof(ufs_sample));
+	ufs_sample_count = count;
+	lck_mtx_unlock(&ufs_sample_lock);
+}
+
 static inline uint64_t
 ufs_counter(void)
 {
@@ -583,6 +600,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		uint64_t observe = ufs_mailbox_record(&ufs_mailbox[op], posted, ufs_page->answer.reserved,
 		    ufs_page->answer.ticks - prior, observed, stage);
 		ufs_observe_record(&ufs_mailbox[op], observe, started, delayed, switched);
+		ufs_sample_publish();
 	}
 	if (op == BLOCK_OP_WRITE) {
 		/* the loader has read the blocks back and found them the same */
@@ -1489,12 +1507,22 @@ ufs_mailbox_report(void)
 {
 	struct ufs_mailbox_stats snapshot[2];
 	/* Diagnostics must never hold up a return waiting for storage. */
-	if (!lck_mtx_try_lock(&ufs_lock)) {
-		hakios_say("ufs-mailbox: busy at return, no snapshot\n");
-		return;
+	if (lck_mtx_try_lock(&ufs_lock)) {
+		memcpy(snapshot, ufs_mailbox, sizeof(snapshot));
+		lck_mtx_unlock(&ufs_lock);
+	} else {
+		uint64_t count = 0;
+		if (lck_mtx_try_lock(&ufs_sample_lock)) {
+			count = ufs_sample_count;
+			if (count) memcpy(snapshot, ufs_sample, sizeof(snapshot));
+			lck_mtx_unlock(&ufs_sample_lock);
+		}
+		if (!count) {
+			hakios_say("ufs-mailbox: busy at return, no snapshot\n");
+			return;
+		}
+		hakios_say("ufs-mailbox: busy at return, earlier snapshot through %llu matched requests\n", count);
 	}
-	memcpy(snapshot, ufs_mailbox, sizeof(snapshot));
-	lck_mtx_unlock(&ufs_lock);
 	for (unsigned i = 0; i < 2; ++i) {
 		const char *op = i == BLOCK_OP_WRITE ? "write" : "read";
 		const struct ufs_mailbox_stats *s = &snapshot[i];

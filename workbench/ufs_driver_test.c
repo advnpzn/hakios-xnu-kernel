@@ -914,6 +914,18 @@ mailbox_observation(void)
 	    "exact caller and window: %s", log_text);
 	CHECK(logged("write all spin 0 spin_us 0 spin_switch 0 spin_switch_us 0 delay 0 delay_us 0 delay_switch 1 delay_switch_us 50"),
 	    "read/write kept separate: %s", log_text);
+	lck_mtx_lock(&ufs_lock);
+	s->matched = 255;
+	ufs_mailbox[BLOCK_OP_WRITE].matched = 0;
+	ufs_sample_publish();
+	CHECK(!ufs_sample_count, "no partial batch published");
+	s->matched++;
+	ufs_sample_publish();
+	s->matched++;
+	ufs_mailbox_report();
+	lck_mtx_unlock(&ufs_lock);
+	CHECK(logged("earlier snapshot through 256 matched requests") &&
+	    logged("read matched 256 ") && !logged("read matched 257 "), "stable previous sample");
 	ufs_watch = NULL;
 }
 
