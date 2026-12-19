@@ -84,7 +84,13 @@ void hakios_test_wr(vm_offset_t addr, uint32_t n)
 static void
 setup(void)
 {
-	board = "gram";
+	/* The public device fixtures don't include anyone's private GPU board.
+	 * This CP model needs only the feature and the speed table selector. */
+	static const struct hakios_board fixture = {
+		.name = "test-a618", .features = HAKIOS_HAS_GPU_A618, .gpu_pas = { .speed_bin = 159 }
+	};
+	found = &fixture;
+	looked = true;
 	fake_pid = 1;
 	fake_delay_divisor = 100;
 	EXPECT(hakios_board_has(HAKIOS_HAS_GPU_A618));
