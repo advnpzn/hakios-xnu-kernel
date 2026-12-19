@@ -24,6 +24,83 @@ sm7125_loc_stage(uint32_t stage)
 	return stage == 3 || stage == 9;
 }
 
+/* The service thread owns qmi_loc. Other threads see one report and
+ * receipt timestamp together. Never publish the contents of an invalid fix. */
+static LCK_GRP_DECLARE(sm7125_loc_group, "sm7125-loc");
+static LCK_MTX_DECLARE(sm7125_loc_lock, &sm7125_loc_group);
+static struct hakios_sm7125_gnss sm7125_last_loc;
+
+static void
+sm7125_loc_clear(void)
+{
+	lck_mtx_lock(&sm7125_loc_lock);
+	sm7125_last_loc = (struct hakios_sm7125_gnss){0};
+	lck_mtx_unlock(&sm7125_loc_lock);
+}
+
+static bool
+sm7125_loc_publish(const struct hakios_loc_state *s)
+{
+	struct hakios_sm7125_gnss sample = {
+		.received_at = mach_absolute_time(), .reports = s->reports, .technology = s->technology,
+		.used = s->fix.satellites, .session_status = s->fix.session_status
+	};
+	if (s->complete_position && sm7125_satellite_fix(s->fix.valid, s->technology,
+	    s->fix.satellites, s->fix.lat, s->fix.lon)) {
+		sample.fix = s->fix;
+		/* Optional numbers use IEEE-754 bits too. Omit unavailable data. */
+		struct hakios_gnss_fix *f = &sample.fix;
+		if ((f->alt & 0x7fffffffu) >= 0x7f800000u) { f->alt = 0; f->has &= ~HAKIOS_GNSS_HAS_ALT; }
+		if (!f->vacc || f->vacc >= 0x7f800000u) { f->vacc = 0; f->has &= ~HAKIOS_GNSS_HAS_VACC; }
+		if (f->speed >= 0x7f800000u) { f->speed = 0; f->has &= ~HAKIOS_GNSS_HAS_SPEED; }
+		if (f->course >= 0x43b40000u) { f->course = 0; f->has &= ~HAKIOS_GNSS_HAS_COURSE; } /* 360 degrees */
+		if (f->utc_ms <= 0) { f->utc_ms = 0; f->has &= ~HAKIOS_GNSS_HAS_UTC; }
+	}
+	lck_mtx_lock(&sm7125_loc_lock);
+	sm7125_last_loc = sample;
+	lck_mtx_unlock(&sm7125_loc_lock);
+	return sample.fix.valid != 0;
+}
+
+bool
+hakios_sm7125_gnss_snapshot(struct hakios_sm7125_gnss *out)
+{
+	if (out == NULL) return false;
+	lck_mtx_lock(&sm7125_loc_lock);
+	*out = sm7125_last_loc;
+	lck_mtx_unlock(&sm7125_loc_lock);
+
+	uint64_t now = mach_absolute_time(), elapsed;
+	out->age_ms = -1;
+	if (out->reports && now >= out->received_at) {
+		absolutetime_to_nanoseconds(now - out->received_at, &elapsed);
+		uint64_t ms = elapsed / 1000000;
+		out->age_ms = ms > INT32_MAX ? INT32_MAX : (int32_t)ms;
+	}
+	/* The diagnostic requests one position per second. Discard a solution
+	 * after three missed periods. Satellite lists never refresh its age. */
+	if (out->age_ms < 0 || out->age_ms >= 3000) out->fix = (struct hakios_gnss_fix){0};
+	return out->fix.valid != 0;
+}
+
+/* Only counters and age on the diagnostic console. Coordinates stay in the kernel. */
+static int
+sm7125_loc_read SYSCTL_HANDLER_ARGS
+{
+	struct hakios_sm7125_gnss sample;
+	int solution = hakios_sm7125_gnss_snapshot(&sample);
+	int value = arg2 == 1 ? sample.age_ms : arg2 == 2 ? (int)sample.used : solution;
+	(void)oidp;
+	(void)arg1;
+	return SYSCTL_OUT(req, &value, sizeof(value));
+}
+SYSCTL_PROC(_kern, OID_AUTO, sm7125_solution, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sm7125_loc_read, "I", "SM7125 fresh satellite solution");
+SYSCTL_PROC(_kern, OID_AUTO, sm7125_report_age_ms, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 1,
+    sm7125_loc_read, "I", "SM7125 latest position report age in ms, -1 when absent");
+SYSCTL_PROC(_kern, OID_AUTO, sm7125_used, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 2,
+    sm7125_loc_read, "I", "SM7125 satellites used in the latest report");
+
 static struct hakios_qrtr_port *
 qmi_loc_open(hakios_qrtr_receive_t rx, hakios_qrtr_server_t server, void *ctx)
 {
@@ -60,6 +137,7 @@ qmi_loc_close(struct hakios_qrtr_port *opaque)
 {
 	(void)opaque;
 	qmi_loc.ready = false;
+	sm7125_loc_clear();
 }
 
 static const struct hakios_qrtr_ops qmi_loc_ops = {
@@ -72,6 +150,9 @@ qmi_loc_changed(void *context, const struct hakios_loc_state *s)
 	(void)context;
 	static uint32_t sky, reports;
 	static int32_t engine, last_error;
+	bool active = qmi_loc.ready && qmi_loc.client.connected && qmi_loc.client.running &&
+	    !qmi_loc.closed && !g_modem_crashed && s->engine == 1;
+	if (!active) sm7125_loc_clear();
 	if (qmi_loc.offered_area && !qmi_loc.area_status && s->position_status >= 0) {
 		qmi_loc.area_status = true;
 		hakios_say("sm7125-loc: rough area status %d\n", s->position_status);
@@ -83,7 +164,7 @@ qmi_loc_changed(void *context, const struct hakios_loc_state *s)
 	if (engine != s->engine || last_error != s->last_error) {
 		engine = s->engine;
 		sm7125_engine = engine;
-		if (engine != 1) sm7125_solution = sm7125_tracking = sm7125_heard = sm7125_gps = 0;
+		if (engine != 1) sm7125_tracking = sm7125_heard = sm7125_gps = 0;
 		last_error = s->last_error;
 		hakios_say("sm7125-loc: engine %d mode %d status %d\n", engine, s->mode_status, last_error);
 	}
@@ -99,8 +180,7 @@ qmi_loc_changed(void *context, const struct hakios_loc_state *s)
 	}
 	if (reports != s->reports) {
 		reports = s->reports;
-		bool valid = sm7125_satellite_fix(s->fix.valid, s->technology, s->fix.satellites, s->fix.lat, s->fix.lon);
-		sm7125_solution = valid;
+		bool valid = active && sm7125_loc_publish(s);
 		hakios_say("sm7125-loc: report %u status %u satellite_fix %d used %u hacc %#x technology %#x\n",
 		    reports, s->fix.session_status, valid, s->fix.satellites, s->fix.hacc, s->technology);
 	}
@@ -141,6 +221,7 @@ qmi_loc_pump(void)
 	uint64_t now = mach_absolute_time();
 	if (now >= qmi_loc.stop && !qmi_loc.closed) {
 		qmi_loc.closed = true;
+		sm7125_loc_clear();
 		int result = qmi_loc.client.running ? hakios_loc_client_stop(&qmi_loc.client) : 0;
 		if (sm7125_radio == 9) {
 			hakios_say("sm7125-loc: sky reports while en0 up %u\n", qmi_loc.sky_while_up);

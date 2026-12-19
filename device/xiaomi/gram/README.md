@@ -412,6 +412,18 @@ prompt accepts latitude and longitude in decimal degrees and rounds them to two 
 places. A hint is never proof of a fix. Look for `satellite_fix 1` with
 satellites used. The console reports counts and omits coordinates.
 
+The GNSS status distinguishes listed, heard, tracked and used satellites.
+The age shown is elapsed time since the last position report arrived,
+including reports without a fix. A fresh solution requires a matching
+session with the receiver on, success or an intermediate result, valid
+angles and positive finite horizontal uncertainty. The report must include
+a complete nonempty list of satellites used and flag satellite participation.
+Reference and injected estimates are excluded. The diagnostic expires a
+fix after three one-second reporting periods. Engine stop, service loss
+and modem failure clear it immediately. The kernel-only
+`hakios_sm7125_gnss_snapshot` API returns coordinates only for a fresh
+solution. A current fix and delivery through CoreLocation remain unverified.
+
 For `wifi_join`, `wifi` or `wifi_gnss` the helper prompts without echo for
 an SSID and passphrase. The temporary RAM root contains a derived key. Use only
 an authorized network. In `wifi` and `wifi_gnss` the console sends ICMP echo

@@ -96,6 +96,17 @@ struct hakios_loc_xtra {
 	uint32_t refused;          /* Inject XTRA Data requests the receiver's response refused */
 	int32_t refused_error;     /* the last one's QMI error (94: not supported) */
 };
+/* SM7125 kernel consumers, thread context only. age_ms is measured from
+ * receipt in the kernel, independently of any UTC in the fix. A false
+ * result carries status but never position data. No report: age_ms = -1. */
+struct hakios_sm7125_gnss {
+	struct hakios_gnss_fix fix;
+	uint64_t received_at;     /* mach_absolute_time() */
+	int32_t age_ms;
+	uint32_t reports, technology, used, session_status;
+};
+bool hakios_sm7125_gnss_snapshot(struct hakios_sm7125_gnss *out);
+
 struct hakios_loc_state {
 	struct hakios_gnss_fix fix;
 	int32_t engine;            /* Engine State: 1 on, 2 off; 0: none told */
@@ -111,6 +122,7 @@ struct hakios_loc_state {
 	int32_t time_status;       /* and Inject UTC Time; -1: none yet */
 	uint32_t positions_given, times_given;
 	struct hakios_loc_xtra xtra;
+	bool complete_position;    /* unambiguous report for this session with a complete used-SV list */
 };
 
 /* Apply one complete QMI LOC frame. 1: state changed; 0: ignored; -1: malformed. */

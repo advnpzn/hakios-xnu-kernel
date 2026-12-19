@@ -10,7 +10,7 @@
 /* The radio service thread calls the actual LOC client. No transport, file or device is opened here. */
 static uint32_t sm7125_radio;
 static bool sm7125_en0_up, g_modem_crashed, have_loc;
-static int sm7125_engine, sm7125_solution, sm7125_tracking, sm7125_heard, sm7125_gps;
+static int sm7125_engine, sm7125_tracking, sm7125_heard, sm7125_gps;
 #define HAKIOS_HAS_GNSS_QMI_LOC 1
 #define hakios_board_has(feature) ((feature) == HAKIOS_HAS_GNSS_QMI_LOC && have_loc)
 #define hakios_say printf
@@ -75,11 +75,86 @@ combined(void)
 	qmi_loc_changed(NULL, &qmi_loc.client.state);  /* same count twice */
 	sm7125_en0_up = false;
 	qmi_loc.receive(qmi_loc.context, 1, 2, sky, sizeof(sky));
-	CHECK(qmi_loc.client.state.sky_reports == 3 && qmi_loc.sky_while_up == 1 && !sm7125_solution);
+	CHECK(qmi_loc.client.state.sky_reports == 3 && qmi_loc.sky_while_up == 1 && !get("sm7125_solution"));
+	CHECK(!sm7125_heard && !sm7125_tracking && !sm7125_gps);
 	qmi_loc.stop = mach_absolute_time();
 	qmi_loc_pump();
 	qmi_loc_pump();
 	CHECK(qmi_loc.closed && !qmi_loc.client.running && sends == 4 && sent[3] == LOC_STOP);
+	return 0;
+}
+
+/* A local QMI packet fixture. Numeric values exist only in this host test. */
+enum position_case {
+	VALID, INTERMEDIATE, NO_STATUS, WRONG_SESSION, FAILURE, NO_IDS, TRUNCATED_IDS,
+	BAD_RADIUS, BAD_ANGLE, INJECTED, REFERENCE, CELL, DUPLICATE_STATUS
+};
+
+static void
+position(enum position_case which)
+{
+	uint8_t frame[128] = {4, 0, 0, LOC_POSITION_REPORT};
+	size_t n = 7;
+	if (which != NO_STATUS) n += put_tlv(frame + n, 1, which == FAILURE ? 3 : which == INTERMEDIATE, 4);
+	if (which == DUPLICATE_STATUS) n += put_tlv(frame + n, 1, 0, 4);
+	n += put_tlv(frame + n, 2, which == WRONG_SESSION ? 2 : 1, 1);
+	n += put_tlv(frame + n, 0x10, which == BAD_ANGLE ? 0x7ff8000000000000ull : 0x3ff0000000000000ull, 8);
+	n += put_tlv(frame + n, 0x11, 0x4000000000000000ull, 8);
+	n += put_tlv(frame + n, 0x12, which == BAD_RADIUS ? 0x7f800000 : 0x40000000, 4);
+	n += put_tlv(frame + n, 0x1a, 0x7fc00000, 4);
+	n += put_tlv(frame + n, 0x23, which == INJECTED ? 0x21 : which == REFERENCE ? 0x11 : which == CELL ? 2 : 1, 4);
+	if (which != NO_IDS) n += put_tlv(frame + n, 0x2c, 0x000f000702ull, which == TRUNCATED_IDS ? 1 : 5);
+	frame[5] = (uint8_t)(n - 7);
+	qmi_loc.receive(qmi_loc.context, 1, 2, frame, n);
+}
+
+static int
+snapshot(void)
+{
+	uint8_t engine[] = {4, 0, 0, LOC_ENGINE_STATE, 0, 7, 0, 1, 4, 0, 1, 0, 0, 0};
+	struct hakios_sm7125_gnss s;
+	CHECK(!hakios_sm7125_gnss_snapshot(NULL));
+	CHECK(!hakios_sm7125_gnss_snapshot(&s) && s.age_ms == -1 && !s.fix.valid);
+	boot_args = "loader_return_after=300";
+	sm7125_radio = 3;
+	have_loc = true;
+	qmi_loc_init();
+	qmi_loc.server(qmi_loc.context, true, QMI_LOC_SERVICE, 1, 0, 1, 2);
+	for (int i = 0; i < 3; i++) qmi_loc_pump();
+	position(VALID);  /* no engine ON yet */
+	CHECK(!get("sm7125_solution"));
+	qmi_loc.receive(qmi_loc.context, 1, 2, engine, sizeof(engine));
+	CHECK(!get("sm7125_solution"));
+	for (int i = NO_STATUS; i <= DUPLICATE_STATUS; ++i) {
+		position(VALID);
+		CHECK(hakios_sm7125_gnss_snapshot(&s) && s.fix.valid && s.fix.version == 2 &&
+		    s.technology == 1 && s.used == 2 && s.fix.satellites == 2);
+		CHECK(s.fix.lat == 0x3ff0000000000000ull && s.fix.lon == 0x4000000000000000ull &&
+		    s.fix.hacc == 0x40000000 && !s.fix.has && !s.fix.alt);
+		position((enum position_case)i);
+		CHECK(!hakios_sm7125_gnss_snapshot(&s) && !s.fix.valid && !s.fix.lat && !s.fix.lon);
+	}
+	position(INTERMEDIATE);
+	CHECK(hakios_sm7125_gnss_snapshot(&s) && s.session_status == 1 && get("sm7125_used") == 2);
+	uint64_t at = s.received_at;
+	sm7125_last_loc.received_at = at - 3 * NSEC_PER_SEC;
+	qmi_loc_changed(NULL, &qmi_loc.client.state);  /* unrelated event cannot refresh the fix */
+	CHECK(!hakios_sm7125_gnss_snapshot(&s) && !s.fix.valid && !s.fix.lat && s.age_ms >= 3000);
+	CHECK(!get("sm7125_solution") && get("sm7125_report_age_ms") >= 3000);
+	sm7125_last_loc.received_at = at + 60 * NSEC_PER_SEC;
+	CHECK(!hakios_sm7125_gnss_snapshot(&s) && s.age_ms == -1);
+	position(VALID);
+	CHECK(get("sm7125_solution"));
+	engine[10] = 2;
+	qmi_loc.receive(qmi_loc.context, 1, 2, engine, sizeof(engine));
+	CHECK(!hakios_sm7125_gnss_snapshot(&s) && s.age_ms == -1);
+	engine[10] = 1;
+	qmi_loc.receive(qmi_loc.context, 1, 2, engine, sizeof(engine));
+	CHECK(!get("sm7125_solution"));
+	position(VALID);
+	CHECK(get("sm7125_solution"));
+	qmi_loc.server(qmi_loc.context, false, QMI_LOC_SERVICE, 1, 0, 1, 2);
+	CHECK(!get("sm7125_solution") && !get("sm7125_used"));
 	return 0;
 }
 
@@ -144,9 +219,10 @@ int
 main(int argc, char **argv)
 {
 	if (argc == 1) {
-		puts("fragments loader location combined");
+		puts("fragments loader location combined snapshot");
 		return 0;
 	}
+	if (str_eq(argv[1], "snapshot")) return snapshot();
 	if (str_eq(argv[1], "combined")) return combined();
 	if (str_eq(argv[1], "fragments")) return fragments();
 	if (str_eq(argv[1], "loader")) return loader();

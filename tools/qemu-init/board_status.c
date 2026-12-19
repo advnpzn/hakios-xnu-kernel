@@ -207,6 +207,13 @@ board_status(void)
 			say_number((unsigned)reading("kern.sm7125_heard"));
 			say(", tracked ");
 			say_number((unsigned)reading("kern.sm7125_tracking"));
+			uint64_t age;
+			if (sysctl_number("kern.sm7125_report_age_ms", &age) && (int32_t)age >= 0) {
+				say(", report age ");
+				say_number((unsigned)age);
+				say(" ms, used ");
+				say_number((unsigned)reading("kern.sm7125_used"));
+			}
 			say(reading("kern.sm7125_solution") == 1 ? ", satellite fix\n" : ", no satellite fix\n");
 		}
 #endif

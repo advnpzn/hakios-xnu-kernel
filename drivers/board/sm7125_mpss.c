@@ -17,6 +17,7 @@
 #include <kern/thread_call.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/sched_prim.h>
 
 extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
@@ -59,6 +60,7 @@ extern int sm7125_rpmh_ddr_vote(uint32_t vote, bool send);
 extern uint64_t kvtophys(vm_offset_t va);
 extern kern_return_t thread_terminate(thread_t);
 static void ew_if_create(void);
+static void sm7125_loc_clear(void);
 
 /* All carveouts come from the selected board. */
 static uint32_t sm7125_radio;
@@ -67,7 +69,7 @@ static bool sm7125_en0_up;
 static uint64_t wcn_stop, radio_grace;
 /* Read-only lab readings. Never expose the network profile or coordinates. */
 static int sm7125_link, sm7125_mhz, sm7125_signal, sm7125_scanned, sm7125_pongs;
-static int sm7125_heard, sm7125_tracking, sm7125_gps, sm7125_solution, sm7125_engine;
+static int sm7125_heard, sm7125_tracking, sm7125_gps, sm7125_engine;
 #define SM7125_RADIO_SENSOR(key, field, label) SYSCTL_INT(_kern, OID_AUTO, key, \
     CTLFLAG_RD | CTLFLAG_LOCKED, &field, 0, label)
 SM7125_RADIO_SENSOR(sm7125_link, sm7125_link, "SM7125 link stage");
@@ -78,7 +80,6 @@ SM7125_RADIO_SENSOR(sm7125_pongs, sm7125_pongs, "SM7125 gateway echo replies");
 SM7125_RADIO_SENSOR(sm7125_heard, sm7125_heard, "SM7125 satellites with signal");
 SM7125_RADIO_SENSOR(sm7125_tracking, sm7125_tracking, "SM7125 satellites tracked");
 SM7125_RADIO_SENSOR(sm7125_gps, sm7125_gps, "SM7125 GPS satellites with signal");
-SM7125_RADIO_SENSOR(sm7125_solution, sm7125_solution, "SM7125 current satellite solution");
 SM7125_RADIO_SENSOR(sm7125_engine, sm7125_engine, "SM7125 location engine state");
 #undef SM7125_RADIO_SENSOR
 static uint32_t sm7125_selectors[2];
@@ -657,7 +658,10 @@ atoll_smem_check_crash(struct smem_partition_header *phdr, uint32_t part_size)
 	/* The first record may predate this boot. Never print the modem's private crash text. */
 	if (g_crash_seen && strncmp(cmsg, "SFR Init", 8)) {
 		if (strnstr(cmsg, "wlan_process", sizeof(cmsg))) g_wlan_crashed = true;
-		else g_modem_crashed = true;
+		else {
+			g_modem_crashed = true;
+			sm7125_loc_clear();
+		}
 		ev("remote fault in %s", g_wlan_crashed ? "WLAN" : "MPSS");
 	}
 	g_crash_seen = true;
@@ -1134,6 +1138,7 @@ atoll_rmtfs_handle_qmi(struct atoll_glink_channel *ch, const struct qrtr_hdr_v1 
 		if ((!g_rmtfs_buf || buff_size > RMTFS_BUFF_SIZE)) {
 			hakios_say("sm7125-radio: RMTFS buffer request too large\n");
 			g_modem_crashed = true;
+			sm7125_loc_clear();
 			break;
 		}
 
@@ -6333,6 +6338,7 @@ radio_thread(void *arg, wait_result_t result)
 		} else {
 			mpss_run();
 		}
+		if (qmi_loc.ready) hakios_loc_client_close(&qmi_loc.client);
 	}
 	(void)thread_terminate(current_thread());
 	thread_block(THREAD_CONTINUE_NULL);

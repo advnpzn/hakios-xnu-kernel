@@ -112,6 +112,8 @@ hakios_loc_apply(struct hakios_loc_state *state, const void *frame, size_t lengt
 	const uint8_t *data = frame;
 	struct hakios_loc_state next;
 	uint16_t message, payload_size;
+	bool session = false, status = false, repeated = false;
+	uint64_t fields = 0;
 	bool report, have_lat = false, have_lon = false, have_hacc = false, changed = false;
 
 	if (state == NULL || data == NULL || length < 7) return -1;
@@ -123,7 +125,7 @@ hakios_loc_apply(struct hakios_loc_state *state, const void *frame, size_t lengt
 	report = data[0] == 4 && message == LOC_POSITION_REPORT;
 	if (report) {
 		/* a report stands alone: nothing of the last one is carried over */
-		next.fix = (struct hakios_gnss_fix){ .version = 2 };
+		next.fix = (struct hakios_gnss_fix){ .version = 2, .session_status = UINT32_MAX };
 		next.reports++;
 		next.technology = 0;
 		changed = true;
@@ -213,8 +215,18 @@ hakios_loc_apply(struct hakios_loc_state *state, const void *frame, size_t lengt
 			next.sky = (struct hakios_loc_sky){0};
 			changed = true;
 		} else if (report) {
+			/* Record the session metadata separately so a reader can distinguish
+			 * a missing status from success (0), and reject ambiguous reports. */
+			if (type <= 0x2c) {
+				uint64_t bit = 1ull << type;
+				if (fields & bit) repeated = true;
+				fields |= bit;
+			}
 			switch (type) {
-			case 0x01: if (size == 4) next.fix.session_status = le32(value); break;
+			case 0x01:
+				if (size == 4) { next.fix.session_status = le32(value); status = true; }
+				break;
+			case 0x02: session = size == 1 && value[0] == LOC_SESSION_ID; break;
 			case 0x10: if (size == 8) { next.fix.lat = le64(value); have_lat = true; } break;
 			case 0x11: if (size == 8) { next.fix.lon = le64(value); have_lon = true; } break;
 			case 0x12: if (size == 4) { next.fix.hacc = le32(value); have_hacc = true; } break;
@@ -224,7 +236,10 @@ hakios_loc_apply(struct hakios_loc_state *state, const void *frame, size_t lengt
 			case 0x20: if (size == 4) { next.fix.course = le32(value); next.fix.has |= HAKIOS_GNSS_HAS_COURSE; } break;
 			case 0x23: if (size == 4) next.technology = le32(value); break;
 			case 0x25: if (size == 8) { next.fix.utc_ms = (int64_t)le64(value); next.fix.has |= HAKIOS_GNSS_HAS_UTC; } break;
-			case 0x2c: if (size >= 1) next.fix.satellites = value[0]; break;
+			case 0x2c:
+				/* One byte of count followed by that many uint16 SV IDs. */
+				if (size >= 1 && size == 1 + 2 * value[0]) next.fix.satellites = value[0];
+				break;
 			default: break;
 			}
 		}
@@ -247,6 +262,7 @@ hakios_loc_apply(struct hakios_loc_state *state, const void *frame, size_t lengt
 		 */
 		next.fix.valid = have_lat && have_lon && hacc_ok && (next.technology & LOC_TECHNOLOGY_SATELLITE) &&
 		    (next.fix.session_status == 0 || next.fix.session_status == 1);
+		next.complete_position = next.fix.valid && status && session && !repeated && next.fix.satellites != 0;
 		if (next.fix.valid) next.fixes++;
 	}
 	if (!changed) return 0;
