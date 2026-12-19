@@ -42,7 +42,8 @@ def select(model, panel, stage='first'):
             features.append('backlight-wled5')
             bootargs.append('backlight=1')
     return dict(**row, board_id=board['board_id'], revision=board['revision'], stage=stage,
-                wled=route, bootargs=bootargs, family=DATA['family'], soc=DATA['soc'],
+                wled=route, restart_reason=board.get('restart_reason'), bootargs=bootargs,
+                family=DATA['family'], soc=DATA['soc'],
                 msm_id=DATA['msm_id'], panel=panel, active=display['active'], node=display['node'],
                 features=features, description=f"{row['name']} ({row['product']}, {display['label']})")
 
@@ -78,6 +79,8 @@ def render(profile):
     values = {k: profile[k] for k in ('family', 'soc', 'product', 'description')}
     values['features'] = ', '.join(f'"{feature}"' for feature in profile['features']) or '<>'
     values['framebuffer'] = PRODUCT['framebuffer']
+    address = profile['restart_reason']
+    values['restart'] = f'\n\t\tqcom-restart-reason = <{address}>;' if address else ''
     values['header_version'] = PRODUCT['boot']['header_version']
     values['bootargs'] = ', '.join(json.dumps(a) for a in profile['bootargs'])
     values['backlight'] = 'type = "soft";'

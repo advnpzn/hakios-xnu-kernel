@@ -35,7 +35,7 @@
 
 	// UEFI and display reservations are shared across the family.
 	loader {
-		fb-base = <$framebuffer>;
+		fb-base = <$framebuffer>;$restart
 	};
 
 	uefi {

@@ -8,6 +8,7 @@
     "excalibur": {"board_id": "0x40022", "revision": 1},
     "gram": {
       "board_id": "0x60022", "revision": 1,
+      "restart_reason": "0x146aa65c",
       "wled": {
         "huaxing": {"control": "0x5d8", "sink": "0x5d9", "channel": 213, "strings": "0x70"}
       }

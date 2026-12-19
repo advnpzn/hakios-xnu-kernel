@@ -58,6 +58,8 @@ class Miatoll(unittest.TestCase):
                         self.assertEqual(board['soc'], 'sm7125')
                         self.assertEqual(board['thermal']['floor_mhz'], [300, 652])
                         self.assertEqual(board['loader']['fb_base'], int(build.PRODUCT['framebuffer'], 0))
+                        self.assertEqual(board['loader'].get('qcom_restart_reason'),
+                                         0x146aa65c if row['product'] == 'gram' else None)
                         self.assertEqual(board['uefi']['header_version'], 1)
                         self.assertNotIn('storage', board)
                         words = build.boot_line(board).split()
