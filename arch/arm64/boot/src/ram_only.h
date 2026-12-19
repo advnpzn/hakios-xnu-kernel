@@ -47,6 +47,9 @@ static int
 ram_storage_args(const char *line)
 {
 	unsigned ufs = 0, root = 0, writes = 0, system = 0, data = 0;
+#ifdef RAM_EXTRA_START
+	unsigned gpu = 0, adsp = 0, sound = 0, wifi = 0;
+#endif
 	if (!line) return 0;
 	while (*line) {
 		while (*line == ' ') line++;
@@ -60,6 +63,20 @@ ram_storage_args(const char *line)
 			if (!TOKEN_IS("ufs=2") || ufs++) return 0;
 		} else if (starts_with(line, "rd=")) {
 			if (!TOKEN_IS("rd=md0") || root++) return 0;
+#ifdef RAM_EXTRA_START
+		/* These profiles can use the entire low DMA pool for VM pages. */
+		} else if (starts_with(line, "gpu=")) {
+			if (!TOKEN_IS("gpu=0") || gpu++) return 0;
+		} else if (starts_with(line, "adsp=")) {
+			if (!TOKEN_IS("adsp=0") || adsp++) return 0;
+		} else if (starts_with(line, "sound=")) {
+			if (!TOKEN_IS("sound=0") || sound++) return 0;
+		} else if (starts_with(line, "wifi=")) {
+			if (!TOKEN_IS("wifi=0") || wifi++) return 0;
+		} else if (starts_with(line, "lowdma=") || starts_with(line, "lowdma_mb=") ||
+		    starts_with(line, "sm7125_radio=") || starts_with(line, "a618_draw=")) {
+			return 0;
+#endif
 #ifdef RAM_STORAGE_DATA
 		} else if (TOKEN_IS("ufs_write=1")) {
 			if (writes++) return 0;
@@ -75,6 +92,9 @@ ram_storage_args(const char *line)
 #undef TOKEN_IS
 		line = end;
 	}
+#ifdef RAM_EXTRA_START
+	if (!gpu || !adsp || !sound || !wifi) return 0;
+#endif
 	return ufs && root && writes == RAM_STORAGE_WRITES &&
 	       system == RAM_STORAGE_WRITES && data == RAM_STORAGE_WRITES;
 }

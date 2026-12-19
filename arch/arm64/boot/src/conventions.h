@@ -51,3 +51,13 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
     (PAYLOAD_BASE < 0x100000000ULL && PAYLOAD_BASE + PAYLOAD_MAX_SIZE > USB_KEEP_BELOW))
 #error USB_KEEP_BELOW must start a block-aligned range below 4 GiB clear of the payload
 #endif
+
+#if defined(RAM_EXTRA_START) || defined(RAM_EXTRA_END)
+#if !defined(RAM_EXTRA_START) || !defined(RAM_EXTRA_END) || !defined(RAM_STORAGE_PARTITION) || \
+    !defined(LOADER_RAM_ONLY) || defined(RAM_RADIO_STAGE) || !USB_KEEP_BELOW || \
+    RAM_EXTRA_START >= PAYLOAD_BASE || RAM_EXTRA_END > USB_KEEP_BELOW || \
+    RAM_EXTRA_END <= PAYLOAD_BASE + PAYLOAD_MAX_SIZE || \
+    ((RAM_EXTRA_START | RAM_EXTRA_END | PAYLOAD_BASE | PAYLOAD_MAX_SIZE) & (PAGE_SIZE_MAX - 1))
+#error Extra RAM needs a bounded storage-only profile with distinct banks either side of the payload
+#endif
+#endif

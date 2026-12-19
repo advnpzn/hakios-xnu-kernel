@@ -351,6 +351,35 @@ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
  static bool alloc_asid(pmap_t pmap);
  static void free_asid(pmap_t pmap);
  static void flush_mmu_tlb_region_asid_async(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only, bool strong);
+@@ -2329,6 +2336,9 @@ pmap_bootstrap(
+ 	 * pp_attr_table, etc). This function will use `avail_start` to allocate
+ 	 * space for these data structures.
+ 	 */
++	/* Size page-indexed tables for the full span. pa_valid excludes any holes. */
++	vm_first_phys = HAKIOS_EXTRA_PA(ptoa(pmap_first_pnum)) ? ptoa(pmap_first_pnum) : gPhysBase;
++	vm_last_phys = trunc_page(avail_end);
+ 	pmap_data_bootstrap();
+ 
+ 	/**
+@@ -2349,9 +2359,6 @@ pmap_bootstrap(
+ 
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+-	vm_first_phys = gPhysBase;
+-	vm_last_phys = trunc_page(avail_end);
+-
+ 	queue_init(&map_pmap_list);
+ 	queue_enter(&map_pmap_list, kernel_pmap, pmap_t, pmaps);
+ 	free_page_size_tt_list = TT_FREE_ENTRY_NULL;
+@@ -2819,7 +2826,7 @@ pmap_init(
+ 	 *	structures for pages we allocate to be page tables in
+ 	 *	pmap_expand().
+ 	 */
+-	_vm_object_allocate(mem_size, pmap_object, VM_MAP_SERIAL_SPECIAL);
++	_vm_object_allocate(vm_last_phys - vm_first_phys, pmap_object, VM_MAP_SERIAL_SPECIAL);
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
 @@ -4952,8 +4959,8 @@ pmap_page_protect_options_with_flush_range(
  			}
  #endif
@@ -423,6 +452,72 @@ diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
  #endif /* defined(ARM_LARGE_MEMORY) */
  
  typedef uint64_t tt_entry_t; /* translation table entry type */
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -635,7 +635,7 @@ pmap_data_bootstrap(void)
+ 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory. */
+-	unsigned int npages = (unsigned int)atop(mem_size);
++	unsigned int npages = (unsigned int)atop(vm_last_phys - vm_first_phys);
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+@@ -1235,7 +1235,7 @@ pmap_enqueue_pages(vm_page_t list)
+ 
+ 	_vm_page_list_foreach_consume(mem, &list) {
+ 		const vm_object_offset_t offset =
+-		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - gPhysBase);
++		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - vm_first_phys);
+ 
+ 		vm_page_insert_internal(mem, pmap_object, offset,
+ 		    VM_KERN_MEMORY_PTE, VMPI_NONE, &delayed_acct);
+@@ -1553,7 +1553,7 @@ pmap_pages_free(pmap_paddr_t pa, __assert_only unsigned size)
+ 		 * Remove the page from the pmap's VM object and return it back to the
+ 		 * VM's global free list of pages.
+ 		 */
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (pa - vm_first_phys));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 		vm_page_lock_queues();
+@@ -3480,8 +3480,9 @@ pmap_compute_io_rgns(void)
+ 			    __func__, i, ranges[i].addr, ranges[i].len);
+ 		}
+ 
++		/* Keep I/O out of the entire managed span, including lower banks. */
+ 		if (!(ranges[i].wimg & PMAP_IO_RANGE_NOT_IO) &&
+-		    !(ranges[i].addr >= avail_end || rgn_end <= gPhysBase)) {
++		    !(ranges[i].addr >= avail_end || rgn_end <= vm_first_phys)) {
+ 			panic("%s: I/O %u addr 0x%llx length 0x%llx overlaps physical memory",
+ 			    __func__, i, ranges[i].addr, ranges[i].len);
+ 		}
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -74,7 +74,8 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++	return (pa >= vm_first_phys) && (pa < vm_last_phys) &&
++	       (pa >= gPhysBase || HAKIOS_EXTRA_PA(pa));
+ }
+ 
+ /**
+diff --git a/osfmk/arm/pmap/pmap_ppl_interface.c b/osfmk/arm/pmap/pmap_ppl_interface.c
+--- a/osfmk/arm/pmap/pmap_ppl_interface.c
++++ b/osfmk/arm/pmap/pmap_ppl_interface.c
+@@ -139,7 +139,7 @@ pmap_release_ppl_pages_to_kernel(void)
+ 		 */
+ 		vm_object_lock(pmap_object);
+ 
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (pa - vm_first_phys));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 
 diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
 --- a/osfmk/arm/rtclock.c
 +++ b/osfmk/arm/rtclock.c
@@ -440,6 +535,164 @@ diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
  }
  
  void
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -41,6 +41,7 @@
+ #include <machine/atomic.h>
+ #include <arm64/proc_reg.h>
+ #include <arm64/lowglobals.h>
++#include <arm64/hakios_ram.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/misc_protos.h>
+ #include <pexpert/arm64/boot.h>
+@@ -125,6 +126,43 @@ SECURITY_READ_ONLY_LATE(vm_offset_t) vm_kernelcache_top;
+ SECURITY_READ_ONLY_LATE(unsigned long) gVirtBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysSize;
++
++/* Keep startup and the linear vm_pages[] in the primary bank. Lower banks
++ * get their own physical-aperture mappings and canonical VM pages later. */
++SECURITY_READ_ONLY_LATE(static struct hakios_ram_bank) extra_ram[HAKIOS_EXTRA_RAM_BANKS];
++SECURITY_READ_ONLY_LATE(static unsigned int) extra_count;
++SECURITY_READ_ONLY_LATE(static uint64_t) extra_bytes;
++
++int
++hakios_extra_contains(unsigned long pa)
++{
++	return hakios_ram_has(extra_ram, extra_count, pa);
++}
++
++static void
++hakios_read_banks(uint64_t limit)
++{
++#if !XNU_MONITOR && !KASAN && !HAS_MTE
++	DTEntry chosen = NULL;
++	const void *bytes = NULL;
++	unsigned int len = 0;
++	if (limit || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++	    SecureDTGetProperty(chosen, HAKIOS_EXTRA_RAM_KEY, &bytes, &len) != kSuccess ||
++	    !len || len > sizeof(extra_ram) || len % sizeof(extra_ram[0])) {
++		return;
++	}
++	unsigned int count = len / sizeof(extra_ram[0]);
++	/* Apple device tree properties can be only four-byte aligned. */
++	memcpy(extra_ram, bytes, len);
++	extra_bytes = hakios_ram_bytes(extra_ram, count, gPhysBase, PAGE_MASK);
++	if (extra_bytes) {
++		extra_count = count;
++		pmap_first_pnum = (ppnum_t)atop(extra_ram[0].start);
++	}
++#else
++	(void)limit;
++#endif
++}
+ SECURITY_READ_ONLY_LATE(unsigned long) gT0Sz = T0SZ_BOOT;
+ SECURITY_READ_ONLY_LATE(unsigned long) gT1Sz = T1SZ_BOOT;
+ 
+@@ -1040,7 +1078,8 @@ arm_vm_page_granular_helper(vm_offset_t start, vm_offset_t _end, vm_offset_t va,
+ 		if ((pa + len) > real_avail_end) {
+ 			_end -= (pa + len - real_avail_end);
+ 		}
+-		assert((start - gVirtBase + gPhysBase - pa_offset) >= gPhysBase);
++		assert((start - gVirtBase + gPhysBase - pa_offset) >= gPhysBase ||
++		    HAKIOS_EXTRA_PA(start - gVirtBase + gPhysBase - pa_offset));
+ 
+ 		/* Round up to the nearest PAGE_SIZE boundary when creating mappings:
+ 		 * PAGE_SIZE may be a multiple of ARM_PGBYTES, and we don't want to leave
+@@ -1140,7 +1179,7 @@ arm_vm_page_granular_prot(vm_offset_t start, unsigned long size, pmap_paddr_t pa
+ 
+ 			tte2 = arm_kva_to_tte(align_start);
+ 
+-			if ((pa >= gPhysBase) && (pa < real_avail_end)) {
++			if ((pa >= gPhysBase || HAKIOS_EXTRA_PA(pa)) && (pa < real_avail_end)) {
+ 				tmplate = (pa & ARM_TTE_BLOCK_L2_MASK) | ARM_TTE_TYPE_BLOCK
+ 				    | ARM_TTE_VALID | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_NX
+ 				    | ARM_TTE_BLOCK_AP(pte_prot_APX) | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY)
+@@ -1639,6 +1678,12 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+ 	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
+ 
++	for (unsigned int i = 0; i < extra_count; i++) {
++		uint64_t pa = extra_ram[i].start;
++		arm_vm_physmap_slide(temp_ptov_table, gVirtBase - (gPhysBase - pa),
++		    extra_ram[i].end - pa, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	}
++
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+ 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
+@@ -1670,6 +1715,25 @@ arm_vm_prot_finalize(boot_args * args __unused)
+ 	 */
+ 
+ 	ml_static_mfree(phystokv(gPhysBase), segLOWEST - gVirtBase);
++	/* ml_static_mfree registers these below-array pages in the canonical
++	 * radix tree. The deferred list releases them after the aperture settles. */
++	for (unsigned int i = 0; i < extra_count; i++) {
++		uint64_t lo = extra_ram[i].start, hi = extra_ram[i].end;
++		vm_offset_t va = phystokv(lo);
++		for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE) {
++			if (kvtophys(va + pa - lo) != pa || !pmap_valid_page((ppnum_t)atop(pa))) {
++				panic("invalid extra RAM mapping at 0x%llx", pa);
++			}
++		}
++		ml_static_mfree(va, hi - lo);
++		for (uint64_t pa = lo; pa < hi; pa += PAGE_SIZE) {
++			vm_page_t page = vm_page_find_canonical((ppnum_t)atop(pa));
++			if (!page || VM_PAGE_GET_PHYS_PAGE(page) != atop(pa)) {
++				panic("missing extra RAM page at 0x%llx", pa);
++			}
++		}
++		printf("ram: registered %llu pages from 0x%llx to 0x%llx\n", (hi - lo) >> PAGE_SHIFT, lo, hi);
++	}
+ 
+ 	/*
+ 	 * KTRR support means we will be mucking with these pages and trying to
+@@ -1840,7 +1904,11 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 * in units of the hardware page size and should not need similar treatment.
+ 	 */
+ 	gPhysSize = mem_size = ((gPhysBase + args->memSize) & ~PAGE_MASK) - gPhysBase;
++	hakios_read_banks(memory_size);
+ 	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
++	if (extra_bytes && mem_actual < mem_size + extra_bytes) {
++		mem_actual = mem_size + extra_bytes;
++	}
+ 
+ 	if ((memory_size != 0) && (mem_size > memory_size)) {
+ 		mem_size = memory_size;
+@@ -1855,7 +1923,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #endif
+ 
+ #if defined(ARM_LARGE_MEMORY)
+-	unsigned long physmap_l1_entries = ((real_phys_size + ARM64_PHYSMAP_SLIDE_RANGE) >> ARM_TT_L1_SHIFT) + 1;
++	unsigned long physmap_l1_entries = ((real_phys_size + extra_bytes + extra_count * ARM_TT_TWIG_SIZE +
++	    ARM64_PHYSMAP_SLIDE_RANGE) >> ARM_TT_L1_SHIFT) + 1;
+ 	physmap_base = VM_MIN_KERNEL_ADDRESS - (physmap_l1_entries << ARM_TT_L1_SHIFT);
+ #else
+ 	physmap_base = phystokv(args->topOfKernelData);
+@@ -1884,10 +1953,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #if defined(ARM_LARGE_MEMORY)
+ 	/* For large memory systems with no PPL such as virtual machines */
+ 	static_memory_end = phystokv(args->topOfKernelData);
+-	physmap_end = physmap_base + real_phys_size;
++	physmap_end = physmap_base + real_phys_size + extra_bytes + extra_count * ARM_TT_TWIG_SIZE;
+ #else
+-	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+-	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	static_memory_end = physmap_base + mem_size + extra_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	physmap_end = physmap_base + real_phys_size + extra_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+ #endif // ARM_LARGE_MEMORY
+ #endif
+ 
+@@ -2221,6 +2290,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		flush_mmu_tlb();
+ 	}
+ 
++	/* avail_end and first_avail describe only the contiguous bootstrap bank. */
++	mem_size += extra_bytes;
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+ 	max_mem = mem_size;
+ 	vm_kernel_slid_base = segLOWESTTEXT;
 diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 --- a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 +++ b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
@@ -2199,6 +2452,37 @@ diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
  		gc_acquired = FALSE;
  		gc_desire_text = FALSE;
  		gc_enable( FALSE );
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -347,7 +347,17 @@ __END_DECLS
+  */
+ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
+ 
+-#define isphysmem(a)            (((vm_address_t)(a) - gPhysBase) < gPhysSize)
++/* The bootstrap mapping stays linear. A loader may also offer separate
++ * lower banks. Addresses in the intervening holes remain unmanaged. */
++#if defined(__arm64__) && !CONFIG_SPTM
++__BEGIN_DECLS
++extern int hakios_extra_contains(unsigned long pa);
++__END_DECLS
++#define HAKIOS_EXTRA_PA(a)      ((vm_address_t)(a) < gPhysBase && hakios_extra_contains((vm_address_t)(a)))
++#else
++#define HAKIOS_EXTRA_PA(a)      0
++#endif
++#define isphysmem(a)            ((((vm_address_t)(a) - gPhysBase) < gPhysSize) || HAKIOS_EXTRA_PA(a))
+ #define physmap_enclosed(a)     isphysmem(a)
+ 
+ /*
+@@ -357,7 +367,7 @@ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
+  */
+ #include <stdint.h>
+ extern uint64_t                 gDramBase, gDramSize;
+-#define is_dram_addr(addr)      (((uint64_t)(addr) - gDramBase) < gDramSize)
++#define is_dram_addr(addr)      ((((uint64_t)(addr) - gDramBase) < gDramSize) || HAKIOS_EXTRA_PA(addr))
+ 
+ #endif /* MACH_KERNEL_PRIVATE */
+ 
 diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
 --- a/osfmk/prng/prng_random.c
 +++ b/osfmk/prng/prng_random.c

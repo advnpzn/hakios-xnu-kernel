@@ -29,6 +29,8 @@
     "dynamic_partitions": true,
     "payload_base": "0xb0000000",
     "usb_keep_below": "0xc0000000",
+    "extra_ram_start": "0xa1800000",
+    "extra_ram_end": "0xbcc00000",
     "payload_size": "0x04000000"
   }
 }

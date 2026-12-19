@@ -146,7 +146,9 @@ def loader_flags(profile):
     if profile['stage'] in STORAGE_STAGES:
         label = profile.get('system_partition')
         require(label == 'userdata', 'missing Gram system partition selection')
-        extra = ('-DRAM_STORAGE_PARTITION=' + label,)
+        extra = ('-DRAM_STORAGE_PARTITION=' + label,
+                 f'-DRAM_EXTRA_START={boot["extra_ram_start"]}ULL',
+                 f'-DRAM_EXTRA_END={boot["extra_ram_end"]}ULL')
         if profile['stage'] in DISK_STAGES:
             extra += (f'-DRAM_STORAGE_DATA={storage.DATA_FIRST}',)
     if profile['stage'] in RADIO_STAGES:

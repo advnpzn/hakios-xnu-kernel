@@ -82,6 +82,10 @@ class Gram(unittest.TestCase):
                     self.assertFalse(any(a.startswith(('ufs_write=', 'root_apfs=', 'var_apfs=')) for a in args))
                 access = stage in configure.STORAGE_STAGES
                 self.assertEqual('-DRAM_STORAGE_PARTITION=userdata' in flags, access)
+                self.assertEqual('-DRAM_EXTRA_START=0xa1800000ULL' in flags, access)
+                self.assertEqual('-DRAM_EXTRA_END=0xbcc00000ULL' in flags, access)
+                if access:
+                    self.assertTrue({'wifi=0', 'adsp=0', 'sound=0', 'gpu=0'} <= set(args))
                 if stage in configure.RADIO_STAGES:
                     level, seconds = configure.RADIO_STAGES[stage]
                     self.assertIn(f'sm7125_radio={level}', args)
