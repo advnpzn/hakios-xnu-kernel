@@ -15,6 +15,47 @@
 - (uint64_t)dedicatedMemorySize;
 @end
 
+@protocol GramLibrary <MTLLibrary>
+- (id)newLocalFunction:(MTLFunctionDescriptor *)descriptor;
+@end
+
+@protocol GramVariant <MTLFunction>
+- (NSData *)arcturusConstants;
+@end
+
+static int check_variants(id<MTLDevice> device)
+{
+    NSURL *url = [NSURL fileURLWithPath:@"/System/Library/Frameworks/QuartzCore.framework/default.metallib"];
+    NSError *error = nil;
+    id<GramLibrary> lib = (id)[device newLibraryWithURL:url error:&error];
+    CHECK(lib && [lib respondsToSelector:@selector(newLocalFunction:)]);
+    MTLFunctionDescriptor *desc = [MTLFunctionDescriptor functionDescriptor];
+    desc.name = @"VfxXgh";
+    id<MTLFunction> base = [lib newFunctionWithName:desc.name];
+    NSDictionary *declared = base.functionConstantsDictionary;
+    LOG("QuartzCore has %lu functions, %s has %lu constants\n",
+        lib.functionNames.count, desc.name.UTF8String, declared.count);
+    CHECK(base && declared.count && declared.count <= 64);
+    id<GramVariant> variants[2] = { nil, nil };
+    for (unsigned value = 0; value < 2; ++value) {
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        uint64_t words[4] = { value, 0, 0, 0 };
+        for (MTLFunctionConstant *c in declared.allValues)
+            [values setConstantValue:words type:c.type atIndex:c.index];
+        desc.constantValues = values;
+        [values release];
+        variants[value] = [lib newLocalFunction:desc];
+        CHECK(variants[value] && [variants[value] arcturusConstants].length);
+    }
+    CHECK(![[variants[0] arcturusConstants] isEqual:[variants[1] arcturusConstants]]);
+    [variants[0] release];
+    [variants[1] release];
+    [base release];
+    [lib release];
+    LOG("two independent QuartzCore function variants passed\n");
+    return 0;
+}
+
 static int run(void)
 {
     char board[64] = "";
@@ -99,6 +140,7 @@ static int run(void)
     LOG("render pass clear and readback 512/512 passed\n");
     [tex release];
     [queue release];
+    CHECK(!check_variants(device));
     [device release];
     return 0;
 }

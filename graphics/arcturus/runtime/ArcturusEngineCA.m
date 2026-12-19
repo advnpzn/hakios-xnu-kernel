@@ -2693,7 +2693,31 @@ hm_dump_refused(const char *label, id function)
 	hm_dump_function(label, function, "metal_dump=refused", NULL, 0);
 }
 
+#if defined(HM_STOCK_QUARTZCORE) && defined(ARCTURUS_ENGINE_A618) && defined(ARCTURUS_ENGINE_IOKIT_ONLY)
+#define HM_LOCAL_SPECIALIZATION 1
+#import "ArcturusSpecialization.h"
+#endif
+
 @implementation ArcturusDevice
+
+#ifdef HM_LOCAL_SPECIALIZATION
+- (id)newLibraryWithURL:(NSURL *)url error:(NSError **)error
+{
+	return hm_owned_library([super newLibraryWithURL:url error:error]);
+}
+- (id)newLibraryWithFile:(NSString *)path error:(NSError **)error
+{
+	return hm_owned_library([super newLibraryWithFile:path error:error]);
+}
+- (id)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error
+{
+	return hm_owned_library([super newLibraryWithData:data error:error]);
+}
+- (id)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error
+{
+	return hm_owned_library([super newDefaultLibraryWithBundle:bundle error:error]);
+}
+#endif
 
 /* Declared at +load because Metal loads this bundle and is therefore already in the process; -initWithAcceleratorPort:
  * declares it again for a process that loaded the bundle by hand before asking Metal anything. */
@@ -4068,6 +4092,15 @@ hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out
 static unsigned
 hm_function_constants(id function, arcturus_engine_constant *out, unsigned max)
 {
+#ifdef HM_LOCAL_SPECIALIZATION
+	if ([function isKindOfClass:[ArcturusSpecializedFunction class]]) {
+		NSData *data = [function arcturusConstants];
+		unsigned count = (unsigned)(data.length / sizeof(*out));
+		if (count > max) return 0;
+		memcpy(out, data.bytes, data.length);
+		return count;
+	}
+#endif
 	SEL scriptSel = sel_getUid("specializationAirScript");
 
 	if (function != nil && [function respondsToSelector:scriptSel]) {
