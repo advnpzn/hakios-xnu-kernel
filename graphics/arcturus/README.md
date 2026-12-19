@@ -87,6 +87,17 @@ make tsan            # Run suite under ThreadSanitizer
 make asan            # Run suite under AddressSanitizer
 ```
 
+### Adreno 618 fixture encoder
+
+The default build targets the existing 635 path. For the legacy A618
+configuration use `CHIP=618`. Host and Darwin outputs get their own
+`-a618` suffix. From `graphics/arcturus`, build the encoder with
+`make CHIP=618 a618-draw`. The optional `make CHIP=618 a618-check`
+compares both generated headers with the kernel fixtures and checks
+register destinations against the CP protection spans. Neither step
+needs phone firmware. The Gram RAM diagnostic accepts only these fixed
+draws and its fill commands. It does not expose a Metal device to apps.
+
 With a host Mesa build (`tools/mk-mesa-host.sh`):
 ```sh
 make test MESA=1 -j4

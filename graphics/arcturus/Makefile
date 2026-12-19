@@ -7,19 +7,29 @@
 #   make check           the tests, then the Metal plug-in (plugin/) on this Mac twice: as hakios-xnu-kernel builds it without
 #                        arcturus-engine, and with it (plugin/tests/arcturus-plugin-test.sh; macOS only)
 #   make ios             the library and the probe for iOS 16.5 on the phone (needs the iPhoneOS 16.5 SDK; THEOS
-#                        or SDK= says where), into out/ios/ (make darwin: the same)
+#                        or SDK= says where), into $(IOSOUT)/ (make darwin: the same)
 #   make clean
+
+# Keep artifacts and Mesa cache identities separate when switching GPU generations.
+CHIP      ?= 635
+ifeq ($(CHIP),618)
+CHIP_FLAGS = -DARCTURUS_ENGINE_A618=1
+CHIP_DIR = -a618
+else ifneq ($(CHIP),635)
+$(error CHIP must be 635 or 618)
+endif
+IOSOUT = out/ios$(CHIP_DIR)
 
 CXX       ?= c++
 CXXFLAGS  ?= -O2 -g
 # `override`: a CXXFLAGS given on the command line replaces the variable, and the flags below used to go with it
 # (make test CXXFLAGS=-O1 then found no headers)
-override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude
+override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror $(CHIP_FLAGS) -Iinclude
 SAN       ?=
 ifneq ($(SAN),)
 override CXXFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
 endif
-HOSTOUT   = out/host$(if $(SAN),-$(SAN))
+HOSTOUT   = out/host$(CHIP_DIR)$(if $(SAN),-$(SAN))
 .DEFAULT_GOAL := test
 
 # The host tools that make shader kernels into fixtures (tools/kernels.mk), and the link of Mesa's compiler libraries
@@ -41,7 +51,7 @@ IOS_ARCH  ?= arm64
 ifneq ($(strip $(MESA)),)
 override CXXFLAGS += -DARCTURUS_ENGINE_MESA $(ARCTURUS_ENGINE_MESA_CXXFLAGS)
 HOSTLIBS  += $(ARCTURUS_ENGINE_MESA_LIBS)
-HOSTOUT   = out/host-mesa$(if $(SAN),-$(SAN))
+HOSTOUT   = out/host-mesa$(CHIP_DIR)$(if $(SAN),-$(SAN))
 endif
 # the SDK: DARWIN_SDK (as kernel/build.sh takes it), or as hakios lays it out: theos, or on macOS xnu-deps/theos-mac
 SDK       ?= $(abspath $(firstword $(wildcard $(DARWIN_SDK) $(THEOS)/sdks/iPhoneOS16.5.sdk $(HAKIOS)/xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk $(HOME)/theos/sdks/iPhoneOS16.5.sdk)))
@@ -62,6 +72,19 @@ endif
 CORE      = src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp src/render.cpp src/link.cpp src/compiler.cpp src/metallib.cpp src/c_api.cpp
 HOST      = $(CORE) src/fake_gpu.cpp
 TESTS     = $(wildcard validation/*_test.cpp) validation/main.cpp
+
+# Build the fixed fixture encoder without invoking the generator or a test.
+ifeq ($(CHIP),618)
+.PHONY: a618-draw a618-check
+a618-draw: $(HOSTOUT)/a618_draw
+
+a618-check: $(HOSTOUT)/a618_draw
+	python3 validation/check_a618.py $<
+
+$(HOSTOUT)/a618_draw: validation/a618_draw.cpp $(HOST) $(wildcard include/arcturus-engine/*.hpp) $(wildcard validation/fixtures/tri_*_air.hpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -pthread -o $@ $(HOST) $< $(HOSTLIBS)
+endif
 
 .PHONY: test tsan asan check ios darwin clean sweep helper helper-test
 
@@ -96,12 +119,12 @@ check: test
 	GPU=1 runtime/validation/arcturus-plugin-test.sh
 
 # (the probe compiles in the fixtures as they are in the repository; a host build of Mesa is needed only to make them again)
-ios: out/ios/libarcturus-engine.a out/ios/arcturus-engine-probe
+ios: $(IOSOUT)/libarcturus-engine.a $(IOSOUT)/arcturus-engine-probe
 
 darwin: ios
 
 # with MESA=1 the compiler goes to the phone too, against the iOS build of Mesa's libraries (IOS_MESA_BUILD, tools/compiler.mk)
-IOS_CXXFLAGS = -std=c++17 -O2 -Wall -Wextra -Werror
+IOS_CXXFLAGS = $(CHIP_FLAGS) -std=c++17 -O2 -Wall -Wextra -Werror
 IOS_LIBS     =
 ifneq ($(strip $(MESA)),)
 IOS_CXXFLAGS += -DARCTURUS_ENGINE_MESA $(ARCTURUS_ENGINE_IOS_MESA_CXXFLAGS)
@@ -116,27 +139,27 @@ IOS_CACHE_HEADERS := $(filter-out %/command.hpp %/gpu.hpp %/pm4.hpp %/fake_gpu.h
 IOS_CACHE_BUILD := $(shell cat src/compiler.cpp $(IOS_CACHE_HEADERS) $(wildcard $(filter %.a,$(ARCTURUS_ENGINE_IOS_MESA_LIBS))) 2>/dev/null \
 	| (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-24)
 ifneq ($(strip $(IOS_CACHE_BUILD)),)
-IOS_CXXFLAGS += -DARCTURUS_ENGINE_CACHE_BUILD='"$(IOS_CACHE_BUILD)"'
+IOS_CXXFLAGS += -DARCTURUS_ENGINE_CACHE_BUILD='"$(IOS_CACHE_BUILD)$(CHIP_DIR)"'
 endif
 endif
 
-out/ios/libarcturus-engine.a: $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp $(wildcard include/arcturus-engine/*.hpp)
-	@mkdir -p out/ios/obj
-	cd out/ios/obj && for f in $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp; do \
+$(IOSOUT)/libarcturus-engine.a: $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp $(wildcard include/arcturus-engine/*.hpp)
+	@mkdir -p $(IOSOUT)/obj
+	cd $(IOSOUT)/obj && for f in $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp; do \
 		$(IOS_CXX) $(IOS_CXXFLAGS) -I../../../include -c ../../../$$f || exit 1; done
-	rm -f $@ && $(IOS_AR) $@ out/ios/obj/*.o
+	rm -f $@ && $(IOS_AR) $@ $(IOSOUT)/obj/*.o
 
 # (and the front end's archive, as the host tests: a probe linked before the front end changed tests the old one)
-out/ios/arcturus-engine-probe: tools/probe.cpp out/ios/libarcturus-engine.a $(wildcard validation/fixtures/*.hpp) \
+$(IOSOUT)/arcturus-engine-probe: tools/probe.cpp $(IOSOUT)/libarcturus-engine.a $(wildcard validation/fixtures/*.hpp) \
 		$(if $(strip $(MESA)),$(IOS_MESA_BUILD)/src/compiler/air/libair.a)
-	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -o $@ tools/probe.cpp out/ios/libarcturus-engine.a $(IOS_LIBS) \
+	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -o $@ tools/probe.cpp $(IOSOUT)/libarcturus-engine.a $(IOS_LIBS) \
 		-framework IOKit -framework CoreFoundation -framework IOSurface
 
 # render_test on the phone, the fake GPU as on the host: the same encoding timed on both processors
-# (ARCTURUS_ENGINE_BENCH=N out/ios/arcturus-engine-tests the_cost_of_a_draw; hakios_bench_mark, the bracket a sampler may give
+# (ARCTURUS_ENGINE_BENCH=N $(IOSOUT)/arcturus-engine-tests the_cost_of_a_draw; hakios_bench_mark, the bracket a sampler may give
 # the timed loop, left undefined: a weak import)
-out/ios/arcturus-engine-tests: validation/main.cpp validation/render_test.cpp validation/test.hpp out/ios/libarcturus-engine.a $(wildcard validation/fixtures/*.hpp)
-	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -Ivalidation -o $@ validation/main.cpp validation/render_test.cpp out/ios/libarcturus-engine.a $(IOS_LIBS) \
+$(IOSOUT)/arcturus-engine-tests: validation/main.cpp validation/render_test.cpp validation/test.hpp $(IOSOUT)/libarcturus-engine.a $(wildcard validation/fixtures/*.hpp)
+	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -Ivalidation -o $@ validation/main.cpp validation/render_test.cpp $(IOSOUT)/libarcturus-engine.a $(IOS_LIBS) \
 		-framework IOKit -framework CoreFoundation -framework IOSurface -Wl,-U,_hakios_bench_mark
 
 # a kernel's bitcode as a header, for a probe that compiles it on the phone (our own kernels only: tools/kernels/*.ll)

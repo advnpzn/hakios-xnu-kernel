@@ -168,7 +168,8 @@ bool allZero(const uint32_t* d, uint32_t n) {
 }
 }  // namespace
 
-FakeGpu::FakeGpu(bool async, uint32_t delayUs, bool recovers) : async_(async), recovers_(recovers), delayUs_(delayUs) {
+FakeGpu::FakeGpu(bool async, uint32_t delayUs, bool recovers, AddressBase first)
+    : nextIova_(uint64_t(first)), async_(async), recovers_(recovers), delayUs_(delayUs) {
     if (async_) {
         thread_ = std::thread([this] { worker(); });
     }
@@ -584,6 +585,7 @@ bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool samp
     const uint32_t tile = fieldOf(d[0], A6XX_TEX_CONST_0_TILE_MODE__MASK, A6XX_TEX_CONST_0_TILE_MODE__SHIFT);
     // (GMEM's layout first: its rows are the bin's, not the image's)
     if (tile == TILE6_2) {
+        base -= a6xx::kGmemBase;   // (an address in GMEM, from its base: 1 MiB on the A618)
         // a bin in GMEM (a framebuffer fetch in a tile, tu_emit_input_attachments): sampled, in a tile, a 2D of one
         // layer whose rows are the bin's, below the CCU's colour cache -- nothing of memory is read
         uint32_t binW = 0, binH = 0, win[4] = {};
@@ -753,11 +755,25 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
         fault("SP_CS_CTRL_REG0 and HLSQ_CS_CNTL_1 disagree about the thread size");
         return false;
     }
-    if (reg(REG_A6XX_HLSQ_CS_CNTL_0) != reg(REG_A6XX_SP_CS_CNTL_0) || reg(REG_A6XX_HLSQ_CS_CNTL_1) != reg(REG_A6XX_SP_CS_CNTL_1)) {
+    // The A618 has no LPAC copies (Mesa computerator/a6xx.cc). Check both their absence
+    // on gen1 and their contents on gen4. The primary controls are required on both.
+    if (!written_.count(REG_A6XX_HLSQ_CS_CNTL_0) || !written_.count(REG_A6XX_HLSQ_CS_CNTL_1) ||
+        !written_.count(REG_A6XX_SP_CS_CTRL_REG1)) {
+        fault("missing primary compute control registers");
+        return false;
+    }
+    if (bool(written_.count(REG_A6XX_SP_CS_CNTL_0)) != kHasLpac ||
+        bool(written_.count(REG_A6XX_SP_CS_CNTL_1)) != kHasLpac ||
+        bool(written_.count(REG_A6XX_HLSQ_CS_CTRL_REG1)) != kHasLpac) {
+        fault("LPAC compute register set does not match this GPU");
+        return false;
+    }
+    if (kHasLpac && (reg(REG_A6XX_HLSQ_CS_CNTL_0) != reg(REG_A6XX_SP_CS_CNTL_0) ||
+                     reg(REG_A6XX_HLSQ_CS_CNTL_1) != reg(REG_A6XX_SP_CS_CNTL_1))) {
         fault("the HLSQ's and the SP's copies of the id registers (CS_CNTL_0, CS_CNTL_1) differ");
         return false;
     }
-    if (reg(REG_A6XX_SP_CS_CTRL_REG1) != reg(REG_A6XX_HLSQ_CS_CTRL_REG1)) {
+    if (kHasLpac && reg(REG_A6XX_SP_CS_CTRL_REG1) != reg(REG_A6XX_HLSQ_CS_CTRL_REG1)) {
         fault("SP_CS_CTRL_REG1 and HLSQ_CS_CTRL_REG1 differ about shared memory and the constant split");
         return false;
     }
@@ -1879,11 +1895,11 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         }
         if ((stencilInfo & A6XX_RB_STENCIL_INFO_SEPARATE_STENCIL) != 0) {
             const uint64_t spitch = uint64_t(reg(REG_A6XX_RB_STENCIL_INFO + 1) & 0xfff) << 6, sbase = reg64(REG_A6XX_RB_STENCIL_INFO + 3);
-            const uint32_t br = reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR);
-            const uint64_t width = (br & 0x3fff) + 1, rows = ((br >> 16 & 0x3fff) + 1 + 31) / 32 * 32;
-            if (sbase % 4096 != 0 || spitch % 128 != 0 || spitch < width || at(sbase, rows * spitch) == nullptr) {
+            // Use the same clipped tile bounds as color before rounding the allocation height.
+            const uint64_t stencilRows = (rows + 31) / 32 * 32;
+            if (sbase % 4096 != 0 || spitch % 128 != 0 || spitch < width || at(sbase, stencilRows * spitch) == nullptr) {
                 fault(text("the stencil buffer at %#llx with a pitch of %llu bytes, ", sbase, spitch) +
-                      text("%llu rows: not 4096-aligned, not a multiple of 128, narrower than the window, or outside every buffer", rows));
+                      text("%llu rows: not 4096-aligned, not a multiple of 128, narrower than the window, or outside every buffer", stencilRows));
                 return false;
             }
             if (stencilTest) drawsWithoutDepthFlush_++;
@@ -1908,12 +1924,12 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             const uint64_t pitch = uint64_t(fieldOf(reg(REG_A6XX_RB_DEPTH_BUFFER_PITCH), A6XX_RB_DEPTH_BUFFER_PITCH__MASK, A6XX_RB_DEPTH_BUFFER_PITCH__SHIFT))
                                    << A6XX_RB_DEPTH_BUFFER_PITCH__SCALE;
             const uint64_t base = reg64(REG_A6XX_RB_DEPTH_BUFFER_BASE);
-            const uint32_t br = reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR);
-            const uint64_t width = (br & 0x3fff) + 1, rows = ((br >> 16 & 0x3fff) + 1 + 15) / 16 * 16;
+            // Use the same clipped tile bounds as color before rounding the allocation height.
+            const uint64_t depthRows = (rows + 15) / 16 * 16;
             // (a multisample one holds the draw's sample count of 4-byte depths a texel: fdl6's cpp 4 * samples, its pitch a
             // multiple of 64 such texels)
-            if (base % 4096 != 0 || pitch % (256 * d.samples) != 0 || pitch < width * 4 * d.samples || at(base, rows * pitch) == nullptr) {
-                fault(text("the depth buffer at %#llx with a pitch of %llu bytes, ", base, pitch) + text("%llu rows, ", rows) +
+            if (base % 4096 != 0 || pitch % (256 * d.samples) != 0 || pitch < width * 4 * d.samples || at(base, depthRows * pitch) == nullptr) {
+                fault(text("the depth buffer at %#llx with a pitch of %llu bytes, ", base, pitch) + text("%llu rows, ", depthRows) +
                       text("%llu sample(s): not 4096-aligned, not a multiple of 256 a sample, narrower than the window, or outside every buffer", d.samples));
                 return false;
             }
@@ -2527,6 +2543,11 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 if (inTile_ && !binning_) seen_.push_back(DrawSeen{stats_.tiles, tileDraws_ - 1, stateHash(), regs_});
                 break;
             case CP_BLIT:
+                if (a6xx::kA618 && !lastWasWfi_) {
+                    // blit_wfi_quirk (render::cpBlitScale): on the A618 a draw then a CP_BLIT with nothing between hangs
+                    fault("a CP_BLIT not right after a CP_WAIT_FOR_IDLE: the A618 needs one (Mesa's blit_wfi_quirk)");
+                    return false;
+                }
                 if (!execBlit(p, h.count)) {
                     return false;
                 }
@@ -2848,7 +2869,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         case kParamHighestBankBit: p->value = 14; return 0;
         case kParamRaytracing: p->value = 0; return 0;
         case kParamUbwcSwizzle: p->value = 6; return 0;
-        case kParamMacrotileMode: p->value = 1; return 0;
+        case kParamMacrotileMode: p->value = a6xx::kA618 ? 0 : 1; return 0;
         default: return EINVAL;                                      // (kIOReturnBadArgument there: VA_START, VA_SIZE among them)
         }
     }

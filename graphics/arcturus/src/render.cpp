@@ -719,7 +719,7 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
             if (gmem != nullptr) {
                 // In a tile the attachment is its bin in GMEM, which the fetch reads where the draws before it in the
                 // tile left it (tu_emit_input_attachments' patch for GMEM): GMEM's layout, the bin's width a row, the bin
-                // at GMEM's base (0 on this chip: the kernel's GMEM_BASE, as Linux answers for the A650 family) plus the
+                // at GMEM's base (kGmemBase: 0 on the A635, the A650 family; 1 MiB on the A618, as Linux answers) plus the
                 // attachment's place; the TP takes the tile's corner off the coordinates (SP_TP_WINDOW_OFFSET). No
                 // swap: GMEM holds the components in the RB's order, and the store puts the swap back.
                 // A multisample one keeps its descriptor's sample count, its row the bin's width of all its samples
@@ -728,7 +728,7 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
                 d.dword[0] |= A6XX_TEX_CONST_0_TILE_MODE(TILE6_2);
                 d.dword[2] = A6XX_TEX_CONST_2_TYPE(A6XX_TEX_2D) | A6XX_TEX_CONST_2_PITCH(gmem->binW * a.texture->info().bytesPerPixel * a.texture->samples());
                 d.dword[3] = 0;
-                d.dword[4] = gmem->base[kt.fbTarget - 1u];
+                d.dword[4] = kGmemBase + gmem->base[kt.fbTarget - 1u];   // (GMEM's own base: 1 MiB on the A618)
                 d.dword[5] &= A6XX_TEX_CONST_5_DEPTH__MASK;
                 for (uint32_t w = 6; w < 16; w++) d.dword[w] = 0;
             }
@@ -952,6 +952,17 @@ bool blendWords(const ColorBlend& b, const FormatInfo& f, BlendWords* out, std::
 // tu_clear_sysmem_attachment does after it (:4480-4489): the colour CCU cleaned (PC_CCU_FLUSH_COLOR_TS in the
 // 4-word form, waited for, as the tail does it) and invalidated, a WFI -- so that the draw's colour writes, which go
 // through the same CCU, start after the fill landed.
+// CP_BLIT, the 2D engine's one operation here. On the A618 a CP_WAIT_FOR_IDLE right before it: Mesa's blit_wfi_quirk
+// (freedreno_devices.py, set for the 615/616/618/619 only; freedreno_dev_info.h: "On a618 at least, there seems to be
+// an errata where a 3D draw followed by an A2D blit without any event or wait in between hangs waiting for the draw to
+// complete", seen with sysmem rendering), which turnip's r2d_run emits as tu_cs_emit_wfi just before its CP_BLIT.
+// (logs/ios27-*: the A618 stopped with CP and VBIF busy and nothing moving 1.5-3 minutes into CoreAnimation's
+// sysmem passes.)
+void cpBlitScale(pm4::Stream& stream) {
+    if constexpr (kA618) stream.waitForIdle();
+    command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+}
+
 void fillStream(pm4::Stream& stream, const Texture& target, const ClearWords& c, a6xx_tile_mode tile, uint32_t level = 0, uint32_t slice = 0) {
     const FormatInfo& f = target.info();
     const TextureLevel L = target.level(level);
@@ -980,7 +991,7 @@ void fillStream(pm4::Stream& stream, const Texture& target, const ClearWords& c,
         regs(stream, REG_A6XX_RB_2D_DST_INFO, {rb2dDstInfo(colorFmt(f), tile, f.swap, f.srgb), uint32_t(at), uint32_t(at >> 32), A6XX_RB_2D_DST_PITCH(uint32_t(L.pitch))});
         regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
     }
-    command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+    cpBlitScale(stream);
 }
 
 void clearStream(pm4::Stream& stream, const Texture& target, const ClearWords& c, uint64_t ts, uint32_t level = 0, uint32_t slice = 0) {
@@ -1026,7 +1037,7 @@ void stencilClearStream(pm4::Stream& stream, const Texture& t, uint32_t value, u
     regs(stream, REG_A6XX_RB_2D_SRC_SOLID_C0, {value & 0xffu, 0, 0, 0});
     regs(stream, REG_A6XX_RB_2D_DST_INFO, {rb2dDstInfo(FMT6_8_UINT, TILE6_3, WZYX, false), uint32_t(at), uint32_t(at >> 32), A6XX_RB_2D_DST_PITCH(uint32_t(t.stencilPitch()))});
     regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
-    command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+    cpBlitScale(stream);
     eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableStencilClearFlushAt, kStencilClearFlushValue, false);
     waitForWord(stream, table + kTableStencilClearFlushAt, kStencilClearFlushValue);
     eventTimestamp(stream, PC_CCU_FLUSH_DEPTH_TS, table + kTableStencilClearDepthFlushAt, kStencilClearDepthFlushValue, false);
@@ -2463,7 +2474,13 @@ bool gmemTiles(GmemPlan* plan, const uint32_t area[4]) {
     // written before the area was known), and a tile laid out narrower read through it as sheared rows (the screen in
     // stripes over two tile columns). Only the grid's corner, the columns, the rows and the bin height follow the area.
     if (p.binW == 0) {
-        p.cols = divUp(alignUp(w, kTileAlignW), kTileMaxW);
+        // On A618 a full-width multisample strip may have room for only 16
+        // rows, but a bin needs 32. Fit at least one row of tiles before
+        // choosing the column count. Do not change the width of a live plan.
+        uint32_t limit = std::min(alignUp(w, kTileAlignW), kTileMaxW);
+        while (limit >= kTileAlignW && binRows(p, limit) < kTileAlignH) limit -= kTileAlignW;
+        if (limit < kTileAlignW) return false;
+        p.cols = divUp(w, limit);
         p.binW = alignUp(divUp(w, p.cols), kTileAlignW);
         const uint32_t stripRows = binRows(p, p.binW);
         // (square: of the bins GMEM holds -- each height a multiple of kTileAlignH with the widest bin that fits it, a
@@ -3081,7 +3098,7 @@ bool encodeBlit(pm4::Stream& stream, const Texture& src, uint32_t srcLevel, Blit
         regs(stream, REG_A6XX_RB_2D_DST_INFO, {rb2dDstInfo(dstFmt, TILE6_LINEAR, dstSwap, srgb), uint32_t(to), uint32_t(to >> 32), A6XX_RB_2D_DST_PITCH(uint32_t(DL.pitch))});
         regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
     }
-    command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+    cpBlitScale(stream);
     // what a Clear's fill does after it, and then the pass's tail: the copy is in memory when the next thing reads it
     eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableClearFlushAt, kClearFlushValue, false);
     waitForWord(stream, table + kTableClearFlushAt, kClearFlushValue);
@@ -3116,7 +3133,7 @@ void encodeBytes(pm4::Stream& stream, uint64_t from, uint64_t to, uint64_t lengt
         regs(stream, REG_A6XX_SP_PS_2D_SRC_FLAGS, {0, 0, 0});
         regs(stream, REG_A6XX_RB_2D_DST_INFO, {rb2dDstInfo(FMT6_8_UNORM, TILE6_LINEAR, WZYX, false), uint32_t(dbase), uint32_t(dbase >> 32), A6XX_RB_2D_DST_PITCH(dpitch)});
         regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
-        command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+        cpBlitScale(stream);
         from += w;
         to += w;
         length -= w;

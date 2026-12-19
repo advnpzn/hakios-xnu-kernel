@@ -162,8 +162,8 @@ TEST(a_dispatch_gets_private_memory_and_the_threadgroup_memory_its_encoder_sets)
     auto at = [&](uint32_t reg) { size_t i = e.findReg(reg); return i == size_t(-1) ? 0xdeadbeefu : e.stream.words()[i]; };
     CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_PARAM), A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(512));
     CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_PARAM + 1), uint32_t(scratch->gpuAddress()));
-    CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_PARAM + 3), (512u * 4096u) >> 12);
-    CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET), (512u * 4096u) >> 11);
+    CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_PARAM + 3), (512u * kFibersPerSp) >> 12);
+    CHECK_EQ(at(REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET), (512u * kFibersPerSp) >> 11);
     // through a command buffer the queue's own is bound, and the fake takes the dispatch
     auto cb = r.queue->commandBuffer();
     CHECK(cb->dispatch(k, kGroups16, nullptr, {Binding{out.get(), 0}}));
@@ -180,7 +180,9 @@ TEST(a_dispatch_gets_private_memory_and_the_threadgroup_memory_its_encoder_sets)
     Encoded big(r, kernels::fill_id, kGroups16, nullptr, tg);
     CHECK(big.ok);
     CHECK_EQ(sharedField(big.stream.words()[big.findReg(REG_A6XX_SP_CS_CTRL_REG1)]), 7u);
-    CHECK_EQ(sharedField(big.stream.words()[big.findReg(REG_A6XX_HLSQ_CS_CTRL_REG1)]), 7u);
+    const auto copy = big.findReg(REG_A6XX_HLSQ_CS_CTRL_REG1);
+    CHECK_EQ(copy != size_t(-1), kHasLpac);
+    if (copy != size_t(-1)) CHECK_EQ(sharedField(big.stream.words()[copy]), 7u);
     tg.sharedBytes = 32 * 1024 + 1;
     Encoded over(r, kernels::fill_id, kGroups16, nullptr, tg);
     CHECK(!over.ok);
@@ -254,6 +256,7 @@ TEST(a_dispatch_of_fill_id_holds_together_and_the_fake_does_not_run_it) {
     CHECK_EQ(s.lastDispatch.constlen, 4u);
     CHECK_EQ(s.lastDispatch.ibos, 1u);
     CHECK_EQ(s.lastDispatch.consts.size(), size_t(1));   // the immediates, one vec4 at 0
+    if (s.lastDispatch.consts.empty()) return;
     CHECK_EQ(s.lastDispatch.consts[0].dstOffVec4, 0u);
     CHECK_EQ(s.lastDispatch.consts[0].units, 1u);
     CHECK(s.lastDispatch.consts[0].direct);
@@ -535,6 +538,20 @@ TEST(the_fake_refuses_id_registers_whose_two_copies_differ) {
     Encoded e(r, kernels::fill_id, kGroups16, nullptr, {Binding{out.get(), 0}});
     CHECK(e.ok);
     std::vector<uint32_t> words = e.stream.words();
+    if (!a6xx::kHasLpac) {
+        CHECK(e.findReg(a6xx::REG_A6XX_SP_CS_CNTL_0) == size_t(-1));
+        CHECK(e.findReg(a6xx::REG_A6XX_SP_CS_CNTL_1) == size_t(-1));
+        CHECK(e.findReg(a6xx::REG_A6XX_HLSQ_CS_CNTL_0) != size_t(-1));
+        CHECK(e.findReg(a6xx::REG_A6XX_HLSQ_CS_CNTL_1) != size_t(-1));
+        pm4::Stream extra;
+        uint32_t value = 0;
+        extra.registers(a6xx::REG_A6XX_SP_CS_CNTL_0, &value, 1);
+        words.insert(words.begin(), extra.words().begin(), extra.words().end());
+        Raw raw(r);
+        CHECK_EQ(raw.submit(words), ETIMEDOUT);
+        CHECK(r.fake->stats().lastFault.find("LPAC compute register set") != std::string::npos);
+        return;
+    }
     // find the SP_CS_CNTL_0 write and change its local id register
     bool changed = false;
     for (size_t i = 0; i < words.size();) {
@@ -1311,10 +1328,12 @@ TEST(a_kernel_longer_than_the_instruction_cache_gets_the_instrlen_workaround) {
     {
         Encoded e(r, kernels::chain160_air, kGroups16, local, b);
         CHECK(e.ok);
-        CHECK(e.findReg(a6xx::REG_A6XX_SP_FS_INSTRLEN) == size_t(-1));
+        const bool spills = kernels::chain160_air.instrlen > a6xx::kInstrCacheSize;
+        CHECK_EQ(e.findReg(a6xx::REG_A6XX_SP_FS_INSTRLEN) != size_t(-1), spills);
         size_t before = 0, after = 0;
         labels(e, &before, &after);
-        CHECK_EQ(before + after, size_t(0));
+        CHECK_EQ(before, size_t(spills));
+        CHECK_EQ(after, size_t(spills));
         // the same kernel with its preload cut below its length is fetched past the preload, and gets it
         compute::Options cut;
         cut.preloadCap = 64;
