@@ -862,7 +862,7 @@ layer_filter(id filter, const char *what, int depth)
 static void
 layer_line(id layer, const char *role, int depth)
 {
-	struct { double x, y, w, h; } frame = SEND(typeof(frame), layer, "frame");
+	CGRect frame = SEND(CGRect, layer, "frame");
 	const char *class_name = object_getClassName(layer);
 	id contents = SEND(id, layer, "contents"), filters = SEND(id, layer, "filters"), mask = SEND(id, layer, "mask");
 	id compositing = SEND(id, layer, "compositingFilter"), sublayers = SEND(id, layer, "sublayers");
@@ -973,7 +973,8 @@ layer_line(id layer, const char *role, int depth)
 		}
 	}
 	say("hakios: layers%s: %*s%s%s %p \"%s\" %g,%g %gx%g opacity %g%s\n", layers_of, 2 * depth, "", role, class_name, (void *)layer,
-	    text_of(SEND(id, layer, "name")), frame.x, frame.y, frame.w, frame.h, (double)SEND(float, layer, "opacity"), more);
+	    text_of(SEND(id, layer, "name")), frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+	    (double)SEND(float, layer, "opacity"), more);
 	for (long i = 0; filters != NULL && i < SEND(long, filters, "count"); i++) {
 		layer_filter(SEND1(id, filters, "objectAtIndex:", long, i), "filter", depth);
 	}

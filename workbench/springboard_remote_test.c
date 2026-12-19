@@ -175,8 +175,9 @@ __asm__(".text\n.globl test_msgSend\n.type test_msgSend, %function\ntest_msgSend
 	((type (*)(id, SEL, argument_type))test_lookup((id)(object), name))((id)(object), sel_registerName(name), argument)
 
 /* the methods of the test's classes */
-struct test_rect { double x, y, w, h; };
-static struct test_rect layer_frame(id self, SEL s) { (void)self, (void)s; return (struct test_rect){ 0, 0, 390, 844 }; }
+typedef struct { struct { double x, y; } origin; struct { double width, height; } size; } CGRect;
+static CGRect layer_frame(id self, SEL s) { (void)self, (void)s; return (CGRect){ { 0, 0 }, { 390, 844 } }; }
+static void *layer_colour(id self, SEL s) { (void)self, (void)s; return NULL; }
 static id layer_nothing(id self, SEL s) { (void)self, (void)s; return NULL; }
 static BOOL layer_no(id self, SEL s) { (void)self, (void)s; return NO; }
 static id layer_mask(id self, SEL s) { (void)s; return self->mask; }
@@ -195,7 +196,7 @@ static struct test_class layer_class = { &nsobject_meta, "CALayer", NULL, {
 	{ "filters", "@16@0:8", (IMP)layer_nothing },
 	{ "backgroundFilters", "@16@0:8", (IMP)layer_nothing },
 	{ "compositingFilter", "@16@0:8", (IMP)layer_nothing },
-	{ "backgroundColor", "^v16@0:8", (IMP)layer_nothing },
+	{ "backgroundColor", "^v16@0:8", (IMP)layer_colour },
 	{ "delegate", "@16@0:8", (IMP)layer_nothing },
 	{ "animationKeys", "@16@0:8", (IMP)layer_nothing },
 	{ "mask", "@16@0:8", (IMP)layer_mask },
