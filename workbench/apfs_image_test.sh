@@ -45,6 +45,22 @@ PY
 ln -s ../etc/small "$in/sys/fw/link"
 
 failed=0
+# A large sparse Data image, with a one-node internal free queue. Even
+# before the first write it used to report pressure from all 265 chunks.
+# Check the pressure predicate before the model's batching loop.
+mkdir "$WORK/empty"
+if "$APFS/build-wtest.sh" "$WORK/wtest" >"$WORK/wtest.log" 2>&1 &&
+    python3 "$APFS/mkapfs.py" --slack 8650752 -o "$WORK/large.apfs" "Data=$WORK/empty" &&
+    "$WORK/wtest" queues "$WORK/large.apfs" &&
+    APFS_WTEST_DEFER=1 "$WORK/wtest" ops2 "$WORK/large.apfs" 1500 618 100 &&
+    "$WORK/wtest" queues "$WORK/large.apfs" &&
+    python3 "$APFS/verify-ops.py" "$WORK/apfs-tool" "$WORK/large.apfs"; then
+	echo "APFS deferred commits and free-queue pressure: ok"
+else
+	cat "$WORK/wtest.log"
+	echo "FAIL: large APFS Data image"
+	failed=1
+fi
 # the APFS suite's own steps that need no image of Darwin: the on-disk layout against apfs.py, holes in files,
 # reading contents without the lock (the steps that need an IPSW's image say they were skipped)
 if "$APFS/run-tests.sh" > "$WORK/suite.txt" 2>&1; then

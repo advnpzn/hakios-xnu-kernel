@@ -491,6 +491,10 @@ mark_main(struct apfs_w *w, uint64_t addr, uint64_t count, bool on)
 			return fail(w, EIO, on ? "a block allocated twice" : "a block freed twice");
 		}
 		bit_set(bm->data, a % bpc, on);
+		/* Charge exactly once for each old address that steps 1 and 2
+		 * of apfs_w_commit will move. A new bitmap has no old address. */
+		if (!bm->dirty && bm->addr != 0) w->ip_moves++;
+		if (!cib->dirty) w->ip_moves++;
 		bm->dirty = true;
 		ci->ci_free_count += on ? -1 : 1;
 		ci->ci_xid = w->xid;
@@ -1176,11 +1180,13 @@ apfs_w_queues_full(struct apfs_w *w)
 			continue;
 		}
 		/*
-		 * What the commit adds itself: the internal pool's queue a block for every chunk bitmap and chunk-info
-		 * block it moves; the main queue the old blocks of what is written anew (a margin). The main queue's tree
-		 * is kept to half its limit.
+		 * Reserve space for the transaction's actual internal-pool moves
+		 * and a margin for the next operation. Charging every chunk on
+		 * the volume would report a full queue even at mount on a 34 GiB
+		 * volume with 265 chunks and a one-node internal free queue.
+		 * Keep the main queue's tree to half its limit.
 		 */
-		extra = q == APFS_SFQ_IP ? w->chunk_count + w->cib_count + 8 : 512;
+		extra = q == APFS_SFQ_IP ? w->ip_moves + 8 : 512;
 		need = (w->fq[q].count + extra + per - 1) / per;
 		if (need > (q == APFS_SFQ_IP ? limit : (limit + 1) / 2)) {
 			return true;
@@ -1386,6 +1392,8 @@ apfs_w_commit(struct apfs_w *w)
 		}
 		cib->dirty = false;
 	}
+	/* Reclaiming the main free queue later may dirty the next set. */
+	w->ip_moves = 0;
 	/* 3. the internal pool's bitmap, block by block, into the ring slot after the last (the old slot freed) */
 	for (uint32_t i = 0; i < sm->sm_ip_bm_size_in_blocks; i++) {
 		uint16_t *slot = sm16(w, sm->sm_ip_bitmap_offset + 2 * i);

@@ -91,6 +91,7 @@ struct apfs_w {
 	uint32_t          cib_count;
 	struct apfs_wblk **chunk_bm;    /* chunk i's bitmap, once read (or NULL) */
 	uint64_t          chunk_count;
+	uint64_t          ip_moves;       /* old bitmap and chunk-info blocks entering the internal free queue */
 	/* the blocks of the transaction */
 	struct apfs_wblk *hash[APFS_W_HASH];
 	struct apfs_wblk *blocks;               /* the one used last; the list goes on to the least lately used */

@@ -1,6 +1,7 @@
 /*
  * Tests of the APFS write path's pieces on the build machine, against images that apfsck (apfsprogs) then judges.
  *
+ *   apfs-wtest queues IMAGE     free-queue pressure at mount and after one small allocation, no writeback
  *   apfs-wtest commit IMAGE [N] N transactions (1) that change nothing: the checkpoint machinery alone
  *   apfs-wtest mkdirs IMAGE N   N directories (and as many empty files) made under the root, one transaction
  *   apfs-wtest files IMAGE N SEED  N files of random sizes written (some appended to, some overwritten in the middle),
@@ -175,6 +176,37 @@ open_w(const char *path, struct apfs_w *w)
 		return 1;
 	}
 	return 0;
+}
+
+static int
+cmd_queues(const char *path)
+{
+	static struct apfs_w w;
+	uint64_t addr;
+	if (open_w(path, &w)) return 1;
+	const struct apfs_spaceman_phys *sm = (const void *)w.sm;
+	unsigned limit = sm->sm_fq[APFS_SFQ_IP].sfq_tree_node_limit;
+	int before = apfs_w_queues_full(&w);
+	uint64_t reclaimed = w.ip_moves; /* opening reclaims the prior transaction's free queue */
+	int err = apfs_w_alloc_run(&w, 1, &addr);
+	int after = apfs_w_queues_full(&w);
+	/* Also exercise the other side of the limit. With one node, the
+	 * pending moves have to count before they enter the free queue. */
+	if (!err && limit == 1) {
+		uint32_t saved = w.fq[APFS_SFQ_IP].count;
+		uint32_t capacity = (w.bs - 56 - 40) / 28;
+		if (w.ip_moves < 1 || w.ip_moves < reclaimed || w.ip_moves - reclaimed > 2) err = EINVAL;
+		w.fq[APFS_SFQ_IP].count = capacity - 8 - (uint32_t)w.ip_moves;
+		if (apfs_w_queues_full(&w)) err = EINVAL;
+		w.fq[APFS_SFQ_IP].count++;
+		if (!apfs_w_queues_full(&w)) err = EINVAL;
+		w.fq[APFS_SFQ_IP].count = saved;
+	}
+	printf("queues: %llu chunks, %u chunk-info blocks, IP limit %u, pressure before %d after %d, allocation %d\n",
+	    (unsigned long long)w.chunk_count, w.cib_count, limit, before, after, err);
+	apfs_w_close(&w);
+	close(fd_dev);
+	return err || before || after;
 }
 
 static int
@@ -1360,6 +1392,9 @@ cmd_purge(const char *path)
 int
 main(int argc, char **argv)
 {
+	if (argc == 3 && strcmp(argv[1], "queues") == 0) {
+		return cmd_queues(argv[2]);
+	}
 	if (argc >= 3 && strcmp(argv[1], "purge") == 0) {
 		return cmd_purge(argv[2]);
 	}
