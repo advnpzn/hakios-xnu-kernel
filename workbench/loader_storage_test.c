@@ -91,9 +91,11 @@ main(int argc, char **argv)
 			GOOD " metal_all=1", GOOD " metal_strict=0", GOOD " metal_not=SpringBoard",
 			GOOD " metal_luma_boost=0", GOOD " metal_fps=draws", GOOD " metal_luma_boost=1 metal_luma_boost=1",
 			GOOD " metal_fps=draws,mainpass metal_fps=draws,mainpass",
+			GOOD " a618_dvfs=0", GOOD " a618_dvfs=2", GOOD " a618_dvfs=1 a618_dvfs=1",
 			GOOD " systrace=1", GOOD " hakios_watchdog=0", GOOD " loader_return_after=500",
 #else
 			GOOD " metal=1", GOOD " metal=0 metal=0", GOOD " metal_luma_boost=1", GOOD " metal_fps=draws,mainpass",
+			GOOD " a618_dvfs=1",
 #endif
 			GOOD " arcturus=1", GOOD " arcturus_log=1", GOOD " metal_probe=1", GOOD " gpu_recover=1",
 			GOOD " gpu", GOOD " adreno_keep=1", GOOD " adreno_dirty=1", GOOD " a618_other=1",
@@ -104,6 +106,9 @@ main(int argc, char **argv)
 			"rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=format" };
 		EXPECT(ram_reboot_word(&selected, selected.fb_base, 800, 600, 3200));
 		EXPECT(ram_storage_args(GOOD));
+#ifdef RAM_STORAGE_METAL
+		EXPECT(ram_storage_args(GOOD " a618_dvfs=1"));
+#endif
 		EXPECT(ram_storage_args("-v  " GOOD "  cpus=7 "));
 		for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); ++i) EXPECT(!ram_storage_args(bad[i]));
 		EXPECT(!ram_command("flash:userdata", 0) && !ram_command("oem ufs", 0));

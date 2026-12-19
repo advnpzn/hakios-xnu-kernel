@@ -3236,6 +3236,7 @@ static bool gpu_kept;
 static uint32_t gpu_fence;              /* the number of the last submission */
 static uint32_t gpu_timed;              /* ... of the last whose times have been added up */
 static uint64_t gpu_ticks;              /* how long the core has worked on the submissions added up */
+static uint64_t gpu_elapsed_ticks;      /* the same 19.2 MHz timestamps across statistics resets */
 static uint32_t gpu_timed_count;
 static uint32_t gpu_timed_by[7];        /* ... how many of them under 0.1, 0.25, 0.5, 1, 2, 4 ms, and longer */
 static uint32_t gpu_exact = 1;          /* boot-arg gpu_exact=0: the core does not wait to be idle before it notes the time */
@@ -3407,7 +3408,10 @@ hakios_adreno_core_mhz(void)
 {
 	uint32_t hz;
 
-	if (gpu_queue || !gpu_kept || !core_is_on) {
+	if (gpu_queue) {
+		return gpu_kept && gpu_queue->measured_mhz ? gpu_queue->measured_mhz() : 0;
+	}
+	if (!gpu_kept || !core_is_on) {
 		return 0;
 	}
 	hz = measure(GPUCC_DEBUG_GX_GFX3D);
@@ -3748,6 +3752,7 @@ gpu_times(void)
 			}
 			gpu_timed_by[by]++;
 			gpu_ticks += ticks;
+			gpu_elapsed_ticks += ticks;
 			gpu_timed_count++;
 		}
 	}
@@ -3888,6 +3893,9 @@ gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count, boo
 	ring(0);
 	ring(gpu_fence);
 	ring_send();
+	if (!probe && gpu_queue && gpu_queue->submitted) {
+		gpu_queue->submitted(gpu_fence, gpu_elapsed_ticks);
+	}
 	return gpu_fence;
 }
 

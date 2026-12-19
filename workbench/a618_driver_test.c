@@ -8,7 +8,7 @@
 
 #define EXPECT(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 #define STATE "a618_metal"
-static bool gauge = true, published, offered, refuse, expire;
+static bool gauge = true, published, offered, refuse, expire, dcvs_ack;
 static unsigned stopped, scm_calls;
 
 static int
@@ -34,6 +34,7 @@ const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *si
 int sm7125_rpmh_crypto_vote(uint32_t vote) { return -1; }
 int sm7125_rpmh_ddr_vote(uint32_t vote, bool send) { return -1; }
 bool hakios_battery_qg_ready(void) { return gauge; }
+uint32_t hakios_thermal_cpu_ceiling(void) { return 10; }
 bool hakios_gpu_ready(void) { return published; }
 void hakios_adreno_stop(void) { stopped++; published = false; }
 bool MiniIOMobileFramebufferEnableA618(void) { offered = !refuse; return offered; }
@@ -58,7 +59,8 @@ bool hakios_gpu_claim(const struct adreno_queue *queue) { return queue == &a618_
 bool hakios_gpu_publish(const struct adreno_queue *queue)
 {
 	EXPECT(queue == &a618_queue && queue->healthy());
-	EXPECT(queue->chip_id == 0x06010800 && queue->speed_bin == 159 && queue->khz == 267000);
+	EXPECT(queue->chip_id == 0x06010800 && queue->speed_bin == 159);
+	EXPECT(queue->khz == (a618_dvfs == 1 ? 750000 : 267000));
 	EXPECT(queue->cursor == ring_sent && queue->ring_words == 8192);
 	EXPECT(queue->gmem_base == 0x100000 && queue->gmem_bytes == 512 * 1024 && queue->highest_bank_bit == 14);
 	published = true;
@@ -78,6 +80,9 @@ static void process_ring(uint32_t end);
 void hakios_test_wr(vm_offset_t addr, uint32_t n)
 {
 	*reg(addr) = n;
+	if (addr == gmu.base + GMU_HOST2GMU_INTR_SET && dcvs_ack && n == (1u << OOB_DCVS))
+		*reg(gmu.base + GMU_GMU2HOST_INTR_INFO) |= 1u << OOB_ANSWER(OOB_DCVS);
+	if (addr == gmu.base + GMU_GMU2HOST_INTR_CLR) *reg(gmu.base + GMU_GMU2HOST_INTR_INFO) &= ~n;
 	if (addr == gpu.base + CP_RB_WPTR) process_ring(n);
 }
 
@@ -186,7 +191,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce");
+		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce dvfs");
 		return 0;
 	}
 #define CASE(s) (!strcmp(argv[1], (s)))
@@ -200,7 +205,38 @@ main(int argc, char **argv)
 	} else {
 		EXPECT(a618_blit_check() && a618_gpu_ready == 1);
 		EXPECT(blits == 4 && fences == 2 && a618_report.request_mhz == 267);
-		if (CASE("tile")) {
+		if (CASE("dvfs")) {
+			a618_dvfs = 1;
+			gpu_top = atoll_speeds_for(speed_bin);
+			EXPECT(gpu_top == 7 && a618_publish() && published);
+			struct a618_load load = { .row = gpu_speed };
+			EXPECT(a618_target_row(&load, 10000, false, 0, 10) == gpu_speed);
+			EXPECT(a618_target_row(&load, 20000, false, 48000, 10) == gpu_speed + 1);
+			EXPECT(a618_target_row(&load, 30000, false, 144000, 10) == gpu_top);
+			load.row = gpu_top;
+			EXPECT(a618_target_row(&load, 40000, false, 144000, 10) == gpu_top);
+			EXPECT(a618_target_row(&load, 50000, false, 144000, 5) == 4);
+			EXPECT(a618_target_row(&load, 80000, false, 144000, 10) == gpu_speed);
+			EXPECT(a618_target_row(&load, 90000, true, 144000, 10) == gpu_top);
+			EXPECT(a618_target_row(&load, 100000, true, 144000, 0) == gpu_speed);
+			EXPECT(!a618_request_speed(gpu_top));
+			gmu_talks = dcvs_ack = true;
+			EXPECT(!a618_request_speed(gpu_speed - 1) && !a618_request_speed(gpu_top + 1));
+			EXPECT(a618_request_speed(gpu_top));
+			EXPECT(*reg(gmu.base + GMU_DCVS_PERF_SETTING) == (3u << 28 | gpu_top));
+			EXPECT(*reg(gmu.base + GMU_DCVS_BW_SETTING) == 0xff);
+			EXPECT(*reg(gmu.base + GMU_GMU2HOST_INTR_INFO) == 0);
+			*reg(gmu.base + GMU_DCVS_RETURN) = 1;
+			EXPECT(!a618_request_speed(gpu_speed));
+			*reg(gmu.base + GMU_DCVS_RETURN) = 0;
+			dcvs_ack = false;
+			*reg(gmu.base + GMU_GMU2HOST_INTR_INFO) = 1u << OOB_ANSWER(OOB_DCVS);
+			EXPECT(!a618_request_speed(gpu_top)); /* stale acknowledgement */
+			*reg(gmu.base + GMU_GMU2HOST_INTR_INFO) = 0;
+			EXPECT(!a618_request_speed(gpu_top)); /* timeout */
+			a618_quiesce();
+			EXPECT(!a618_request_speed(gpu_top) && !a618_measured_mhz());
+		} else if (CASE("tile")) {
 			EXPECT(!published && !offered);
 		} else if (CASE("faults")) {
 			struct { vm_offset_t addr; uint32_t value; } faults[] = {

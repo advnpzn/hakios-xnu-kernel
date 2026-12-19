@@ -12,6 +12,10 @@ struct adreno_queue {
 	uint32_t chip_id, speed_bin, khz, gmem_base, gmem_bytes, highest_bank_bit;
 	bool (*powered)(void);
 	bool (*healthy)(void);
+	/* Optional power management remains with the GMU owner. submitted
+	 * runs under the queue lock and must neither sleep nor wait for I/O. */
+	void (*submitted)(uint32_t fence, uint64_t completed_ticks);
+	uint32_t (*measured_mhz)(void);
 	void (*report)(void);
 	void (*stop)(uint32_t cursor);
 	void (*quiesce)(void);

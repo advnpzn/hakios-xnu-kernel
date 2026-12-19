@@ -103,6 +103,7 @@ class Gram(unittest.TestCase):
                 self.assertEqual({a for a in args if a.startswith('metal_')},
                                  {'metal_all=1', 'metal_strict=1', 'metal_luma_boost=1'} if gpu else set())
                 self.assertEqual('fb_boot_wait_ms=2000' in args, gpu)
+                self.assertEqual('a618_dvfs=1' in args, gpu)
                 self.assertIn('-DUSB_KEEP_BELOW=0xc0000000ULL', flags.split())
                 boot = build.PRODUCT['boot']
                 self.assertLessEqual(int(boot['payload_base'], 0) + int(boot['payload_size'], 0),

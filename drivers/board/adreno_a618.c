@@ -19,6 +19,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <kern/thread_call.h>
 #include <kern/sched_prim.h>
@@ -1730,7 +1731,7 @@ oob_set(const char *what, uint32_t request)
 		space_faulted(&gmu_space);
 		return false;
 	}
-	hakios_say("adreno: %u: the GMU answers the request %s\n", step, what);
+	if (!quiet) hakios_say("adreno: %u: the GMU answers the request %s\n", step, what);
 	return true;
 }
 
@@ -1882,14 +1883,14 @@ rail_vote(uint32_t level, const uint16_t *rail, unsigned rail_levels, const uint
 }
 
 /*
- * The speeds the 3D core is offered, low ones only for now, with their RPMh levels (linux
+ * The speeds the 3D core is offered, with their RPMh levels (linux
  * sm7150.dtsi gpu opp-table: 180 MHz min_svs 48, 267 low_svs 64, 355 svs 128), and the GMU's own
  * (200 MHz at min_svs). Index 0 is "off", as Linux and the vendor's driver have it.
  */
 static struct {
 	uint32_t khz, level;
 } gpu_speeds[] = {
-	/* Populate the GMU performance table even for the fixed 267 MHz request. */
+	/* The initial vote is 267 MHz. Runtime votes use this same table. */
 	{ 0, 0 }, { 180000, 48 }, { 267000, 64 }, { 355000, 128 }, { 430000, 192 }, { 565000, 256 },
 	/* The final entries depend on the speed bin. */
 	{ 610000, 320 }, { 650000, 320 }, { 700000, 384 },
@@ -1924,7 +1925,7 @@ atoll_speeds_for(uint32_t bin)
 	return 0;
 }
 static uint32_t gpu_votes[GPU_SPEEDS];
-static const uint32_t gpu_speed = 2; /* 267 MHz */
+static const uint32_t gpu_speed = 2; /* boot and idle, 267 MHz */
 
 static bool
 step_gmu_queues(void)
@@ -2123,14 +2124,15 @@ step_core_power(void)
 	put(&gmu, "dcvs_ack_option", GMU_DCVS_ACK_OPTION, 0);
 	put(&gmu, "dcvs_perf_setting", GMU_DCVS_PERF_SETTING, 3u << 28 | gpu_speed);
 	put(&gmu, "dcvs_bw_setting", GMU_DCVS_BW_SETTING, 0xff);       /* the firmware's choice of bus vote */
-	if (oob_set("for the speed", OOB_DCVS)) {
-		oob_clear(OOB_DCVS);
-	} else {
+	bool speed_ack = oob_set("for the speed", OOB_DCVS);
+	oob_clear(OOB_DCVS);
+	if (!speed_ack && !a618_system) {
 		hakios_say("adreno: %u: no speed set: the core runs at whatever the GMU chose; going on\n", step);
 	}
 	returned = get(&gmu, "dcvs_return", GMU_DCVS_RETURN);
 	hakios_say("adreno: %u: measured: the 3D core's clock runs at %u Hz (dcvs_return %d)\n", step,
 	    measure_quietly(GPUCC_DEBUG_GX_GFX3D), (int)returned);
+	if (a618_system && (!speed_ack || returned)) return false;
 
 	announce("read registers of the 3D core itself (0x5000000): the first time it has power");
 	get(&gpu, "rbbm_status", RBBM_STATUS);
@@ -2823,6 +2825,8 @@ gpu_block_stop(void)
 /* A separate state from kern.a618_gpu_ready. A good tile says nothing
  * about the live queue, the bundle mount or the accelerator properties. */
 static int a618_metal_state = -1;
+static LCK_GRP_DECLARE(a618_clocks, "hakios-a618-clocks");
+static LCK_MTX_DECLARE(a618_clock_lock, &a618_clocks);
 
 static void
 a618_quiesce(void)
@@ -2877,14 +2881,137 @@ static void
 a618_stop(uint32_t cursor)
 {
 	__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
+	lck_mtx_lock(&a618_clock_lock);
 	ring_at = ring_sent = cursor;
 	gpu_block_stop();
+	lck_mtx_unlock(&a618_clock_lock);
 }
+
+/* The thermal sampler can run concurrently with normal startup and stop.
+ * Never select a debug clock on an unpowered GPU or while changing rates. */
+static uint32_t
+a618_measured_mhz(void)
+{
+	uint32_t hz = MEASURE_FAILED;
+	lck_mtx_lock(&a618_clock_lock);
+	if (__atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE) == 2 && a618_powered()) {
+		hz = measure_quietly(GPUCC_DEBUG_GX_GFX3D);
+	}
+	lck_mtx_unlock(&a618_clock_lock);
+	return hz == MEASURE_FAILED ? 0 : (hz + 500000) / 1000000;
+}
+
+#if CONFIG_ADRENO_A618_SYSTEM
+extern uint32_t hakios_thermal_cpu_ceiling(void);
+static uint32_t a618_dvfs, a618_last_fence;
+static uint64_t a618_busy_ticks;
+
+static void
+a618_submitted(uint32_t fence, uint64_t ticks)
+{
+	__atomic_store_n(&a618_busy_ticks, ticks, __ATOMIC_RELAXED);
+	__atomic_store_n(&a618_last_fence, fence, __ATOMIC_RELEASE);
+}
+
+/* The clock owner sleeps between samples. The command queue never waits
+ * for a GMU transaction. A still outstanding fence is useful even before
+ * a long draw has produced its first pair of 19.2 MHz timestamps. */
+struct a618_load {
+	uint64_t previous_us, ticks, last_busy_us;
+	uint32_t retired, row;
+};
+
+static uint32_t
+a618_target_row(struct a618_load *load, uint64_t now_us, bool pending, uint64_t ticks, uint32_t ceiling)
+{
+	const uint32_t limit = gpu_speed + (gpu_top - gpu_speed) * MIN(ceiling, 10u) / 10;
+	const uint64_t span = now_us - load->previous_us;
+	const uint64_t used = (ticks - load->ticks) * 10 / 192;
+	load->previous_us = now_us;
+	load->ticks = ticks;
+	if (pending || (span >= 2 && used >= span / 2)) {
+		load->last_busy_us = now_us;
+		return limit;
+	}
+	if (span >= 5 && used >= span / 5) {
+		load->last_busy_us = now_us;
+		return MIN(limit, load->row + 1);
+	}
+	/* Avoid oscillating between consecutive display frames. Falling
+	 * thermal limits always take effect, including a missing sensor. */
+	if (now_us - load->last_busy_us < 50000) return MIN(load->row, limit);
+	return gpu_speed;
+}
+
+/* The same legacy GMU DCVS transaction as the initial vote. Only indices
+ * sent in HFI_PERF_TABLE for this fused bin may be requested. */
+static bool
+a618_request_speed(uint32_t row)
+{
+	if (row < gpu_speed || row > gpu_top || row >= GPU_SPEEDS || !gmu_talks || !a618_powered()) return false;
+	if (rd(gmu.base + GMU_GMU2HOST_INTR_INFO) & (1u << OOB_ANSWER(OOB_DCVS))) return false;
+	quiet = true;
+	wr(gmu.base + GMU_DCVS_ACK_OPTION, 0);
+	wr(gmu.base + GMU_DCVS_PERF_SETTING, (3u << 28) | row);
+	wr(gmu.base + GMU_DCVS_BW_SETTING, 0xff);
+	bool ack = oob_set("for DCVS", OOB_DCVS);
+	oob_clear(OOB_DCVS);
+	quiet = false;
+	return ack && rd(gmu.base + GMU_DCVS_RETURN) == 0;
+}
+
+static void
+a618_govern(void)
+{
+	struct a618_load load = { .row = gpu_speed };
+	uint32_t reports = 0;
+	while (a618_dvfs == 1) {
+		sleep_ms(load.row == gpu_speed ? 16 : 8);
+		int state = __atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE);
+		if (state < 1) break;
+		if (state != 2) continue;
+		uint32_t fence = __atomic_load_n(&a618_last_fence, __ATOMIC_ACQUIRE);
+		uint64_t ticks = __atomic_load_n(&a618_busy_ticks, __ATOMIC_RELAXED);
+		if (fence == load.retired && load.row == gpu_speed && ticks == load.ticks) continue;
+		lck_mtx_lock(&a618_clock_lock);
+		if (__atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE) != 2) {
+			lck_mtx_unlock(&a618_clock_lock);
+			break;
+		}
+		volatile uint32_t *retired = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
+		to_memory((vm_offset_t)retired, sizeof(*retired));
+		bool pending = (int32_t)(*retired - fence) < 0;
+		if (!pending) load.retired = fence;
+		uint64_t ns;
+		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+		uint32_t ceiling = hakios_thermal_cpu_ceiling();
+		uint32_t next = a618_target_row(&load, ns / 1000, pending, ticks, ceiling);
+		if (next != load.row) {
+			if (!a618_request_speed(next)) {
+				hakios_say("adreno: A618 DCVS failed for row %u, returning to idle\n", next);
+				(void)a618_request_speed(gpu_speed);
+				lck_mtx_unlock(&a618_clock_lock);
+				break;
+			}
+			load.row = next;
+			if (reports++ < 32) {
+				hakios_say("adreno: A618 DCVS fence %u pending %u ceiling %u/10 requested %u kHz\n",
+				    fence, pending, ceiling, gpu_speeds[next].khz);
+			}
+		}
+		lck_mtx_unlock(&a618_clock_lock);
+	}
+}
+#endif
 
 static struct adreno_queue a618_queue = {
 	.space = &core_space, .ring_words = RING_WORDS, .scratch_address = CORE_SCRATCH_ADDRESS,
 	.chip_id = 0x06010800, .gmem_base = A618_GMEM_BASE, .gmem_bytes = A618_GMEM_BYTES, .highest_bank_bit = 14,
 	.powered = a618_powered, .healthy = a618_healthy, .report = a618_fault_report,
+	.measured_mhz = a618_measured_mhz,
+#if CONFIG_ADRENO_A618_SYSTEM
+	.submitted = a618_submitted,
+#endif
 	.stop = a618_stop, .quiesce = a618_quiesce,
 };
 
@@ -2902,6 +3029,9 @@ a618_publish(void)
 	a618_queue.cursor = ring_at;
 	a618_queue.speed_bin = speed_bin;
 	a618_queue.khz = gpu_speeds[gpu_speed].khz;
+#if CONFIG_ADRENO_A618_SYSTEM
+	if (a618_dvfs == 1) a618_queue.khz = gpu_speeds[gpu_top].khz;
+#endif
 	if (!hakios_gpu_publish(&a618_queue)) return false;
 	/* Once published, only the shared queue owner may unwind the GPU.
 	 * If PID 1 timed out during the fence, revoke it before returning. */
@@ -2969,6 +3099,10 @@ adreno_thread(void *arg, wait_result_t result)
 	if (!a618_system || step <= STEPS || !a618_publish()) {
 		gpu_block_stop();
 		__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
+#if CONFIG_ADRENO_A618_SYSTEM
+	} else {
+		a618_govern();
+#endif
 	}
 	(void)thread_terminate(current_thread());
 	thread_block(THREAD_CONTINUE_NULL);
@@ -3001,6 +3135,10 @@ hakios_a618_init(void)
 	PE_parse_boot_argn("battery", &battery, sizeof(battery));
 	PE_parse_boot_argn("metal_all", &all, sizeof(all));
 	PE_parse_boot_argn("metal_strict", &strict, sizeof(strict));
+#if CONFIG_ADRENO_A618_SYSTEM
+	/* a618_dvfs=1 uses completed GPU work, outstanding fences and the OSM thermal ceiling for GMU speed requests. */
+	PE_parse_boot_argn("a618_dvfs", &a618_dvfs, sizeof(a618_dvfs));
+#endif
 	PE_parse_boot_argn("ufs", &ufs, sizeof(ufs));
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
 	PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
