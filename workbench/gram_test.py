@@ -18,6 +18,7 @@ HERE = ROOT / 'device/xiaomi/gram'
 sys.path.insert(0, str(HERE))
 
 import build  # noqa: E402
+import catalog  # noqa: E402
 import configure  # noqa: E402
 import metal  # noqa: E402
 import qemu_gram  # noqa: E402
@@ -276,6 +277,7 @@ class Gram(unittest.TestCase):
                 self.assertIn('th_period_ms=100', line.split())
                 self.assertIn('-DRAM_STORAGE_CLOCKS=1', build.loader_flags(profile).split())
                 self.assertIn(f'loader_return_after={seconds}', line.split())
+                self.assertEqual('touch_exit=0' in line.split(), seconds == 0)
                 count = {0: 0, 360: 10, 900: 14}[seconds]
                 self.assertIn(f'ustacks_count={count}', line.split())
                 flags = [v for v in build.loader_flags(profile).split()
@@ -493,6 +495,25 @@ class Gram(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, result.stderr)
             self.assertFalse((self.out / 'EFI').exists())
+
+
+class Catalog(unittest.TestCase):
+    def test_directory_order_and_private_names(self):
+        tree = {
+            '': [(16, 'd', 'Applications')],
+            '/Applications': [(51, 'd', 'Other.app'), (17, 'd', 'Private Name.app')],
+            '/Applications/Private Name.app': [(18, '-', 'Info.plist'), (19, 'd', 'PlugIns')],
+            '/Applications/Private Name.app/PlugIns': [(20, 'd', 'Service.appex')],
+            '/Applications/Private Name.app/PlugIns/Service.appex': [(21, '-', 'Info.plist')],
+            '/Applications/Other.app': [],
+        }
+        opens = 'apfs: lsd device 0 opens 256 distinct_min 64 parent 20'
+        rows = list(catalog.samples(['other', opens, '[ 12.34]: ' + opens,
+                                     opens.replace('device 0', 'device 1')], tree.__getitem__))
+        self.assertEqual(rows, ['256 opens, at least 64 distinct files, system app 2/2, plug-in 1/1',
+                                '256 opens, at least 64 distinct files, other volume'])
+        for oid in (1, 18, 51, 500):
+            self.assertEqual(catalog.describe(tree.__getitem__, oid), 'unmapped')
 
 
 class Storage(unittest.TestCase):

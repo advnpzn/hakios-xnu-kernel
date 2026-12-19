@@ -153,6 +153,7 @@ def boot_line(board, stage='first'):
     args['systrace'] = 'systrace=0'
     if manual_boot(stage):
         args['loader_return_after'] = 'loader_return_after=0'
+        args['touch_exit'] = 'touch_exit=0'
     elif first_boot(stage):
         args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:

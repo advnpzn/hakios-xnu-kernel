@@ -344,5 +344,10 @@ hakios_input_init(void)
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-touch") == NULL) {
 		printf("hakios-touch: cannot create the device\n");
 	}
-	exit_call = thread_call_allocate(exit_hold_elapsed, NULL);
+	/* touch_exit=0 keeps input events but leaves shutdown to the host
+	 * when contact reports cannot distinguish a gesture from panel noise. */
+	uint32_t allow_exit = 1;
+	if (!PE_parse_boot_argn("touch_exit", &allow_exit, sizeof(allow_exit)) || allow_exit) {
+		exit_call = thread_call_allocate(exit_hold_elapsed, NULL);
+	}
 }

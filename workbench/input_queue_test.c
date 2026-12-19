@@ -183,6 +183,20 @@ five_fingers_end_the_run(void)
 	CHECK(!gpu_stopped && logged("5 fingers held on the screen for 1500 ms"), "the loader owns teardown");
 }
 
+static void
+host_owns_exit(void)
+{
+	struct hakios_touch out[9];
+	boot_args = "touch_exit=0";
+	hakios_input_init();
+	CHECK(fake_dev_open(NODE, FREAD) == 0, "a reader");
+	for (unsigned f = 0; f < 9; f++) {
+		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 100 * f, 100);
+	}
+	CHECK(!exit_call && !returned, "no shutdown gesture was armed");
+	CHECK(take(out, 9) == 9 && out[8].finger == 8, "all fingers still reach the reader");
+}
+
 /* ... not if one lifts before the time is up, nor with four */
 static void
 lifted_in_time(void)
@@ -372,6 +386,7 @@ main(int argc, char **argv)
 		{ "fingers_before_the_start", fingers_before_the_start }, { "latency_lines_not_asked", latency_lines_not_asked },
 		{ "latency_lines_zero", latency_lines_zero }, { "only_root_writes", only_root_writes }, { "one_reader", one_reader },
 		{ "telemetry_lines", telemetry_lines },
+		{ "host_owns_exit", host_owns_exit },
 	};
 
 	if (argc < 2) {

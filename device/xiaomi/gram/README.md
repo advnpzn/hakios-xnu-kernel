@@ -212,7 +212,9 @@ For a supervised session with no elapsed time limit, build the private
 This loader alone requires `loader_return_after=0`. Keep polling the loader
 over USB, monitor board, battery and die temperatures and request `oem stop`
 through the same client when finished. Wait for the returned result before
-rebooting. XNU syncs Data and stops the GPU on this path. The software
+rebooting. XNU syncs Data and stops the GPU on this path. This build uses
+`touch_exit=0` so that a spurious five-finger hold cannot end the session.
+The touch queue still delivers contacts. The software
 watchdog, kernel heartbeat and cooling checks still apply. After 180 seconds
 without a host command the loader requests an orderly return. With multiple
 `GRAM_USTACKS` targets, sampling continues once a minute. With
@@ -254,6 +256,20 @@ up to 128 reports per mount. The most recent writable opener and the
 process submitting a buffer may differ, especially during pageout.
 Neither diagnostic logs paths. The clock survey uses the firmware's frequency
 counter before starting XNU. A missing reading leaves that clock unverified.
+
+To follow the first LaunchServices scan without logging app names, use the
+same System image that was installed on the phone. Save a live or returned
+loader log with `GRAM_IO_CHECK=1`. The helper reads local files only.
+
+```sh
+tools/apfs/build-tool.sh "$PRIVATE/apfs-tool"
+python3 device/xiaomi/gram/catalog.py "$PRIVATE/run.log" "$PRIVATE/System.apfs" \
+    --apfs-tool "$PRIVATE/apfs-tool"
+```
+
+Each position is the directory order of a sampled bundle in that image.
+Concurrent workers and repeated passes can move backwards. A completed
+scan requires separate evidence of a usable catalog.
 
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
 for the OSM CPU clocks. The hardware check also prints the available rows.
