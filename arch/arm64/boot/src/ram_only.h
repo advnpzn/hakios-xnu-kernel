@@ -54,6 +54,7 @@ ram_storage_args(const char *line)
 	unsigned gpu = 0, metal = 0, adsp = 0, sound = 0, wifi = 0;
 #ifdef RAM_STORAGE_METAL
 	unsigned gauge = 0, thermal = 0, seconds = 0, watchdog = 0, driverkit = 0, trace = 0, clients = 0, strict = 0;
+	unsigned luma = 0, timing = 0;
 #endif
 #endif
 	if (!line) return 0;
@@ -80,6 +81,10 @@ ram_storage_args(const char *line)
 			if (clients++) return 0;
 		} else if (TOKEN_IS("metal_strict=1")) {
 			if (strict++) return 0;
+		} else if (TOKEN_IS("metal_luma_boost=1")) {
+			if (luma++) return 0;
+		} else if (TOKEN_IS("metal_fps=draws,mainpass")) {
+			if (timing++) return 0;
 		} else if (starts_with(line, "battery=")) {
 			if (!TOKEN_IS("battery=2") || gauge++) return 0;
 		} else if (starts_with(line, "thermal=")) {

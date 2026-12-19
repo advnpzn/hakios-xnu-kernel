@@ -219,6 +219,20 @@ class Gram(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.gpu_firmware(self.out, 8192)
 
+    def test_storage_loader_accepts_generated_command_lines(self):
+        for source, stages in (('loader_storage_test', ('disk', 'darwin')),
+                               ('loader_storage_metal_test', ('darwin_metal',))):
+            parser = self.out / source
+            subprocess.run(['cc', '-I', ROOT / 'arch/arm64/boot', ROOT / f'workbench/{source}.c',
+                            '-o', parser], check=True)
+            subprocess.run([parser, 'arguments'], check=True)
+            for stage in stages:
+                for check in ('0', '1'):
+                    with patch.dict(os.environ, GRAM_METAL_CHECK=check, GRAM_USTACKS='lsd,backboardd,thermalmonitord'):
+                        line = build.boot_line(self.board, stage)
+                    subprocess.run([parser, 'cmdline', line], check=True)
+                    self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' ufs_write=0']).returncode, 0)
+
     def test_metal_hardware_check(self):
         with patch.dict(os.environ, GRAM_METAL_CHECK='1'):
             self.assertIn('metal_fps=draws,mainpass', build.boot_line(self.board, 'darwin_metal').split())

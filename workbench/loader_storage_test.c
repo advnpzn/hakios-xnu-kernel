@@ -70,6 +70,9 @@ main(int argc, char **argv)
 		puts("arguments layout");
 		return 0;
 	}
+	if (str_eq(argv[1], "cmdline") && argc == 3) {
+		return ram_storage_args(argv[2]) ? 0 : 1;
+	}
 	if (str_eq(argv[1], "arguments")) {
 #define DISK "rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=1"
 #ifdef RAM_STORAGE_METAL
@@ -86,9 +89,11 @@ main(int argc, char **argv)
 			DISK " gpu=1 metal=0" SERVICES DEVICES, DISK " gpu=1 metal=1" DEVICES,
 			GOOD " gpu=1", GOOD " metal=1", GOOD " thermal=0", GOOD " battery=1",
 			GOOD " metal_all=1", GOOD " metal_strict=0", GOOD " metal_not=SpringBoard",
+			GOOD " metal_luma_boost=0", GOOD " metal_fps=draws", GOOD " metal_luma_boost=1 metal_luma_boost=1",
+			GOOD " metal_fps=draws,mainpass metal_fps=draws,mainpass",
 			GOOD " systrace=1", GOOD " hakios_watchdog=0", GOOD " loader_return_after=500",
 #else
-			GOOD " metal=1", GOOD " metal=0 metal=0",
+			GOOD " metal=1", GOOD " metal=0 metal=0", GOOD " metal_luma_boost=1", GOOD " metal_fps=draws,mainpass",
 #endif
 			GOOD " arcturus=1", GOOD " arcturus_log=1", GOOD " metal_probe=1", GOOD " gpu_recover=1",
 			GOOD " gpu", GOOD " adreno_keep=1", GOOD " adreno_dirty=1", GOOD " a618_other=1",
