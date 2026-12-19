@@ -90,6 +90,7 @@
 	// The range at 0x18321000 is L3. Only the second and third ranges clock CPUs.
 	cpufreq {
 		block = "osm";
+		osm-l3 = <0x18321000>;
 		epss = <0x18323000>;
 		epss-domain-size = <0x1400>;
 		domains = <0x18323000 0x18325800>;
