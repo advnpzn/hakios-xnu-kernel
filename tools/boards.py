@@ -1612,6 +1612,12 @@ def new_board(name, soc_name, dts=None, panel=None, description=None, moved=Fals
     if light.get('panel'):
         out.comment(f'The panel: {light["panel"]}' + (f' ("{light["panel_name"]}")' if light.get('panel_name') else ''))
     out.node('backlight')
+    if light['type'] == 'pm6150l-wled':
+        out.comment('PM6150L WLED5. Confirm the channel and owner on the phone before changing type and listing',
+                    'backlight-wled5. The device tree does not establish the arbiter channel.')
+        for key in ('type', 'wled_control', 'wled_sink', 'wled_strings'):
+            out.comment(boardfile.property_line(key, light[key], lambda v: f'{v:#x}'))
+        light = {'type': 'soft'}
     for key in ('type', 'panel_mode', 'min', 'max', 'restore', 'bytes', 'byte_order'):
         if key in light:
             out.prop(boardfile.property_line(key, light[key]))

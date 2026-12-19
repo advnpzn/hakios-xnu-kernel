@@ -1892,6 +1892,29 @@ class DeviceTree(Sandbox):
         self.assertEqual(board['backlight']['type'], 'soft')
         self.assertTrue(any('bl_ctrl_wled' in note for note in notes))
 
+    def test_a_wled_panel_has_no_arbiter_channel_in_the_tree(self):
+        panel = 'qcom,mdss_dsi_second_video'
+        pmic = ('qcom,pm6150l@3 { compatible = "qcom,spmi-pmic"; reg = <3 0>; '
+                'wled@d800 { compatible = "qcom,pm6150l-spmi-wled"; status = "ok"; '
+                'reg-names = "wled-sink-base", "wled-ctrl-base"; reg = <0xd900 256 0xd800 256>; '
+                'qcom,string-cfg = <3>; }; };')
+        text = DTS.replace('qcom,pm8350@1 {', pmic + 'qcom,pm8350@1 {')
+        _, board, _ = boards.tree_to_compare(text, panel)
+        route = board['backlight']
+        self.assertEqual((route['type'], route['wled_control'], route['wled_sink'], route['wled_strings']),
+                         ('pm6150l-wled', 0x3d8, 0x3d9, 0x30))
+        self.assertNotIn('wled_channel', route)
+        dts = self.dir / 'wled.dts'
+        dts.write_text(text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            boards.new_board('wled', 'sm0004', dts, panel, 'WLED phone')
+        start = (self.dir / 'devices/wled/board.dts').read_text()
+        self.assertIn('type = "soft";', start)
+        self.assertIn('// wled-sink = <0x3d9>;', start)
+        for bad in (pmic + pmic, pmic.replace('"ok"', '"disabled"'), pmic.replace('<3>', '<16>'),
+                    pmic.replace('0xd800', '0xd900'), pmic.replace('0xd900', '0xd910')):
+            self.assertEqual(devicetree.from_dts(text.replace(pmic, bad), panel)[1]['backlight']['type'], 'soft')
+
     def test_a_board_is_compared_with_a_device_tree(self):
         def compared(panel='qcom,mdss_dsi_first_cmd'):
             socs, found = boards.load()

@@ -366,6 +366,33 @@ def pon_priority(node):
     return int('qcom,system-reset' in node.props)
 
 
+def pm6150l_wled(tree):
+    """Read the PMIC's address and strings, never assume a channel or ownership."""
+    candidates = [n for n in tree.walk() if 'qcom,pm6150l-spmi-wled' in strings(n.props.get('compatible'))
+                  and strings(n.props.get('status')) in ([], ['ok'], ['okay'])]
+    if len(candidates) != 1:
+        return None
+    node = candidates[0]
+    slave, _ = pmic_of(node)
+    if slave is None or not 0 <= slave < 16 or strings(node.parent.props.get('status')) not in ([], ['ok'], ['okay']):
+        return None
+    # qcom-spmi-wled.c takes the enabled strings from qcom,string-cfg
+    # and shifts the four bits into CURR_SINK_EN[7:4].
+    mask = cells(node.props.get('qcom,string-cfg'))
+    names = strings(node.props.get('reg-names'))
+    if len(mask) != 1 or not 0 < mask[0] < 16 or len(cells(node.props.get('reg'))) != len(names) * 2:
+        return None
+    route = {}
+    for key, name in [('wled_control', 'wled-ctrl-base'), ('wled_sink', 'wled-sink-base')]:
+        base = reg_named(node, name)
+        if names.count(name) != 1 or not base or base > 0xff00 or base & 0xff:
+            return None
+        route[key] = slave << 8 | base >> 8
+    if route['wled_control'] == route['wled_sink']:
+        return None
+    return dict(route, type='pm6150l-wled', wled_strings=mask[0] << 4)
+
+
 def from_dts(text, panel=None):
     """What a device tree says of a board, and what it leaves open. Returns (soc_values, board_values, notes)."""
     tree = parse_dts(text)
@@ -720,6 +747,10 @@ def from_dts(text, panel=None):
                 light['byte_order'] = 'msb-first' if 'qcom,mdss-dsi-bl-inverted-dbv' in props else 'lsb-first'
             if not low or not high:
                 notes.append('the panel names no brightness range (qcom,mdss-dsi-bl-min/max-level): guessed')
+        elif control == 'bl_ctrl_wled' and (route := pm6150l_wled(tree)):
+            light.update(route)
+            notes.append('PM6150L WLED5: verify the SPMI v5 sink channel and ownership on the phone before '
+                         'selecting backlight-wled5. A new package keeps software brightness.')
         else:
             light['type'] = 'soft'
             notes.append(f'the panel\'s light is "{control or "not named"}", not DCS: no driver for that yet, so '
