@@ -647,7 +647,7 @@ beside the code, so the file named in each heading has the full explanation.
 | `loader_return_after` | loader_return_after=N is mandatory. |
 | `lowdma` | The RAM loader supplies lowdma and lowdma_mb. |
 | `lowdma_mb` | The RAM loader supplies lowdma and lowdma_mb. |
-| `sm7125_radio` | sm7125_radio=1 checks the memory layout and firmware, 2 starts MPSS, 3 starts QMI LOC, 4 queries WLAN capabilities, 5 loads board data, 6 scans, 7 joins with the private profile, 8 also presents en0. |
+| `sm7125_radio` | sm7125_radio=1 checks the memory layout and firmware, 2 starts MPSS, 3 starts QMI LOC, 4 queries WLAN capabilities, 5 loads board data, 6 scans, 7 joins with the private profile, 8 also presents en0, 9 adds QMI LOC to the en0 test on the same modem. |
 | `thermal` | thermal=1 and ufs=0 are required. a618_draw must be absent. |
 | `ufs` | thermal=1 and ufs=0 are required. a618_draw must be absent. |
 
