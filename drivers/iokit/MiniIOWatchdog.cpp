@@ -21,6 +21,7 @@
 #include "hakios_watchdog.h"
 
 extern "C" void hakios_watchdog_expired(void);
+extern "C" void loader_request_return(const char *banner);
 extern "C" void loader_log_line(const char *line);
 
 class IOWatchdog : public IOService
@@ -125,6 +126,21 @@ IOReturn
 IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArguments *args)
 {
 	if (!args) {
+		return kIOReturnBadArgument;
+	}
+	if (selector == HK_WD_PANIC && !args->asyncWakePort && !args->scalarInputCount &&
+	    args->structureInput && !args->structureInputDescriptor &&
+	    !args->structureOutputDescriptor && !args->structureVariableOutputData) {
+		/* watchdogd traps if this method returns. Never log the private
+		 * report, acknowledge it as a ping, or hold the timer lock at sync. */
+		IOLockLock(fLock);
+		bool stop = hk_watchdog_escalate(&fState, client, args->structureInputSize,
+		    args->scalarOutputCount, args->structureOutputSize);
+		IOLockUnlock(fLock);
+		if (stop) {
+			loader_request_return("\n--- watchdogd requested panic, returning to loader ---\n");
+			return kIOReturnAborted;
+		}
 		return kIOReturnBadArgument;
 	}
 	if (args->asyncWakePort || args->scalarInputCount || args->structureInputSize ||

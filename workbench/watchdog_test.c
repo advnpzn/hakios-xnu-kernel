@@ -12,7 +12,7 @@ main(int argc, char **argv)
 	uint8_t status[4] = {1, 1, 1, 1};
 	uint64_t scalar = 4;
 	if (argc == 1) {
-		puts("bounds open selectors malformed deadline restart pause stale overflow");
+		puts("bounds open selectors panic malformed deadline restart pause stale overflow");
 		return 0;
 	}
 	assert(argc == 2 && !hk_watchdog_fire(&wd, 500));
@@ -29,6 +29,17 @@ main(int argc, char **argv)
 		assert(INVOKE(&b, 20, HK_WD_CHECKIN) == HK_WD_NOT_OPEN);
 		assert(INVOKE(NULL, 22, HK_WD_PAUSE) == HK_WD_NOT_OPEN);
 		assert(wd.owner == &a && wd.deadline == 130);
+	} else if (!strcmp(argv[1], "panic")) {
+		assert(!hk_watchdog_escalate(&wd, &b, 2048, 0, 0));
+		assert(!hk_watchdog_escalate(&wd, &a, 2047, 0, 0));
+		assert(!hk_watchdog_escalate(&wd, &a, 2049, 0, 0));
+		assert(!hk_watchdog_escalate(&wd, &a, 2048, 1, 0));
+		assert(!hk_watchdog_escalate(&wd, &a, 2048, 0, 1));
+		assert(hk_watchdog_escalate(&wd, &a, 2048, 0, 0));
+		assert(wd.expired && !wd.checkins && wd.deadline == 130);
+		assert(!hk_watchdog_escalate(&wd, &a, 2048, 0, 0));
+		assert(INVOKE(&a, 40, HK_WD_CHECKIN) == HK_WD_TOO_LATE);
+		assert(!hk_watchdog_fire(&wd, 131));
 	} else if (!strcmp(argv[1], "selectors")) {
 		assert(hk_watchdog_method(&wd, &a, 30, 0, 1, 0, &scalar, NULL) == HK_WD_OK && scalar == 1);
 		assert(hk_watchdog_method(&wd, &a, 31, 5, 1, 0, &scalar, NULL) == HK_WD_OK && !scalar);

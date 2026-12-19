@@ -270,36 +270,79 @@ diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
 diff --git a/osfmk/ipc/ipc_mqueue.c b/osfmk/ipc/ipc_mqueue.c
 --- a/osfmk/ipc/ipc_mqueue.c
 +++ b/osfmk/ipc/ipc_mqueue.c
-@@ -461,7 +461,32 @@ ipc_mqueue_send_locked(
+@@ -90,6 +90,7 @@
+ #include <ipc/ipc_right.h>
+ #include <ipc/ipc_policy.h>
+ #include <ipc/ipc_port.h>
++#include <ipc/ipc_service_port.h>
+ #include <ipc/ipc_pset.h>
+ #include <ipc/ipc_space.h>
+ 
+@@ -411,6 +412,49 @@ ipc_mqueue_changed(
+ 
+ 
+ 
++/* Only classify the two launchd endpoints used for the board diagnostic.
++ * Do not retain the port, label, message, or dynamic service names. */
++static void
++hk_watchdog_unlock(ipc_port_t port, ipc_mqueue_t queue, bool full)
++{
++	extern unsigned hakios_watchdog_trace;
++	if (hakios_watchdog_trace != 1) {
++		ip_mq_unlock(port);
++		return;
++	}
++	const char *service = NULL;
++#if CONFIG_SERVICE_PORT_INFO
++	if (ip_active(port) && ip_type(port) == IOT_SERVICE_PORT) {
++		ipc_object_label_t label = ip_label_get(port);
++		const char *name = label.iol_service ? label.iol_service->ispl_service_name : NULL;
++		if (name && !strcmp(name, "com.apple.springboard.oswatchdog")) {
++			service = "SpringBoard";
++		} else if (name && !strcmp(name, "com.apple.thermalmonitord.watchdog")) {
++			service = "thermalmonitord";
++		}
++		ip_label_put(port, &label);
++	}
++#endif
++	if (!full && !service) {
++		ip_mq_unlock(port);
++		return;
++	}
++	int receiver = ip_active(port) && ip_in_a_space(port) ? task_pid(ip_get_receiver(port)->is_task) : -1;
++	unsigned depth = queue->imq_msgcount, limit = queue->imq_qlimit;
++	ip_mq_unlock(port);
++
++	extern char *proc_name_address(void *);
++	extern void hakios_tl(const char *format, ...) __printflike(1, 2);
++	void *p = get_bsdtask_info(current_task());
++	static unsigned recorded;
++	if (p && !strcmp(proc_name_address(p), "watchdogd") &&
++	    __atomic_fetch_add(&recorded, 1, __ATOMIC_RELAXED) < 128) {
++		hakios_tl("wd-ipc: watchdogd %s receiver_pid %d queue %u/%u service %s\n",
++		    full ? "send failed 0x10000004 timeout_ms 0" : "queued", receiver, depth, limit,
++		    service ? service : "unknown");
++	}
++}
++
+ /*
+  *	Routine:	ipc_mqueue_send
+  *	Purpose:
+@@ -451,7 +495,7 @@ ipc_mqueue_send_locked(
+ 	    MACH_MSG_TYPE_PORT_SEND_ONCE)))) {
+ 		mqueue->imq_msgcount++;
+ 		assert(mqueue->imq_msgcount > 0);
+-		ip_mq_unlock(port);
++		hk_watchdog_unlock(port, mqueue, false);
+ 	} else {
+ 		thread_t cur_thread = current_thread();
+ 		struct turnstile *send_turnstile = TURNSTILE_NULL;
+@@ -461,7 +505,7 @@ ipc_mqueue_send_locked(
  		 * We have to wait for space to be granted to us.
  		 */
  		if ((option & MACH_SEND_TIMEOUT) && (send_timeout == 0)) {
-+			/* Watchdog diagnostics for a nonblocking ping. Snapshot the
-+			 * receive owner under the port lock, log only after unlock.
-+			 * No message contents, port names or kernel addresses. */
-+			extern unsigned hakios_watchdog_trace;
-+			int receiver = -1;
-+			unsigned depth = 0, limit = 0;
-+			bool trace = hakios_watchdog_trace == 1;
-+			if (trace) {
-+				depth = mqueue->imq_msgcount;
-+				limit = mqueue->imq_qlimit;
-+				if (ip_active(port) && ip_in_a_space(port)) {
-+					receiver = task_pid(ip_get_receiver(port)->is_task);
-+				}
-+			}
- 			ip_mq_unlock(port);
-+			if (trace) {
-+				extern char *proc_name_address(void *);
-+				extern void hakios_tl(const char *format, ...) __printflike(1, 2);
-+				void *p = get_bsdtask_info(current_task());
-+				static unsigned recorded;
-+				if (p && !strcmp(proc_name_address(p), "watchdogd") &&
-+				    __atomic_fetch_add(&recorded, 1, __ATOMIC_RELAXED) < 64) {
-+					hakios_tl("wd-ipc: watchdogd send failed %#x timeout_ms 0 receiver_pid %d queue %u/%u\n",
-+					    (unsigned)MACH_SEND_TIMED_OUT, receiver, depth, limit);
-+				}
-+			}
+-			ip_mq_unlock(port);
++			hk_watchdog_unlock(port, mqueue, true);
  			return MACH_SEND_TIMED_OUT;
  		}
  		if (imq_full_kernel(mqueue)) {

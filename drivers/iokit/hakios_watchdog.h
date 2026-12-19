@@ -20,6 +20,7 @@ struct hk_watchdog {
 enum hk_watchdog_method {
 	HK_WD_ENABLED = 0,
 	HK_WD_CHECKIN = 1,
+	HK_WD_PANIC = 2,
 	HK_WD_PAUSE = 3,
 	HK_WD_RESUME = 4,
 	HK_WD_DEFANGED = 5,
@@ -33,6 +34,20 @@ enum hk_watchdog_result {
 	HK_WD_NOT_OPEN,
 	HK_WD_TOO_LATE
 };
+
+static inline bool
+hk_watchdog_escalate(struct hk_watchdog *wd, const void *owner, uint32_t input_bytes,
+    uint32_t output_scalars, uint32_t output_bytes)
+{
+	/* 24B119 sends one fixed-sized diagnostic. It expects the machine
+	 * to stop, even if the last check-in deadline has just passed. */
+	if (!owner || owner != wd->owner || wd->expired || input_bytes != 2048 ||
+	    output_scalars || output_bytes) {
+		return false;
+	}
+	wd->expired = true;
+	return true;
+}
 
 static inline bool
 hk_watchdog_timeout_valid(uint32_t seconds)
