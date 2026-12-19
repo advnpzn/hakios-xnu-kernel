@@ -24,6 +24,8 @@
 #include "board.h"
 
 #define CPUFREQ_HW_ROWS         40
+#define CPUFREQ_OSM_CORE_DCVS   0xbc            /* bit 0 selects per-core requests */
+#define CPUFREQ_OSM_CYCLES      0x9c0           /* 32-bit cycle count, domain mode */
 #define CPUFREQ_HW_XO_KHZ       19200
 #define CPUFREQ_HW_ALTERNATE_KHZ 300000         /* source 0: GPLL0's 600 MHz halved */
 

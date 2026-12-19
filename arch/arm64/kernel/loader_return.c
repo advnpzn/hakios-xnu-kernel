@@ -757,7 +757,9 @@ loader_timed_return(const char *banner, bool diagnostic)
 	}
 	if (!as_panic) {
 		hakios_var_save_on_return();   /* the data volume kept, while the system is still whole */
+		loader_log_line("return: storage save finished\n");
 		hakios_adreno_stop();          /* a GPU kept for the system is given back while there is a thread to wait in */
+		loader_log_line("return: GPU stop complete\n");
 		hakios_wifi_stop();            /* and the Wi-Fi DSP, if it runs, shut down */
 		hakios_adsp_stop();            /* and the audio DSP */
 		hakios_mpss_stop();            /* and the modem */

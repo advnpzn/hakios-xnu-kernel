@@ -3,14 +3,13 @@
  * the SDM845.
  *
  *   cpufreq=1      every group of cores that has a core of ours is asked for the top row of its table
+ *   cpufreq=2      start at firmware rows, govern OSM groups with PM6150 and TSENS feedback
  *
  * The boot loader leaves each group of cores at a modest frequency and expects the operating
  * system to ask for more. That is one register write: the hardware (EPSS on the SM8350 and every
  * chip after it, the OSM's firmware on the SDM845 to the SM8250) has a table of frequencies per
  * group and switches the clock source and the supply voltage by itself when told which row is
- * wanted. There is no reason for us ever to want less than the
- * top row, for every group that has a core of ours in it (one core, unless boot-arg cpus=N
- * says more).
+ * wanted. Neither mode sets a voltage directly.
  *
  * Register layouts: board/cpufreq_hw.h (Linux drivers/cpufreq/qcom-cpufreq-hw.c, both of its variants). A group
  * whose hardware is not in charge of its clock (the block's enable bit clear) is left alone, as Linux leaves it.
@@ -32,6 +31,7 @@
 #include "cpufreq_hw.h"
 #include "kconfig.h"
 #include "log.h"
+#define HAKIOS_MMIO_SYNC
 #include "mmio.h"
 #include "time.h"
 
@@ -56,7 +56,7 @@ domain_map(uint32_t domain)
 	const struct hakios_board *board = hakios_board();
 	vm_offset_t base = ml_io_map(cpufreq_hw_domain(board, domain), cpufreq_hw_map_size(board));
 
-	return (rd(base + layout->enable) & 1) ? base : 0;
+	return base && (rd(base + layout->enable) & 1) ? base : 0;
 }
 
 /*
@@ -500,9 +500,23 @@ static struct gov_group {
 	uint32_t cores;                 /* the kernel's cores in it, by cpu number */
 	uint32_t hint_row;              /* the lowest row while the interface moves (gov_hint_pct) */
 	uint32_t hint_pct;              /* ...for that floor */
+	uint32_t floor, restore;        /* loader's cluster keeps its firmware floor */
 	uint64_t looks_at[GOV_ROWS];    /* (for the log: how many looks at each row) */
 } gov[CPUFREQ_GROUPS];
 static bool gov_on;
+static bool gov_adaptive;
+
+static uint32_t
+gov_ceiling(void)
+{
+	if (!gov_adaptive) return 10;
+#if CONFIG_QCOM_THERMAL
+	extern uint32_t hakios_thermal_cpu_ceiling(void);
+	return MIN(hakios_thermal_cpu_ceiling(), 10u);
+#else
+	return 0;
+#endif
+}
 
 /* the lowest row of G at gov_hint_pct of its top speed or more */
 static void
@@ -550,30 +564,49 @@ gov_start(void)
 		struct gov_group *g = &gov[d];
 		uint32_t top_khz = 0;
 
-		if (had[d] == 0 || had[d] != board->cpufreq.domain_cores[d]) {
-			continue;               /* (none of ours, or a core of the loader's in it) */
+		const unsigned expected = board->cpufreq.domain_cores[d];
+		const bool shared = gov_adaptive && d == 0 && had[d] + 1 == expected;
+		if (had[d] == 0 || (!shared && had[d] != expected)) {
+			continue;
 		}
 		g->base = domain_map(d);
 		if (g->base == 0) {
 			continue;               /* (not the hardware's: raise_domain() has said so) */
 		}
+		if (gov_adaptive && ((rd(g->base + CPUFREQ_OSM_CORE_DCVS) & 1) ||
+		    cpufreq_hw_map_size(board) < CPUFREQ_OSM_CYCLES + sizeof(uint32_t))) {
+			tell("cpufreq: group %u lacks cluster control, leaving firmware requests alone\n", d);
+			g->base = 0;
+			continue;
+		}
 		for (uint32_t row = 0; row < GOV_ROWS && row < CPUFREQ_HW_ROWS; row++) {
-			uint32_t khz = cpufreq_hw_khz(rd(g->base + cpufreq_hw_row(layout, row)));
+			uint32_t entry = rd(g->base + cpufreq_hw_row(layout, row));
+			uint32_t khz = cpufreq_hw_khz(entry);
 
+			/* No single-core boost rows or rows for fewer than the physical cores. */
+			if (gov_adaptive && (CPUFREQ_HW_CORE_COUNT(entry) != expected || khz == 0)) break;
 			if (row > 0 && khz <= top_khz) {
 				break;
 			}
 			g->khz[row] = top_khz = khz;
 			g->rows = row + 1;
 		}
+		uint32_t start = rd(g->base + layout->perf_state);
+		if (gov_adaptive && (g->rows < 2 || start >= g->rows || g->rows == GOV_ROWS)) {
+			tell("cpufreq: group %u has no usable OSM table or firmware row, left alone\n", d);
+			g->base = 0;
+			continue;
+		}
 		g->top = g->rows - 1;
+		g->restore = gov_adaptive ? start : g->top;
+		g->floor = shared ? start : 0;
 		PE_parse_boot_argn("gov_hint_pct", &gov_hint_pct, sizeof(gov_hint_pct));
 		gov_hint_row(g);
 		/* (an index into khz[] and looks_at[]: never past the table, whatever the register reads; Linux bounds it too) */
-		g->row = MIN(rd(g->base + layout->perf_state), g->top);
+		g->row = MIN(start, g->top);
 		gov_on = true;
-		printf("cpufreq: group %u (cores %#x) by its load: %u rows, %u to %u MHz; %u MHz at least while the interface moves\n", d,
-		    g->cores, g->rows, g->khz[0] / 1000, g->khz[g->top] / 1000, g->khz[g->hint_row] / 1000);
+		tell("cpufreq: group %u (cores %#x) by its load: %u rows, %u to %u MHz; %u MHz at least while the interface moves\n", d,
+		    g->cores, g->rows, g->khz[g->floor] / 1000, g->khz[g->top] / 1000, g->khz[g->hint_row] / 1000);
 	}
 }
 
@@ -590,6 +623,7 @@ gov_look(const uint32_t *busy)
 {
 	const uint64_t hint = os_atomic_load(&gov_hint_at, relaxed);
 	const bool moving = hint != 0 && mach_absolute_time() - hint < gov_hint_span;
+	const uint32_t ceiling = gov_ceiling();
 
 	gov_hinted += moving;
 	for (uint32_t d = 0; d < CPUFREQ_GROUPS; d++) {
@@ -617,14 +651,18 @@ gov_look(const uint32_t *busy)
 		if (moving && want < g->hint_row) {
 			want = g->hint_row;
 		}
-		if (want >= g->row) {
+		/* Thermal limits override both the UI boost and normal down hysteresis.
+		 * The loader shares one cluster but is absent from busy[]. */
+		const uint32_t limit = g->floor + (g->top - g->floor) * ceiling / 10;
+		want = MIN(MAX(want, g->floor), limit);
+		if (want >= g->row || g->row > limit) {
 			gov_set(g, want);
 			g->down_looks = 0;
 			g->down_most = 0;
 		} else {
 			g->down_most = MAX(g->down_most, want);
 			if (++g->down_looks >= GOV_DOWN_LOOKS) {
-				gov_set(g, g->down_most);
+				gov_set(g, MIN(g->down_most, limit));
 				g->down_looks = 0;
 				g->down_most = 0;
 			}
@@ -633,13 +671,14 @@ gov_look(const uint32_t *busy)
 	}
 }
 
-/* (every way back to the loader, interrupts off: each governed group at its top row again) */
+/* Every way back to the loader, interrupts off. Adaptive boots restore
+ * the rows seen before the first load sample. */
 static void
 gov_quiesce(void)
 {
 	for (uint32_t d = 0; d < CPUFREQ_GROUPS; d++) {
 		if (gov[d].base != 0) {
-			wr(gov[d].base + layout->perf_state, gov[d].top);
+			wr(gov[d].base + layout->perf_state, gov[d].restore);
 		}
 	}
 	gov_on = false;
@@ -778,7 +817,7 @@ hakios_cpufreq_init(void)
 	hakios_cpuload_start();
 	PE_parse_boot_argn("cpufreq", &enabled, sizeof(enabled));
 	if (CONFIG_QCOM_DDR_VOTE) {
-		hakios_ddr_init(enabled != 0);  /* (the memory first, as before: bsd/dev/board/ddr.c) */
+		hakios_ddr_init(enabled == 1);
 	}
 	if (!enabled) {
 		park_start();           /* (the small cores parked all the same: no clocks are touched for that) */
@@ -790,6 +829,19 @@ hakios_cpufreq_init(void)
 		return;
 	}
 	layout = cpufreq_hw_layout(hakios_board());
+	if (enabled == 2) {
+		uint32_t thermal = 0, battery = 0;
+		PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
+		PE_parse_boot_argn("battery", &battery, sizeof(battery));
+		if (thermal == 1 && battery == 2 && CONFIG_QCOM_DDR_VOTE && CONFIG_QCOM_THERMAL && CONFIG_BATTERY_PM6150 &&
+		    hakios_board_has(HAKIOS_HAS_BATTERY_PM6150) && hakios_board()->cpufreq.block == HAKIOS_CPUFREQ_OSM) {
+			gov_adaptive = true;
+			gov_start();
+		}
+		if (!gov_on) tell("cpufreq: no adaptive OSM control, leaving firmware requests alone\n");
+		park_start();
+		return;
+	}
 	for (unsigned int i = 0; i < topology->num_cpus; i++) {
 		int domain = domain_of(topology->cpus[i].phys_id);
 

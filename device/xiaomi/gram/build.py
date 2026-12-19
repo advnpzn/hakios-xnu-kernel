@@ -78,7 +78,7 @@ def package_dir():
 def read_package(profile, directory):
     """Use the same kernel and loader readers as the other products."""
     require(directory == package_dir(), 'wrong board directory')
-    _, table = boards.load()
+    socs, table = boards.load()
     board = table[NAME]
     require(board['soc'] == profile['soc'] and board['description'] == profile['description'] and
             board['boot']['fastboot_product'] == NAME and board['boot']['cpus'] == 1, 'wrong board identity')
@@ -113,6 +113,11 @@ def read_package(profile, directory):
                 pas['memory'] + pas['memory_size'] <= int(PRODUCT['boot']['extra_ram_start'], 0),
                 'unsafe A618 PAS reservation')
     profile['features'] = board['features']
+    if profile['stage'] == METAL_STAGE:
+        cpu = socs[NAME].get('cpufreq', {})
+        require('cpufreq-epss' in board['features'] and cpu.get('block') == 'osm' and
+                cpu.get('domain_cores') == [6, 2] and cpu.get('domains') == [0x18323000, 0x18325800],
+                'install the Gram OSM board package')
     profile['package'] = {name: image.sha256((directory / name).read_bytes()) for name in ('board.dts', 'soc.dtsi')}
     return board
 

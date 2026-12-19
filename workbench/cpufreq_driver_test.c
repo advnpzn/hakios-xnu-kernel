@@ -64,6 +64,7 @@ hakios_test_rd(vm_offset_t address)
 		if (offset == epss.perf_at) {
 			return epss.wanted[group];
 		}
+		if (epss.perf_at == 0x920 && offset == 0xbc) return 0;
 		if (offset == 0) {
 			return epss.enable[group];
 		}
@@ -93,6 +94,20 @@ vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; 
 /* the driver's neighbours, which its start calls (bsd/dev/board/ddr.c, board/bench.c) */
 static unsigned load_meters, memory_votes, benchmarks;
 static bool vote_with_cpufreq;
+static uint32_t available = 10;
+uint32_t hakios_thermal_cpu_ceiling(void) { return available; }
+static bool loader_on_zero;
+static const ml_topology_info_t *
+test_topology(void)
+{
+	static ml_topology_info_t cpus;
+	cpus = *ml_get_topology_info();
+	if (loader_on_zero) {
+		for (unsigned i = 0; i < cpus.num_cpus; i++) cpus.cpus[i].phys_id = (7 - i) << 8;
+	}
+	return &cpus;
+}
+#define ml_get_topology_info test_topology
 void hakios_cpuload_start(void) { load_meters++; }
 void hakios_ddr_init(bool with_cpufreq) { memory_votes++; vote_with_cpufreq = with_cpufreq; }
 void hakios_membench(void) { benchmarks++; }
@@ -449,6 +464,51 @@ governor_leaves_a_shared_group(void)
 	look(0);
 }
 
+static void
+adaptive_osm(void)
+{
+	static const uint8_t silver[] = { 30, 40, 53, 65, 69, 79, 84, 89, 94 };
+	static const uint8_t gold[] = { 34, 43, 51, 58, 66, 81, 89, 96, 99, 104, 110, 115, 121 };
+	uint32_t busy[32] = { 0 };
+	phone("phone-keys", 7);
+	loader_on_zero = true;
+	table(0, sizeof(silver), silver);
+	for (unsigned r = 0; r < ROWS; r++) {
+		epss.table[0][r] |= 6u << 16;
+		epss.table[1][r] = (1u << 30) | (2u << 16) | gold[MIN(r, sizeof(gold) - 1)];
+	}
+	epss.wanted[0] = 6;
+	epss.wanted[1] = 0;
+	boot_args = "thermal=1 battery=2";
+	layout = cpufreq_hw_layout(hakios_board());
+	gov_adaptive = true;
+	gov_start();
+	CHECK(gov_on && !epss.writes[0] && !epss.writes[1], "no startup boost");
+	CHECK(gov[0].cores == 0x7c && gov[1].cores == 3, "cluster membership");
+	CHECK(gov[0].khz[gov[0].top] == 1804800 && gov[1].khz[gov[1].top] == 2323200, "OSM tops");
+	busy[2] = 100;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 9 && epss.wanted[1] == 0, "independent small cluster");
+	busy[1] = 100;
+	gov_look(busy);
+	CHECK(epss.wanted[1] == 12, "big cluster top");
+	available = 5;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 7 && epss.wanted[1] == 6, "thermal bound applies immediately");
+	available = 0;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 6 && epss.wanted[1] == 0, "stale sensors, preserve the loader");
+	available = 10;
+	gov_look(busy);
+	memset(busy, 0, sizeof(busy));
+	for (unsigned i = 0; i < GOV_DOWN_LOOKS; i++) gov_look(busy);
+	CHECK(epss.wanted[0] == 6 && epss.wanted[1] == 0, "idle at floors");
+	busy[0] = busy[6] = 99;
+	gov_look(busy);
+	gov_quiesce();
+	CHECK(epss.wanted[0] == 6 && epss.wanted[1] == 0 && !epss.elsewhere, "restore both firmware requests");
+}
+
 /* thermal=2 holds the rows back itself, and cpu_gov=0 asks for none: no governor */
 static void
 governor_not_with_thermal(void)
@@ -546,6 +606,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "adaptive_osm", adaptive_osm },
 		{ "every_group", every_group }, { "one_core", one_core }, { "some_cores", some_cores }, { "another_soc", another_soc },
 		{ "not_in_charge", not_in_charge }, { "core_counts_said", core_counts_said }, { "odd_tables", odd_tables }, { "off_by_default", off_by_default }, { "not_listed", not_listed },
 		{ "unknown_board", unknown_board }, { "governor_starts", governor_starts }, { "governor_row_past_the_table", governor_row_past_the_table },

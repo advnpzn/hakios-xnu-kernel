@@ -133,7 +133,8 @@ class Gram(unittest.TestCase):
                 else:
                     self.assertFalse(any(a.startswith('a618_draw=') for a in args))
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
-                                 ('ufs=2' if access else 'ufs=0'), 'cpufreq=0', 'wifi=0', f'gpu={int(gpu)}',
+                                 ('ufs=2' if access else 'ufs=0'),
+                                 'cpufreq=2' if stage == configure.METAL_STAGE else 'cpufreq=0', 'wifi=0', f'gpu={int(gpu)}',
                                  f'loader_return_after={seconds}'} <= set(args))
                 self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
                 if stage in configure.LOCAL_STAGES or stage == 'therm':

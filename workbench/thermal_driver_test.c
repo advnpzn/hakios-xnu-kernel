@@ -128,6 +128,8 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
 void hakios_backlight_set_cap(uint32_t level) { cap = level; }
 uint32_t hakios_adreno_core_mhz(void) { return 550; }
+static bool qg_ok = true;
+bool hakios_battery_qg_ready(void) { return qg_ok; }
 
 void
 hakios_tl(const char *format, ...)
@@ -196,6 +198,33 @@ phone(int tenths)
 	temperature(1, 1, tenths - 50);
 	perf[0] = perf[1] = perf[2] = ROWS - 1;      /* (cpufreq=1 has raised them) */
 	lmh[0] = lmh[1] = lmh[2] = 100;             /* the hardware allows the top row: cool */
+}
+
+static void
+adaptive_ceiling(void)
+{
+	CHECK(hakios_thermal_cpu_ceiling() == 0, "no readings yet");
+	cpu_feedback_sample(420, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 10, "valid reading");
+	cpu_feedback_sample(in_force.trip, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 9, "hot");
+	cpu_feedback_sample(in_force.clear + 1, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 9, "hold");
+	cpu_feedback_sample(in_force.clear, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 10, "cool");
+	cpu_feedback_sample(in_force.critical, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 0, "critical");
+	cpu_feedback_sample(400, 0);
+	cpu_feedback_sample(400, 1);
+	CHECK(hakios_thermal_cpu_ceiling() == 0, "silent sensor");
+	cpu_feedback_sample(400, 0);
+	qg_ok = false;
+	cpu_feedback_sample(400, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 0, "bad battery data");
+	qg_ok = true;
+	cpu_feedback_sample(400, 0);
+	cpu_until = 0;
+	CHECK(hakios_thermal_cpu_ceiling() == 0 && writes == 0, "expired, no concurrent clock writes");
 }
 
 /* with no boot-arg it looks: the hottest read, a line a look with what the hardware allows, nothing written */
@@ -762,6 +791,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "adaptive_ceiling", adaptive_ceiling },
 		{ "looks_by_default", looks_by_default }, { "off_when_asked", off_when_asked },
 		{ "throttled_by_the_hardware", throttled_by_the_hardware }, { "look_only", look_only }, { "heat_and_cool", heat_and_cool },
 		{ "osm_chip", osm_chip }, { "group_not_in_charge", group_not_in_charge },

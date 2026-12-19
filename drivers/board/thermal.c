@@ -57,6 +57,7 @@
 
 #include "kernel.h"
 #include "board.h"
+#include "kconfig.h"
 #include "cpufreq_hw.h"
 #include "thermal_core.h"
 #include "log.h"
@@ -96,6 +97,36 @@ static unsigned groups;                         /* how many groups of cores the 
 static bool scmi;                               /* the groups are SCMI performance domains (no EPSS) */
 static volatile int32_t hottest = TH_NONE;
 static volatile uint32_t step, most;
+
+/* cpufreq=2 leaves the performance-state registers to the load governor.
+ * Publish a ceiling, in tenths of the usable row range, from the same
+ * sensor sweep. The governor must fall back if sweeps ever stop. */
+static bool cpu_feedback;
+static uint32_t cpu_ceiling;
+static uint64_t cpu_until;
+
+uint32_t
+hakios_thermal_cpu_ceiling(void)
+{
+	uint64_t until = __atomic_load_n(&cpu_until, __ATOMIC_ACQUIRE);
+	return mach_absolute_time() < until ? __atomic_load_n(&cpu_ceiling, __ATOMIC_RELAXED) : 0;
+}
+
+#if CONFIG_BATTERY_PM6150
+extern bool hakios_battery_qg_ready(void);
+
+static void
+cpu_feedback_sample(int32_t t, unsigned silent)
+{
+	static uint32_t penalty;
+	uint64_t fresh;
+	const bool valid = t != TH_NONE && silent == 0 && hakios_battery_qg_ready();
+	penalty = valid ? th_next_step(penalty, 10, t, &in_force) : 10;
+	nanoseconds_to_absolutetime(3ULL * NSEC_PER_SEC, &fresh);
+	__atomic_store_n(&cpu_ceiling, 10 - penalty, __ATOMIC_RELAXED);
+	__atomic_store_n(&cpu_until, mach_absolute_time() + fresh, __ATOMIC_RELEASE);
+}
+#endif
 
 #define HAKIOS_MMIO_SYNC
 #include "mmio.h"
@@ -192,6 +223,29 @@ tell_look(int32_t t, unsigned which)
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
 	hakios_tl("tl: h at %llu hottest %d sensor %u limit %s asked %s gpu %u\n", now_ns / 1000, t, which,
 	    limits[0] ? limits : "-", asked[0] ? asked : "-", hakios_adreno_core_mhz());
+	/* The Atoll OSM driver samples core zero's copy in cluster mode. The
+	 * unsigned delta handles a wrap. Do not infer a rate over a long gap. */
+	if (cpu_feedback && this_board->cpufreq.block == HAKIOS_CPUFREQ_OSM &&
+	    cpufreq_hw_map_size(this_board) >= CPUFREQ_OSM_CYCLES + sizeof(uint32_t)) {
+		static uint64_t previous;
+		static uint32_t cycles[TH_DOMAINS];
+		char measured[64] = "";
+		size_t pos = 0;
+		uint64_t interval = now_ns - previous;
+		for (unsigned d = 0; d < groups && epss[d] && pos < sizeof(measured); ++d) {
+			if (rd(epss[d] + CPUFREQ_OSM_CORE_DCVS) & 1) return;
+			uint32_t count = rd(epss[d] + CPUFREQ_OSM_CYCLES);
+			uint32_t delta = count - cycles[d];
+			cycles[d] = count;
+			if (previous && interval && interval < 1500ULL * NSEC_PER_MSEC) {
+				pos += (size_t)snprintf(measured + pos, sizeof(measured) - pos, "%s%u", d ? "," : "",
+				    (uint32_t)((uint64_t)delta * 1000000 / interval));
+			}
+		}
+		if (pos) hakios_tl("tl: osm at %llu avg_khz %s ceiling %u/10\n",
+		    (unsigned long long)(now_ns / 1000), measured, hakios_thermal_cpu_ceiling());
+		previous = now_ns;
+	}
 }
 
 /* a group's frequency table: its top row and the first row at or above its floor */
@@ -264,6 +318,9 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 		int32_t t = read_hottest(&which, &silent);
 
 		hottest = t;
+#if CONFIG_BATTERY_PM6150
+		if (cpu_feedback) cpu_feedback_sample(t, silent);
+#endif
 		tell_look(t, which);
 		if (mode >= 2) {
 			/*
@@ -309,7 +366,7 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 			char degrees[16];
 
 			say("thermal: hottest sensor %s C%s\n", tenths_text(t, degrees, sizeof(degrees)),
-			    mode >= 2 ? "" : " (thermal=1: looking only)");
+			    mode >= 2 ? "" : cpu_feedback ? " (CPU governor feedback)" : " (thermal=1: looking only)");
 		}
 		assert_wait_timeout(&poke, THREAD_UNINT, period_ms, NSEC_PER_MSEC);
 		thread_block(THREAD_CONTINUE_NULL);
@@ -370,6 +427,11 @@ hakios_thermal_init(void)
 	int32_t value;
 
 	PE_parse_boot_argn("thermal", &mode, sizeof(mode));
+#if CONFIG_BATTERY_PM6150
+	uint32_t freq = 0;
+	PE_parse_boot_argn("cpufreq", &freq, sizeof(freq));
+	cpu_feedback = mode == 1 && freq == 2;
+#endif
 	if (mode == 0) {
 		return;
 	}
@@ -426,6 +488,7 @@ hakios_thermal_init(void)
 	layout = cpufreq_hw_layout(this_board);
 	for (unsigned d = 0; d < groups && !scmi && this_board->cpufreq.epss != 0; d++) {
 		epss[d] = ml_io_map(cpufreq_hw_domain(this_board, d), cpufreq_hw_map_size(this_board));
+		if (!epss[d]) continue;
 		read_table(d);
 		if ((rd(epss[d] + layout->enable) & 1) == 0) {
 			/* (as board/cpufreq.c leaves it, and Linux: looked at; its floor its row, so that row is never written) */
@@ -442,7 +505,8 @@ hakios_thermal_init(void)
 		say("thermal: %s: trip %d.%d C, clear %d.%d C, critical %d.%d C; the groups at rows %s, floors %s%s\n",
 		    this_board->name, policy.trip / 10, policy.trip % 10, policy.clear / 10, policy.clear % 10,
 		    policy.critical / 10, policy.critical % 10, rows_text(top_row, tops, sizeof(tops)),
-		    rows_text(floor_row, floors, sizeof(floors)), mode >= 2 ? "" : " (thermal=1: looking only)");
+		    rows_text(floor_row, floors, sizeof(floors)), mode >= 2 ? "" :
+		    cpu_feedback ? " (CPU governor feedback)" : " (thermal=1: looking only)");
 	}
 	if (kernel_thread_start(th_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "thermal");
