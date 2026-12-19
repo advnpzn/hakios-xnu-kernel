@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import struct
 import subprocess
 import sys
@@ -20,6 +21,9 @@ import configure  # noqa: E402
 import radio  # noqa: E402
 import storage  # noqa: E402
 import volumes  # noqa: E402
+
+sys.path.insert(0, str(ROOT / 'tools/apfs'))
+import mkapfs  # noqa: E402
 
 
 class Gram(unittest.TestCase):
@@ -245,6 +249,11 @@ class Gram(unittest.TestCase):
 class Storage(unittest.TestCase):
     """Synthetic GPT and APFS records. No phone IDs, UEFI or IPSW required."""
 
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name).resolve()
+
     @staticmethod
     def gpt(entries=None):
         entries = entries or [('recovery', 100, 199), ('super', 200, 399), ('userdata', 400, 5000000)]
@@ -298,6 +307,64 @@ class Storage(unittest.TestCase):
         c = 0xffffffff - (a + b) % 0xffffffff
         struct.pack_into('<II', block, 0, c, 0xffffffff - (a + c) % 0xffffffff)
         return block
+
+    def test_system_libraries_are_staged_without_modifying_restore(self):
+        lib = self.out / 'cryptex/os/usr/lib'
+        dest = self.out / 'rootfs/usr/lib'
+        for d in (dest, lib):
+            d.mkdir(parents=True)
+        for name in volumes.OS_LIBRARIES:
+            (lib / name).write_bytes(name.encode())
+        for name, target in volumes.OS_LINKS.items():
+            (lib / name).symlink_to(target)
+        (lib / 'unexpected.dylib').write_bytes(b'extra')
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        volumes.system_libraries(self.out, root, mkapfs)
+        entries = root.children['usr'].children['lib'].children
+        self.assertEqual(set(entries), set(volumes.OS_LIBRARIES) | set(volumes.OS_LINKS))
+        self.assertFalse(list(dest.iterdir()))
+        for name in volumes.OS_LIBRARIES:
+            self.assertEqual(Path(entries[name].source).read_bytes(), name.encode())
+        for name, target in volumes.OS_LINKS.items():
+            self.assertEqual(entries[name].target, target.encode())
+        existing = dest / storage.TRAMPOLINES[0]
+        existing.write_bytes(existing.name.encode())
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        volumes.system_libraries(self.out, root, mkapfs)
+        existing.write_bytes(b'conflict')
+        with self.assertRaisesRegex(ValueError, 'conflicting System file'):
+            volumes.system_libraries(self.out, root, mkapfs)
+        self.assertEqual(existing.read_bytes(), b'conflict')
+        existing.unlink()
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        bad_link = lib / 'libstdc++.6.dylib'
+        bad_link.unlink()
+        bad_link.symlink_to('../../outside')
+        with self.assertRaisesRegex(ValueError, 'unexpected link'):
+            volumes.system_libraries(self.out, root, mkapfs)
+        fake = lib / storage.TRAMPOLINES[0]
+        fake.unlink()
+        fake.symlink_to(storage.TRAMPOLINES[1])
+        with self.assertRaisesRegex(ValueError, 'invalid OS library'):
+            volumes.system_libraries(self.out, root, mkapfs)
+
+    def test_darwin_checks_use_the_os_trampolines(self):
+        version = plistlib.dumps(dict(ProductVersion='27.2', ProductBuildVersion='24B119',
+                                      SupportedProductTypes=['iPhone12,1']))
+        (self.out / 'BuildManifest.plist').write_bytes(version)
+        (self.out / 'var.skel').write_bytes(b'd\t755\t0\t0\t/private/var/mobile\n')
+        for rel in storage.STOCK_FILES:
+            f = self.out / rel
+            f.parent.mkdir(exist_ok=True, parents=True)
+            f.write_bytes(version if rel.endswith('.plist') else rel.encode())
+        checks = storage.darwin_inputs(self.out)['stock-files']
+        self.assertEqual(len(checks), 7 * 8)
+        for i, name in enumerate(('libobjc-trampolines.dylib', 'libffi-trampolines.dylib'), 4):
+            data = ('cryptex/os/usr/lib/' + name).encode()
+            self.assertEqual(struct.unpack_from('<II', checks, i * 8), (len(data), zlib.crc32(data)))
+        (self.out / storage.STOCK_FILES[4]).unlink()
+        with self.assertRaisesRegex(ValueError, 'libobjc-trampolines'):
+            storage.darwin_inputs(self.out)
 
     def test_only_firmware_spans_change(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,19 +11,63 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 
 from configure import require
-from storage import BLOCK, DATA_FIRST, MIN_DATA, darwin_inputs
+from storage import BLOCK, DATA_FIRST, MIN_DATA, STOCK_FILES, TRAMPOLINES, darwin_inputs
 
 HEADER = struct.Struct('<I4H4I')
 CHUNK = struct.Struct('<HHII')
 RAW, SKIP = 0xcac1, 0xcac3
 MAX_RAW = (64 << 20) // BLOCK
 COPY = 4 << 20
+
+# The standalone libraries in 24B119's OS cryptex. Do not import whole
+# directories, follow host symlinks, or replace a different System file.
+OS_LIBRARIES = (*TRAMPOLINES, 'libLogRedirect.dylib', 'libMTLHud.dylib',
+                'libMetalMetricsInterpose.dylib', 'libglInterpose.dylib',
+                'libramrod.dylib', 'libstdc++.6.0.9.dylib')
+OS_LINKS = {'libstdc++.6.dylib': 'libstdc++.6.0.9.dylib', 'libstdc++.dylib': 'libstdc++.6.dylib'}
+
+
+def system_libraries(source, root, mkapfs):
+    """Supply the restore's /usr/lib view in memory, before System is packed."""
+    lib = source / 'cryptex/os/usr/lib'
+    require(lib.resolve() == source.resolve() / 'cryptex/os/usr/lib', 'unexpected OS library path')
+    dest = root
+    for part in ('usr', 'lib'):
+        dest = dest.children.get(part)
+        require(dest and stat.S_ISDIR(dest.mode), 'missing System /usr/lib directory')
+    for name in (*OS_LIBRARIES, *OS_LINKS):
+        path = lib / name
+        old = dest.children.get(name)
+        if name in OS_LINKS:
+            require(path.is_symlink() and os.readlink(path) == OS_LINKS[name], 'unexpected link ' + name)
+            require(not old or old.target == OS_LINKS[name].encode(), 'conflicting System link ' + name)
+        else:
+            require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 32 << 20,
+                    'missing or invalid OS library ' + name)
+            require(not old or (old.source and Path(old.source).stat().st_size == path.stat().st_size and
+                                Path(old.source).read_bytes() == path.read_bytes()), 'conflicting System file ' + name)
+        if not old:
+            dest.children[name] = mkapfs.read_tree(str(path), name)
+
+
+def verify_files(source, images, reader):
+    """Check the actual packed paths, including decompression, before transfer."""
+    darwin_inputs(source)
+    for rel in (*STOCK_FILES, *('cryptex/os/usr/lib/' + name for name in OS_LIBRARIES if name not in TRAMPOLINES)):
+        cryptex = rel.startswith('cryptex/os/')
+        path = '/' + rel.removeprefix('rootfs/').removeprefix('cryptex/os/')
+        volumes = ('System', 'OS') if cryptex and path.startswith('/usr/lib/') else ('OS' if cryptex else 'System',)
+        for name in volumes:
+            data = subprocess.check_output([reader, 'cat', images / (name + '.apfs'), path], timeout=60)
+            require(data == (source / rel).read_bytes(), name + ' differs from restore at ' + path)
+            print(name, path, len(data), 'bytes matched')
 
 
 def pack(source, out, checker):
@@ -39,6 +83,8 @@ def pack(source, out, checker):
         print('Building ' + name, flush=True)
         root = mkapfs.read_tree(str(path))
         root.children.pop('.done', None)  # marker made on the host during unpack
+        if name == 'System':
+            system_libraries(source, root, mkapfs)
         with tempfile.TemporaryDirectory(dir=out) as tmp, tempfile.TemporaryFile(dir=out) as spool:
             file = Path(tmp) / (name + '.apfs')
             volume = mkapfs.Volume(0, name, root, True, 1792740000 * 10**9, spool,
@@ -191,6 +237,9 @@ def main():
     actions = parser.add_subparsers(dest='action', required=True)
     files = actions.add_parser('pack', help='create three local APFS files from an unpacked 27.2 directory')
     files.add_argument('--source', type=Path, required=True)
+    check = actions.add_parser('verify', help='compare the packed System and OS files in --out with the restore')
+    check.add_argument('--source', type=Path, required=True)
+    check.add_argument('--apfs-tool', default='apfs-tool')
     init = actions.add_parser('init', help='prepare a destructive first install')
     init.add_argument('--mkapfs', default='mkapfs', help='apfsprogs mkapfs')
     fw = actions.add_parser('update', help='preserve the disk recovery image, layout block and Data')
@@ -199,6 +248,9 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.action == 'verify':
+            verify_files(args.source, args.out, args.apfs_tool)
+            return
         require(not args.out.exists(), 'choose a new output path')
         if args.action == 'pack':
             pack(args.source, args.out, args.apfsck)

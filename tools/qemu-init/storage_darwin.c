@@ -83,7 +83,8 @@ check_files(void)
 	struct check { uint32_t bytes, crc; };
 	static const char *const paths[] = {
 		LAUNCHD, "/usr/lib/dyld", CORE "SpringBoard.app/SpringBoard",
-		PREBOOT "/Cryptexes/OS" CACHE, CORE "SystemVersion.plist"
+		PREBOOT "/Cryptexes/OS" CACHE, "/usr/lib/libobjc-trampolines.dylib",
+		"/usr/lib/libffi-trampolines.dylib", CORE "SystemVersion.plist"
 	};
 	struct check checks[sizeof(paths) / sizeof(paths[0])];
 	static uint8_t buf[16384];
