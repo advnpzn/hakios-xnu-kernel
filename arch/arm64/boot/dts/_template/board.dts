@@ -104,6 +104,21 @@
 	// thermal {
 		// floor-mhz = <1000 1100 1100>; // the slowest each group of cores is held back to: one value for each
 		//                              // group of the SoC file's cpufreq { } domain-cores
+		// Optional PM6150/PM6150L two-cluster profile, all fields together.
+		// Verify peripheral ownership, idle controls, TSENS assignments and
+		// factory cooling settings on your board. These Gram examples use tenths C.
+		// thermistors = <0x52 0x431 0x4d 0x4f>; // NVM input, second ADC PPID, quiet and LCD inputs
+		// aux-adc-channel = <188>;
+		// nvm-gpio = <0x0c0>;
+		// nvm-gpio-channel = <179>;
+		// nvm-trip = <530 500>;
+		// nvm-clear = <510 480>;
+		// nvm-limit-khz = <1324800 1555200>;
+		// die-masks = <0x1e7e 0x6000>; // CPU and GPU on TSENS0
+		// die-trip = <1100 950>;
+		// cpu-hysteresis = <100>;
+		// quiet-trip = <600 570 610>; // high, release, hotplug
+		// cell-band = <151 450>; // full-current band of the installed battery profile
 	// };
 
 	// The keys, for the feature "buttons-pmic". A peripheral is SPMI slave << 8 | the high byte of its
