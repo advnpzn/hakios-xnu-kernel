@@ -80,6 +80,7 @@ main(int argc, char **argv)
 	if (TEST("changes") || TEST("alternate")) {
 		EXPECT(ok && wled.original == 1702);
 		EXPECT(wled_level(0) == 48 && wled_level(1001) == 4095);
+		EXPECT(wled_level(600) == 1504);
 		EXPECT(!wled_set(4096, false) && !spmi.writes);
 		EXPECT(wled_set(516, false) && latched == 516);
 		EXPECT(wled_set(2139, false) && latched == 2139);

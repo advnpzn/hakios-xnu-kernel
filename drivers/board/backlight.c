@@ -560,6 +560,9 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 	uint32_t reference_mlx = ambient_mlx, target = automatic ? bl_auto_target(ambient_mlx, auto_offset) : user_level;
 	bool dark = false;
 	bool behind = !apply(user_level);       /* the panel not told what `now' is: to be tried again */
+	if (profile.backend == BL_WLED5 && !behind && shown_raw != wled.original) {
+		say("wled: verified boot change from %u to %u\n", wled.original, shown_raw);
+	}
 
 	for (;;) {
 		/*
