@@ -175,6 +175,13 @@ TEST(compiler_without_mesa_refuses_by_name_and_with_it_matches_the_fixture) {
     CHECK(why.find("refused") != std::string::npos);
 }
 
+TEST(packed_scratch_vectors_cross_words_and_preserve_their_neighbours) {
+    if (!hasCompiler()) return;
+    // The byte and half-word tests in the AIR must all fold to true. Check
+    // the whole executable against the same computation without scratch.
+    compareWithFixture("packed_vectors", kernels::fill_id_air, "packed_vectors", "stib");
+}
+
 // A size query is a tex too (txs), its result an integer whatever the texture holds: the texture's class comes from the
 // sample, not from the query that follows it in tex_size_h -- else a half texture is called int and the kernel refused
 // for a disagreement with its own declaration (mediaserverd's splitFg_rgba, which samples a texture and asks its size)
