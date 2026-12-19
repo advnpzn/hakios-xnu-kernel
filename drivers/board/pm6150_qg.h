@@ -2,7 +2,8 @@
  * PM6150 QG and ADC5. Reference register layout and scales in the SM6250
  * qg-reg.h, qg-util.c, qcom-spmi-adc5.c and qcom-vadc-common.c.
  * All bus addresses come from the package. Never hold the gauge or program
- * the charger. Only the explicitly requested ADC5 user conversion writes.
+ * the charger. Board samples use only the selected ADC5 and its
+ * thermistor GPIO, with the handoff state checked and restored.
  */
 #ifndef HAKIOS_PM6150_QG_H
 #define HAKIOS_PM6150_QG_H
@@ -13,6 +14,7 @@
 
 struct qg_bus {
 	vm_offset_t gauge, usb, charger, adc, writer;
+	vm_offset_t nvm_pin, nvm_writer;
 	bool adc_fault, board_adc, secondary;
 };
 
@@ -113,10 +115,11 @@ qg_board_open(struct qg_bus *bus, struct qg_bus *aux, const struct hakios_pmic_c
 	bool ours = false;
 	uint8_t type[2], control[6], status;
 	*aux = (struct qg_bus){0};
+	bus->board_adc = false;
+	bus->nvm_pin = bus->nvm_writer = 0;
 	if (!bus->writer || cfg->thermistors[0] != 0x52 || cfg->thermistors[1] != 0x431 ||
 	    cfg->thermistors[2] != 0x4d || cfg->thermistors[3] != 0x4f ||
 	    !hakios_spmi_map(&arb) || arb.version < ARB_VERSION_5 || arb.version >= ARB_VERSION_7) return;
-	bus->board_adc = true;
 	if (cfg->nvm_gpio == 0xc0) {
 		int idx = hakios_spmi_find(&arb, cfg->nvm_gpio, &ours);
 		if (idx >= 0) {
@@ -125,6 +128,12 @@ qg_board_open(struct qg_bus *bus, struct qg_bus *aux, const struct hakios_pmic_c
 			if (qg_get(gpio, 4, type, 2) && qg_get(gpio, 0x40, pins, 7))
 				printf("qg: NVM GPIO channel %d owned %u type %x/%x control %x %x %x %x %x %x %x\n",
 				    idx, ours, type[0], type[1], pins[0], pins[1], pins[2], pins[3], pins[4], pins[5], pins[6]);
+			if (ours && idx == cfg->nvm_gpio_channel && gpio != bus->adc &&
+			    qg_get(gpio, 4, type, 2) && type[0] == 0x10 && type[1] == 0x11) {
+				bus->nvm_pin = gpio;
+				bus->nvm_writer = hakios_spmi_map_write(&arb, idx);
+				bus->board_adc = bus->nvm_writer != 0;
+			}
 		}
 	}
 	int n = hakios_spmi_find(&arb, cfg->thermistors[1], &ours);
@@ -202,6 +211,40 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 	if (bus->adc_fault) return QG_NO_TEMP;
 	uint16_t code = (uint16_t)(data[0] | (data[1] << 8));
 	return input == 0x4a ? qg_ntc(code) : qg_board_ntc(code);
+}
+
+/* GPIO1 is also the NVM thermistor's analog input. In the board's
+ * pinctrl state bias-high-impedance clears MASTER_EN, bit 7 of EN_CTL.
+ * Touch only that register and only for this measurement. */
+static bool
+qg_pin_enable(struct qg_bus *bus, bool on)
+{
+	uint8_t check, value = on ? 0x80 : 0;
+	hakios_spmi_lock();
+	const char *err = hakios_spmi_write(bus->nvm_writer, 0x46, value);
+	hakios_spmi_unlock();
+	return !err && qg_get(bus->nvm_pin, 0x46, &check, 1) && check == value;
+}
+
+static int
+qg_nvm_temperature(struct qg_bus *bus, uint8_t input)
+{
+	static const uint8_t handoff[] = { 0, 0, 4, 0, 0, 1, 0x80 };
+	uint8_t pins[7];
+	if (!bus->board_adc || !bus->nvm_writer || bus->adc_fault || input != 0x52 ||
+	    !qg_get(bus->nvm_pin, 0x40, pins, sizeof(pins)) ||
+	    memcmp(pins, handoff, 6) || (pins[6] && pins[6] != 0x80)) return QG_NO_TEMP;
+	if (!pins[6]) return qg_temperature(bus, input);
+	int result = QG_NO_TEMP;
+	if (qg_pin_enable(bus, false)) {
+		delay(200);
+		result = qg_temperature(bus, input);
+	}
+	if (!qg_pin_enable(bus, true)) {
+		bus->adc_fault = true;
+		return QG_NO_TEMP;
+	}
+	return result;
 }
 
 /* Read the four-byte voltage/current pair twice. A changing pair, the

@@ -111,7 +111,7 @@ struct hakios_qg {
  * The two OSM groups and the two TSENS masks have independent meanings. */
 struct hakios_pmic_cooling {
 	uint16_t thermistors[4]; /* NVM input, secondary ADC PPID, quiet input, LCD input */
-	uint16_t aux_adc_channel, nvm_gpio;
+	uint16_t aux_adc_channel, nvm_gpio, nvm_gpio_channel;
 	uint16_t nvm_trip[2], nvm_clear[2];
 	uint32_t nvm_limit_khz[2];
 	uint16_t die_masks[2], die_trip[2]; /* CPU, GPU on controller 0 */

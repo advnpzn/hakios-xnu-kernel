@@ -20,6 +20,13 @@ static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
 static bool stuck, lost, unstable;
 static unsigned pairs;
 static void
+write_pin(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
+{
+	if (!held || reg != 0x46 || (v && v != 0x80)) bad++;
+	p->reg[reg] = v;
+}
+
+static void
 write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 {
 	if (!held || reg < 0x44 || reg > 0x47) bad++;
@@ -91,8 +98,17 @@ main(int argc, char **argv)
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
 	if (TEST("nvm")) {
-		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f }, .aux_adc_channel = 188 };
+		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f },
+		    .aux_adc_channel = 188, .nvm_gpio = 0xc0, .nvm_gpio_channel = 179 };
 		struct qg_bus aux;
+		static struct spmi_peripheral pin = { .id = 0xc0 };
+		pin.reg[4] = 0x10;
+		pin.reg[5] = 0x11;
+		pin.reg[0x42] = 4;
+		pin.reg[0x45] = 1;
+		pin.reg[0x46] = 0x80;
+		pin.written = write_pin;
+		spmi_channel(179, &pin, 1);
 		static struct spmi_peripheral aux_adc = { .id = 0x431 };
 		spmi_channel(188, &aux_adc, 1);
 		memcpy(aux_adc.reg, adc.reg, sizeof(adc.reg));
@@ -102,7 +118,8 @@ main(int argc, char **argv)
 		aux_adc.written = write_adc;
 		EXPECT(opened && qg_temperature(&bus, 0x52) == QG_NO_TEMP && !spmi.writes);
 		qg_board_open(&bus, &aux, &cfg2);
-		EXPECT(!aux.writer);
+		EXPECT(!aux.writer && !bus.nvm_writer && qg_nvm_temperature(&bus, 0x52) == QG_NO_TEMP);
+		spmi_channel(179, &pin, 0);
 		spmi_channel(188, &aux_adc, 0);
 		cfg2.aux_adc_channel++;
 		qg_board_open(&bus, &aux, &cfg2);
@@ -118,6 +135,14 @@ main(int argc, char **argv)
 		EXPECT(aux_adc.reg[0x44] == 0x55 && !aux_adc.reg[0x45] && !aux_adc.reg[0x46] && spmi.writes == 21);
 		aux_adc.reg[0x45] = 1;
 		EXPECT(qg_temperature(&aux, 0x4d) == QG_NO_TEMP && spmi.writes == 21);
+		pin.reg[0x42] = 3;
+		EXPECT(qg_nvm_temperature(&bus, 0x52) == QG_NO_TEMP && spmi.writes == 21);
+		pin.reg[0x42] = 4;
+		EXPECT(qg_nvm_temperature(&bus, 0x52) == qg_board_ntc(0x2d00));
+		EXPECT(pin.reg[0x46] == 0x80 && pin.writes == 2 && spmi.writes == 30);
+		stuck = 1;
+		EXPECT(qg_nvm_temperature(&bus, 0x52) == QG_NO_TEMP && bus.adc_fault);
+		EXPECT(pin.reg[0x46] == 0x80 && pin.writes == 4 && spmi.writes == 39);
 		EXPECT(qg_board_ntc(937 * 0x70e4 / 1875) == 250 && qg_board_ntc(467 * 0x70e4 / 1875) == 500);
 		EXPECT(qg_board_ntc(0) == QG_NO_TEMP && qg_board_ntc(0xffff) == QG_NO_TEMP);
 		EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);

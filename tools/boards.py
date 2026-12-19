@@ -144,7 +144,7 @@ BOARD_SCHEMA = {
     'battery': {'gauge': (int, True), 'charger': (int, True), 'usb': (int, True),
                 'adc': (int, True), 'adc_channel': (int, True), 'thermistor': (int, True)},
     'thermal': {'floor_mhz': ([int], False), 'thermistors': ([int], False),
-                'aux_adc_channel': (int, False), 'nvm_gpio': (int, False),
+                'aux_adc_channel': (int, False), 'nvm_gpio': (int, False), 'nvm_gpio_channel': (int, False),
                 'nvm_trip': ([int], False), 'nvm_clear': ([int], False), 'nvm_limit_khz': ([int], False),
                 'die_masks': ([int], False), 'die_trip': ([int], False), 'cpu_hysteresis': (int, False),
                 'quiet_trip': ([int], False), 'cell_band': ([int], False)},
@@ -1103,6 +1103,9 @@ def load(problems=None):
                 else:
                     if (thermal['thermistors'] != [0x52, 0x431, 0x4d, 0x4f] or
                             thermal['nvm_gpio'] != 0xc0 or not 0 <= thermal['aux_adc_channel'] < 512 or
+                            not 0 <= thermal['nvm_gpio_channel'] < 512 or
+                            len({thermal['aux_adc_channel'], thermal['nvm_gpio_channel'],
+                                 data.get('battery', {}).get('adc_channel')}) != 3 or
                             data.get('battery', {}).get('adc') != 0x31 or len(groups) != 2 or
                             'battery-pm6150' not in data.get('features', [])):
                         problems.add(where, 'expected PM6150 / PM6150L ADC5 routes and two CPU groups')

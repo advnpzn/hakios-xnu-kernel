@@ -482,7 +482,7 @@ battery_qg_poll(void)
 	bool ok = qg_sample(&battery_qg, &data);
 	if (ok && battery_qg.board_adc) {
 		const uint16_t *inputs = hakios_board()->thermal.cooling.thermistors;
-		int nvm = qg_temperature(&battery_qg, inputs[0]);
+		int nvm = qg_nvm_temperature(&battery_qg, inputs[0]);
 		int quiet = qg_temperature(&battery_aux, inputs[2]);
 		int lcd = qg_temperature(&battery_aux, inputs[3]);
 		printf("qg: board nvm %d quiet %d lcd %d tenths C\n", nvm, quiet, lcd);
