@@ -26,7 +26,7 @@ typedef struct queue_entry {
 } queue_head_t, queue_chain_t;
 #define queue_iterate(head, elt, type, field) \
 	for ((elt) = (type)(void *)(head)->next; (void *)(elt) != (void *)(head); (elt) = (type)(void *)(elt)->field.next)
-typedef struct fake_map *vm_map_t;
+typedef struct fake_map { int unused; } *vm_map_t;
 #define VM_MAP_NULL             ((vm_map_t)NULL)
 typedef void *vm_map_switch_context_t;
 struct fake_task {
@@ -35,9 +35,19 @@ struct fake_task {
 	vm_map_t map;
 };
 typedef struct fake_task *task_t;
+typedef struct fake_processor {
+	unsigned cpu_id;
+} *processor_t;
+struct recount_times_mach {
+	uint64_t rtm_user, rtm_system;
+};
 struct fake_thread {
 	queue_chain_t task_threads;
 	int state;
+	processor_t last_processor;
+	int base_pri, sched_pri;
+	unsigned c_switch;
+	struct recount_times_mach times;
 };
 #define TH_RUN                  0x04
 static struct fake_task the_task, kernel_task_itself;
@@ -67,9 +77,7 @@ typedef struct vm_shared_region {
 static struct vm_shared_region the_region = { 0x1234000 };
 static vm_shared_region_t vm_shared_region_get(task_t task) { return task == &the_task ? &the_region : NULL; }
 static void vm_shared_region_deallocate(vm_shared_region_t region) { (void)region; }
-struct recount_times_mach {
-	uint64_t rtm_user, rtm_system;
-};
+static struct recount_times_mach recount_thread_times(thread_t thread) { return thread->times; }
 static struct recount_times_mach recount_task_times(task_t task) { (void)task; return (struct recount_times_mach){ 0, 0 }; }
 queue_head_t tasks = { &tasks, &tasks };
 lck_mtx_t tasks_threads_lock = { PTHREAD_MUTEX_INITIALIZER };
@@ -309,6 +317,38 @@ aborts_limited(void)
 }
 
 static void
+thread_accounting(void)
+{
+	static struct fake_map map;
+	static struct fake_processor cpu = { .cpu_id = 3 };
+	const char *sample = "ustacks-cpu: crashy[321] tid 0x1 at 5000000 last 3 priority 37/45 "
+	    "switches 89 user_us 123456 system_us 7890\n";
+
+	thread_with(NULL);
+	the_task.map = &map;
+	the_task.threads.next = the_task.threads.prev = &the_thread.task_threads;
+	the_thread.task_threads.next = the_thread.task_threads.prev = &the_task.threads;
+	the_thread.last_processor = &cpu;
+	the_thread.base_pri = 37;
+	the_thread.sched_pri = 45;
+	the_thread.c_switch = 89;
+	the_thread.times = (struct recount_times_mach){ .rtm_user = 123456789, .rtm_system = 7890123 };
+	strlcpy(ustacks_tname, "*", sizeof(ustacks_tname));
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(lines("ustacks:  thread") == 1 && !lines("ustacks-cpu:"), "default stack format: %s", console);
+
+	ustacks_threads = 1;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(lines("ustacks-cpu:") == 1 && strstr(console, sample) && logged(sample), "single thread: %s", console);
+	the_thread.last_processor = NULL;
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(lines("ustacks-cpu:") == 2 && strstr(console, " last -1 priority 37/45 "), "no last processor: %s", console);
+	strlcpy(ustacks_tname, "unmatched", sizeof(ustacks_tname));
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(lines("ustacks-cpu:") == 2, "filtered threads have no CPU sample: %s", console);
+}
+
+static void
 process_selection(void)
 {
 	strlcpy(ustacks_name, "lsd,backboardd,thermalmonitord", sizeof(ustacks_name));
@@ -325,7 +365,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
-		{ "process_selection", process_selection },
+		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 
