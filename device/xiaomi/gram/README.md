@@ -445,6 +445,32 @@ The watchdog still terminated SpringBoard during startup. Captures
 alternated between black and the Apple logo. The time to open the
 catalog measures one part of startup only.
 
+### Watchdog diagnosis on the release kernel
+
+The supervised RAM boot at `876a97b6` retained watchdogd from startup.
+Elapsed times here start at the first thermal sample. The saved catalog
+opened at 31.5 s, and SpringBoard selected Adreno 618 at 58.1 s. The
+first two service failures had different causes.
+
+* At 94.4 s thermalmonitord answered its health check with a zero sensor
+  mask. The expected mask had 49 bits set. The first 34 complete sensor
+  names in the description matched the order of the N104AP thermal
+  profile. The board driver still measured CPU 58.3 °C and GPU 50.3 °C.
+  Reading TSENS and PM6150 in XNU does not populate the sensor services
+  that Darwin queries. This mask counts checks in the restore profile,
+  not physical sensors on Gram.
+* At 114.2 s watchdogd reported that it could not send a ping to
+  SpringBoard and had received no successful check-in for 62 seconds.
+  The immediately preceding send returned `MACH_SEND_TIMED_OUT` with
+  a zero timeout. This is consistent with a full queue. The trace omits
+  port names. Samples of the main thread showed Home Screen layout,
+  preferences and bundle loading during that interval. They do not
+  identify a single blocked call.
+
+These events are independent of the 120-second XNU timer that monitors
+watchdogd itself. A SIGKILL of a service does not indicate that the
+kernel timer expired or that a board temperature trip occurred.
+
 ### Console and input
 
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
