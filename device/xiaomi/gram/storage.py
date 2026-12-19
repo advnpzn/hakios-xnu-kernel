@@ -43,7 +43,7 @@ def darwin_inputs(source):
     apps = source / 'rootfs/private/var/staged_system_apps'
     names = sorted(p.name for p in apps.glob('*.app') if p.is_dir() and not p.is_symlink() and
                    not (source / 'rootfs/Applications' / p.name).exists())
-    require(all(len(s) < 200 and s.isascii() and s.isprintable() and '=' not in s for s in names),
+    require(len(names) <= 64 and all(len(s) < 200 and s.isascii() and s.isprintable() and '=' not in s for s in names),
             'invalid staged application name')
     skel = (source / 'var.skel').read_bytes()
     require(0 < len(skel) < 16384 and b'\0' not in skel and skel.endswith(b'\n'), 'bad var.skel')

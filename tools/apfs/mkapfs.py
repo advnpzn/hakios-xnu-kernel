@@ -23,6 +23,7 @@ taken from linux-apfs/apfsprogs' mkapfs (and checked with its apfsck, which has 
 image clean: tools/apfs/check-image.sh).  Hard links are not made: a name is a file.
 """
 import argparse
+from collections import deque
 import concurrent.futures
 import hashlib
 import os
@@ -287,9 +288,31 @@ def xfields(fields):
     return head + descs + data
 
 
+def compressed_files(paths, workers=None):
+    """Emit results in input order. A bounded pool keeps large cache files out of process queues."""
+    if workers is None:
+        with concurrent.futures.ProcessPoolExecutor() as pool:
+            yield from pool.map(compressed_fork, paths, chunksize=16)
+        return
+    pending = deque()
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for path in paths:
+            if os.stat(path).st_size >= 256 << 20:
+                while pending:
+                    yield pending.popleft().result()
+                yield compressed_fork(path)
+            else:
+                pending.append(pool.submit(compressed_fork, path))
+                if len(pending) >= workers * 2:
+                    yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
 class Volume:
-    def __init__(self, index, name, root, compress, when, spool=None, plain=()):
+    def __init__(self, index, name, root, compress, when, spool=None, plain=(), workers=None):
         self.spool = spool              # where compressed resource forks wait to be written (a file)
+        self.workers = workers
         self.plain = tuple(d.strip('/') + '/' for d in plain)   # never compressed below these
         self.index = index
         self.name = name
@@ -329,10 +352,8 @@ class Volume:
             node.size = os.path.getsize(node.source)
         forks = iter(())
         if self.compress:
-            # compressed by as many processes as there are processors, taken in the files' order
-            pool = concurrent.futures.ProcessPoolExecutor()
-            forks = pool.map(compressed_fork, [n.source for n in files if n.size > 0 and not self.is_plain(n)],
-                             chunksize=16)
+            sources = [n.source for n in files if n.size > 0 and not self.is_plain(n)]
+            forks = compressed_files(sources, self.workers)
         for node in files:
             if node.size == 0:
                 continue
@@ -350,7 +371,7 @@ class Volume:
                     continue
             self.data[node.oid] = ('file', node.source, node.size)
         if self.compress:
-            pool.shutdown()
+            forks.close()
 
     def is_plain(self, node):
         return any(node.path.startswith(p) for p in self.plain)

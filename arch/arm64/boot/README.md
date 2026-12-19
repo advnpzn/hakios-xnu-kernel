@@ -143,7 +143,17 @@ A bring-up build can define `LOADER_RAM_ONLY` in `LOADER_CFLAGS`. Supply
 By default in this mode a host stages the kernel and its inline root over USB. The
 loader keeps logs in memory, declines storage service requests and skips
 one-shot boot. The host can fetch a log or screenshot, stop a run and
-request the bootloader after the kernel returns. These restrictions apply to the loader alone. Use a trusted build with a RAM root and storage off.
+request the bootloader after the kernel returns. These restrictions apply
+to the loader alone. Use an image you trust.
+
+`RAM_STORAGE_PARTITION` selects a single read-only partition via UEFI
+Block I/O. It excludes raw units, controller handoff, DSU and USB storage
+commands. `RAM_STORAGE_DATA` additionally requires the matching private
+`storage` board node, a writable logical partition handle, a valid
+`HKSPLIT1` layout record and two distinct APFS containers. Only the
+verified Data window accepts kernel writes. A bundled kernel and inline
+bootstrap can start on this build without a host. See the
+[Gram storage guide](../../../device/xiaomi/gram/storage.md).
 
 A dedicated RAM loader built with `RAM_RADIO_STAGE` and
 `RAM_RADIO_SECONDS` accepts one separate APFS root for the selected

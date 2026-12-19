@@ -34,8 +34,21 @@ storage_status(void)
 	say("storage: " STORAGE_DEVICE " APFS mounted read only\n");
 	if (present("/mnt/GRAM.TXT", "Gram open XNU data volume v1\n"))
 		say("storage: original development volume marker verified\n");
-	if (present("/mnt/etc/hakios-storage", "HakiOS storage v1\n"))
-		say("storage: HakiOS system volume identified\n");
+	if (present("/mnt/etc/hakios-storage", "HakiOS storage v1\n") &&
+	    present("/mnt/sbin/gram-init", "\xcf\xfa\xed\xfe")) {
+		say("storage: recovery APFS identified\n");
+		rc = syscall6(SYS_mount, (long)"apfs", (long)"/flash", MNT_RDONLY,
+		    (long)STORAGE_DEVICE ",c=1", 0, 0);
+		if (rc < 0) {
+			say_failed("storage", "mount additional System container", rc);
+			return;
+		}
+		say(present("/flash/sbin/launchd", "\xcf\xfa\xed\xfe") ?
+		    "storage: System launchd present\n" : "storage: no System launchd\n");
+		say(present("/flash/System/Library/CoreServices/SpringBoard.app/SpringBoard", "\xcf\xfa\xed\xfe") ?
+		    "storage: SpringBoard executable present\n" : "storage: no SpringBoard executable\n");
+		return;
+	}
 	say(present("/mnt/sbin/launchd", "\xcf\xfa\xed\xfe") ?
 	    "storage: system entry present\n" : "storage: no system entry\n");
 	say(present("/mnt/sbin/launchd.darwin", "\xcf\xfa\xed\xfe") ?

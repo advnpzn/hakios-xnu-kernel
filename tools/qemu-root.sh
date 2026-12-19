@@ -51,6 +51,7 @@ while [ "$#" -gt 0 ]; do
 		shift
 		[[ "$1" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || { echo "invalid system label" >&2; exit 2; }
 		flags+=("-DCONSOLE_STORAGE=$1")
+		disk=--storage
 		;;
 	--a618) flags+=(-DCONSOLE_A618) ;;
 	--radio)
@@ -66,7 +67,7 @@ while [ "$#" -gt 0 ]; do
 		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
 			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
 		;;
-	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL | --disk-boot | --disk-system]" >&2; exit 2 ;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL | --disk-boot | --disk-system | --disk-darwin DIR]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -91,7 +92,7 @@ if [ "$disk" = --disk-darwin ]; then
 	mkdir -p "$W/root/flash" "$W/root/Cryptexes"/{App,OS,Supplemental}
 	cp "$metadata"/{var.skel,stock-files,stock-apps} "$W/root/etc/"
 	printf 'Private restore metadata for a storage boot, with the open bootstrap on md0.\n' > "$W/root/etc/motd"
-elif [ "$disk" = --disk-boot ]; then
+elif [ "$disk" = --disk-boot ] || [ "$disk" = --storage ]; then
 	mkdir -p "$W/root/flash"
 elif [ "$disk" = --disk-system ]; then
 	mkdir -p "$W/root/private/preboot" "$W/root/private/var"

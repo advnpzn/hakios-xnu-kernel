@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The gram product works with the standard board readers. No private package is needed."""
+import json
 import os
 from pathlib import Path
 import struct
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +18,8 @@ sys.path.insert(0, str(HERE))
 import build  # noqa: E402
 import configure  # noqa: E402
 import radio  # noqa: E402
+import storage  # noqa: E402
+import volumes  # noqa: E402
 
 
 class Gram(unittest.TestCase):
@@ -226,6 +230,93 @@ class Gram(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, result.stderr)
             self.assertFalse((self.out / 'EFI').exists())
+
+
+class Storage(unittest.TestCase):
+    """Synthetic GPT and APFS records. No phone IDs, UEFI or IPSW required."""
+
+    @staticmethod
+    def gpt(entries=None):
+        entries = entries or [('recovery', 100, 199), ('super', 200, 399), ('userdata', 400, 5000000)]
+        last = 5000005
+        table = bytearray(4 * storage.BLOCK)
+        for i, (name, start, end) in enumerate(entries):
+            storage.ENTRY.pack_into(table, i * 128, b't' * 16, bytes([1 + i]) * 16,
+                                    start, end, 0, name.encode('utf-16-le'))
+
+        def header(backup):
+            data = bytearray(storage.HEADER.pack(
+                b'EFI PART', 0x10000, storage.HEADER.size, 0, 0, last if backup else 1, 1 if backup else last,
+                6, last - 5, b'u' * 16, last - 4 if backup else 2, 128, 128, zlib.crc32(table)))
+            struct.pack_into('<I', data, 16, zlib.crc32(data))
+            return data.ljust(storage.BLOCK, b'\0')
+
+        mbr = bytearray(storage.BLOCK)
+        mbr[450], mbr[510:512] = 0xee, b'\x55\xaa'
+        return mbr + header(False) + table, table + header(True)
+
+    def test_private_gpt(self):
+        front, rear = self.gpt()
+        own = storage.geometry(front, rear)
+        self.assertEqual(storage.check_window(own), dict(first_lba=400, blocks=4999601, write_first=3145728))
+        for sector in (0, 1, 2):
+            damaged = front.copy()
+            damaged[4096 * sector + (450 if not sector else 62)] ^= 1
+            with self.assertRaises(ValueError):
+                storage.geometry(damaged, rear)
+        names = [('recovery', 100, 199), ('super', 200, 399)]
+        for bad in ([('userdata', 399, 4500000)], [('userdata', 400, 5000)],
+                    [('userdata', 400, 4000000), ('userdata', 4000010, 4800000)],
+                    [('unknown', 400, 4500000)], [('userdata', 400, 5000010)]):
+            with self.assertRaises(ValueError):
+                storage.geometry(*self.gpt(names + bad))
+        other = self.gpt(names + [('userdata', 400, 4800000)])
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            storage.geometry(front, other[1])
+        with self.assertRaises(ValueError):
+            storage.check_window(dict(own, write_first=1024))
+
+    @staticmethod
+    def container(seed):
+        block = bytearray(4096)
+        struct.pack_into('<4sIQ', block, 32, b'NXSB', 4096, 1)
+        block[72:88] = bytes([seed]) * 16
+        a = b = 0
+        for word, in struct.iter_unpack('<I', block[8:]):
+            a = (a + word) % 0xffffffff
+            b = (b + a) % 0xffffffff
+        c = 0xffffffff - (a + b) % 0xffffffff
+        struct.pack_into('<II', block, 0, c, 0xffffffff - (a + c) % 0xffffffff)
+        return block
+
+    def test_only_firmware_spans_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            paths = [d / name for name in ('system.apfs', 'SystemRoot', 'OS', 'App')]
+            for i, path in enumerate(paths):
+                path.write_bytes(self.container(i + 1))
+            geometry = storage.check_window(storage.geometry(*self.gpt()))
+            profile = dict(storage=geometry, stage='disk', product='gram', system_partition='userdata')
+            sums = {'system.apfs': build.image.sha256(paths[0].read_bytes())}
+            (d / 'manifest.json').write_text(json.dumps(dict(profile=profile, sha256=sums)))
+            total, spans = volumes.update(d, paths[1:])
+            file = d / 'update.sparse'
+            volumes.sparse(file, total, spans)
+            volumes.sparse(file, total, spans, verify=True)
+            plan = list(volumes.chunks(total, spans))
+            self.assertEqual([(kind, n) for kind, n, _, _ in plan],
+                             [(volumes.SKIP, 1)] + [(volumes.RAW, 1)] * 3 + [(volumes.SKIP, total - 4)])
+            file.write_bytes(file.read_bytes()[:-1])
+            with self.assertRaises(ValueError):
+                volumes.sparse(file, total, spans, verify=True)
+            with self.assertRaises(ValueError):
+                volumes.update(d, [paths[0], *paths[2:]])
+            bad = paths[2].read_bytes()[:-1] + b'x'
+            paths[2].write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                volumes.update(d, paths[1:])
+            with self.assertRaises(ValueError):
+                list(volumes.chunks(8, [(3, paths[0], 0, 1), (3, paths[1], 0, 1)]))
 
 
 if __name__ == '__main__':

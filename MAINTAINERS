@@ -259,6 +259,7 @@ T:	workbench/loader_test.c
 T:	workbench/loader_window_test.c
 T:	workbench/loader_download_test.c
 T:	workbench/loader_ram_test.c
+T:	workbench/loader_storage_test.c
 T:	workbench/loader_pon_test.c
 T:	workbench/loader_dsu_test.c
 T:	workbench/loader_log_partition_test.c
@@ -321,10 +322,11 @@ T:	workbench/bmi160_test.c
 T:	workbench/backboard_input_test.c
 K:	orient_; imu-lsm6dso; imu-bmi160; sensors=; orientation_hid=; motion_hid=; gyro_hid=
 
-POCO M2 PRO RAM DIAGNOSTICS
+POCO M2 PRO DIAGNOSTICS AND UFS BOOT
 F:	device/xiaomi/gram/
 T:	workbench/gram_test.py
 D:	device/xiaomi/gram/README.md
+D:	device/xiaomi/gram/storage.md
 
 QEMU
 F:	tools/qemu-kernel.sh

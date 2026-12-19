@@ -1,0 +1,110 @@
+/* Restricted loader arguments and layout checks against simulated 4 KiB blocks. */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+struct platform {
+	uint64_t fb_base, io_base, io_size, qcom_restart_reason;
+};
+static struct platform selected = { 0x8000, 0x1000, 0x1000, 0x1000 };
+#define LOADER_RAM_ONLY 1
+#define RAM_PLATFORM selected
+#define RAM_WIDTH 800
+#define RAM_HEIGHT 600
+#define RAM_STRIDE 3200
+#define RAM_STORAGE_PARTITION userdata
+#define RAM_STORAGE_DATA 3145728
+static int starts_with(const char *a, const char *b) { return !strncmp(a, b, strlen(b)); }
+static int str_eq(const char *a, const char *b) { return !strcmp(a, b); }
+#include "src/ram_only.h"
+
+#define EXPECT(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
+#define BLOCK_DARWIN_FIRST 500
+#define BLOCK_WRITE_FIRST RAM_STORAGE_DATA
+#define EFI_ERROR(s) ((s) != 0)
+typedef struct {
+	uint32_t media_id;
+} media;
+typedef struct efi_block_io {
+	media *media;
+	int (*read_blocks)(struct efi_block_io *, uint32_t, uint64_t, uint64_t, void *);
+} efi_block_io;
+static uint8_t block_buffer[4096], system_block[4096], layout_block[4096], data_block[4096];
+#include "src/storage_layout.h"
+
+static int
+read_block(efi_block_io *bio, uint32_t id, uint64_t block, uint64_t size, void *out)
+{
+	if (id != bio->media->media_id || size != 4096) return 1;
+	if (block == 0) memcpy(out, system_block, 4096);
+	else if (block == BLOCK_WRITE_FIRST - 1) memcpy(out, layout_block, 4096);
+	else if (block == BLOCK_WRITE_FIRST) memcpy(out, data_block, 4096);
+	else return 1;
+	return 0;
+}
+
+static void
+make_nx(uint8_t *p, uint64_t count, uint8_t id)
+{
+	uint64_t a = 0, b = 0;
+	uint32_t words[2];
+	memcpy(p + 32, "NXSB\0\x10\0\0", 8);
+	memcpy(p + 40, &count, 8);
+	memset(p + 72, id, 16);
+	for (unsigned k = 8; k < 4096; k += 4) {
+		uint32_t n;
+		memcpy(&n, p + k, 4);
+		a = (a + n) % UINT32_MAX;
+		b = (b + a) % UINT32_MAX;
+	}
+	words[0] = (uint32_t)(UINT32_MAX - (a + b) % UINT32_MAX);
+	words[1] = (uint32_t)(UINT32_MAX - (a + words[0]) % UINT32_MAX);
+	memcpy(p, words, sizeof(words));
+}
+
+int
+main(int argc, char **argv)
+{
+	if (argc < 2) {
+		puts("arguments layout");
+		return 0;
+	}
+	if (str_eq(argv[1], "arguments")) {
+#define GOOD "rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=1"
+		const char *bad[] = { "", "rd=md0 ufs=2", GOOD " ufs_write=1", GOOD " ufs_write=0", GOOD " ufs=1",
+			GOOD " var_apfs=format", GOOD " var_store=1", GOOD " rd=md1", GOOD " root_apfs=ufs_other",
+			GOOD " ufs_native=1", GOOD " ufs_shared_pa=1", GOOD " ufs_probe=1", GOOD "\tother",
+			"rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=format" };
+		EXPECT(ram_reboot_word(&selected, selected.fb_base, 800, 600, 3200));
+		EXPECT(ram_storage_args(GOOD));
+		EXPECT(ram_storage_args("-v  " GOOD "  cpus=7 "));
+		for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); ++i) EXPECT(!ram_storage_args(bad[i]));
+		EXPECT(!ram_command("flash:userdata", 0) && !ram_command("oem ufs", 0));
+		EXPECT(!ram_command("oem run", 1) && ram_command("oem run", 0));
+	} else if (str_eq(argv[1], "layout")) {
+		media unit = { 42 };
+		efi_block_io bio = { &unit, read_block };
+		uint64_t record[] = { BLOCK_DARWIN_FIRST, BLOCK_WRITE_FIRST, 1024, 4000000 };
+		uint64_t blocks = BLOCK_WRITE_FIRST + record[3];
+		make_nx(system_block, record[2], 1);
+		make_nx(data_block, record[3], 2);
+		EXPECT(!block_storage_layout(&bio, blocks));
+		memcpy(layout_block, "HKSPLIT1", 8);
+		memcpy(layout_block + 8, record, sizeof(record));
+		memset(layout_block + 40, 1, 16);
+		memset(layout_block + 56, 2, 16);
+		EXPECT(block_storage_layout(&bio, blocks));
+		EXPECT(!block_storage_layout(&bio, blocks - 1));
+		for (unsigned i = 0; i < 72; ++i) {
+			layout_block[i] ^= 1;
+			EXPECT(!block_storage_layout(&bio, blocks));
+			layout_block[i] ^= 1;
+		}
+		data_block[4000] ^= 1;
+		EXPECT(!block_storage_layout(&bio, blocks));
+		data_block[4000] ^= 1;
+		make_nx(system_block, blocks, 1);
+		EXPECT(!block_storage_layout(&bio, blocks));
+	} else return 1;
+	return 0;
+}

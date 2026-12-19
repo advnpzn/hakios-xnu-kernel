@@ -1,9 +1,10 @@
 # POCO M2 Pro (gram)
 
-This product builds a RAM diagnostic for the Huaxing FT8756 variant of
-Xiaomi M2003J6CI. It runs HakiOS XNU and an open console from a small
-APFS root, using a placeholder identity. It does not include an iOS system,
-Apple userland, a firmware dump or a usable phone identity.
+This product builds HakiOS XNU for the Huaxing FT8756 variant of Xiaomi
+M2003J6CI. The public diagnostic starts an open console on a small APFS
+root. [Local storage builds](storage.md) can switch the root to UFS and
+mount a writable Data volume. Apple system files, private device identities,
+UEFI and vendor firmware stay on the owner's computer.
 
 ## Install the board description
 
@@ -87,9 +88,9 @@ fastboot -s "$SERIAL" getvar product
 
 Use `tools/logcheck.py /path/to/run.log` from the repository root.
 The first run uses the software framebuffer, monitors TSENS and returns
-to the loader after 14 seconds. No storage partition is configured.
-The loader accepts no storage commands. The explicit return to the
-bootloader uses the verified Gen2 PON and reset scratch word.
+to the loader after 14 seconds. It exposes only `userdata` for read-only
+APFS inspection. USB storage commands stay disabled. The explicit return
+to the bootloader uses the verified Gen2 PON and reset scratch word.
 
 ## Stages
 
@@ -98,7 +99,10 @@ Keep `boot.img` and `run.bin` from the same `<stage>/boot/` directory.
 
 | Stage | Extra work |
 | --- | --- |
-| `first` | One core, console and temperature monitoring |
+| `first` | One core, console, temperature monitoring and read-only APFS inspection |
+| `storage` | Seven cores, battery telemetry and read-only volume inspection for 30 seconds |
+| `disk` | Private storage package, UFS root, writable Data and persistence check |
+| `darwin` | Local 27.2 restore files, UFS system and cryptex mounts, launchd handoff |
 | `probe` | Read the PMIC keys and WLED5 route without changing brightness |
 | `touch` | Start the FT8756, sample the thermistor and show the first input records |
 | `touch_live` | The same touch test with a 50-second window for manual contact tests |
@@ -216,6 +220,28 @@ radio. These stages do not provide LTE data, Apple80211 or Settings support.
 
 ## Evidence and limits
 
+### Boot from UFS on 2026-12-19
+
+On one 6 GiB / 64 GB Huaxing phone, revision `df1395c2` booted the
+bundled `disk/boot/storage.img` from the OEM boot partition without a second
+USB transfer. It ran `/sbin/gram-init` from UFS as PID 1, mounted 33.12 GiB
+of APFS Data at `/private/var` and verified a 64 KiB record across reboots.
+The fourth generation was read back after a firmware update and a kernel
+panic. The [storage guide](storage.md) covers the installation and limits.
+
+A separate temporary `darwin` boot mounted the local 27.2 (24B119)
+System, OS and App containers from UFS. The original `launchd` ran as
+PID 1. The log shows 26 named boot tasks starting and 5,237 completed
+UEFI writes, 32,538,624 bytes read back and zero refusals. At about
+94 seconds `launchd_cache_loader` (PID 24) exited with `Unable to find
+AMFI` and XNU panicked. No SpringBoard or backboardd PID was observed.
+Three console boots of the identical kernel image recorded the AMFI
+stand-in loading as a MAC policy. The failure does not establish why
+the cache loader could not use it. The recovery build remains the
+installed image. UI and Metal performance remain unmeasured.
+
+### Console and input
+
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
 `md0` and started the repository's PID 1. The 1080 × 2400 framebuffer
 used 4320 bytes per row. PMIC probes read the power key on channel 154,
@@ -257,7 +283,6 @@ packages have been built. The hardware runs have not been repeated.
   matched. These are offscreen results. They do not establish accelerated
   display composition, Metal application support or UI frame rates.
 
-The CPU reported no address authentication feature. A successful console
-run establishes neither compatibility with the iOS 27.2 userland nor
-a working lock screen. Accelerated system graphics, Wi-Fi, LTE and a
-satellite position still need separate validation on this branch.
+The CPU reported no address authentication feature. A working lock screen,
+accelerated system graphics, Wi-Fi, LTE and a satellite fix still need
+separate validation on this branch.

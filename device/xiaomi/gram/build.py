@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a RAM diagnostic for the POCO M2 Pro with its installed gram package."""
+"""Build a diagnostic or private UFS boot image for a POCO M2 Pro with its gram package."""
 import argparse
 import fcntl
 import json
