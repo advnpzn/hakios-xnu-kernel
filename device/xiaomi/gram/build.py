@@ -113,6 +113,11 @@ def boot_line(board, stage='first'):
     require(set(boards.boot_arguments(board)) == required, 'unexpected RAM diagnostic defaults')
     for token in boards.boot_arguments(board, STAGES[stage]):
         args[defconfig.key(token)] = token
+    # phone_first includes debug. Keep the timed console on diagnostic boots,
+    # but avoid tracing failed syscalls or scrolling the panel during iOS startup.
+    args['systrace'] = 'systrace=0'
+    if stage == 'darwin':
+        args.pop('-v', None)
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())

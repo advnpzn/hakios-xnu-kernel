@@ -60,6 +60,8 @@ class Gram(unittest.TestCase):
                 self.assertIn('-DRAM_SELECTION=' + name, build.loader_flags(profile))
                 args = build.boot_line(self.board, stage).split()
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
+                self.assertIn('systrace=0', args)
+                self.assertEqual('-v' in args, stage != 'darwin')
                 count = {'bench2': 2, 'bench7': 7, 'storage': 7}.get(stage, 1)
                 if stage in (*configure.GPU_STAGES, *configure.RADIO_STAGES, *configure.DISK_STAGES):
                     count = 7
