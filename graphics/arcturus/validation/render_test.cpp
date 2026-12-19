@@ -5667,6 +5667,42 @@ TEST(a_vertex_stage_reads_its_constant_table) {
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
 }
 
+TEST(only_a618_indirect_draws_wait_for_the_micro_engine) {
+    using namespace a6xx;
+    Rig r;
+    auto t = target(r);
+    RenderPass pass;
+    pass.color0 = t.get();
+    Program p = handProgram();
+    std::string why;
+    auto args = newBuffer(*r.gpu, 64, &why);
+    auto indices = newBuffer(*r.gpu, 64, &why);
+    CHECK(args != nullptr && indices != nullptr);
+    if (args == nullptr || indices == nullptr) return;
+    for (bool indexed : {false, true}) {
+        for (bool indirect : {false, true}) {
+            Draw d = wholeDraw(3);
+            if (indexed) d.indexBuffer = indices.get();
+            if (indirect) d.indirect = args.get();
+            Encoded e(r, p, pass, d);
+            CHECK(e.ok);
+            if (!e.ok) continue;
+            const size_t at = e.find(indirect ? CP_DRAW_INDIRECT_MULTI : CP_DRAW_INDX_OFFSET);
+            CHECK(at != size_t(-1));
+            if (at == size_t(-1)) continue;
+            const auto& w = e.stream.words();
+            CHECK_EQ(pm4::decode(w[at]).count, indirect ? (indexed ? 9u : 6u) : (indexed ? 7u : 3u));
+            if (kA618 && indirect) {
+                CHECK(at > 0 && e.find(CP_WAIT_FOR_ME) == at - 1);
+                if (at > 0) CHECK_EQ(w[at - 1], pm4::type7(CP_WAIT_FOR_ME, 0));
+                CHECK_EQ(e.find(CP_WAIT_FOR_ME, at), size_t(-1));
+            } else {
+                CHECK_EQ(e.find(CP_WAIT_FOR_ME), size_t(-1));
+            }
+        }
+    }
+}
+
 // An indirect draw (-drawPrimitives:indirectBuffer:...) reads its counts and starts as the GPU runs it. The twin that
 // shows it: the words change after the draw is recorded and before the commit, and the draw runs the new ones -- the
 // count, the instances, and the first vertex the CP puts in VFD_INDEX_OFFSET. An offset off 4 is refused.
@@ -5980,6 +6016,24 @@ uint32_t coordsWrong(const Texture& t, uint32_t salt = 0) {
 }
 }  // namespace
 
+TEST(gmem_rows_stay_within_the_aligned_height_limit) {
+    Rig r;
+    constexpr uint32_t limit = a6xx::kA618 ? 992u : 1008u;
+    // Narrow enough for the hardware height limit to bind before attachment space runs out.
+    auto t = target(r, 64, 2048, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA8Unorm);
+    RenderPass pass;
+    pass.color0 = t.get();
+    render::GmemPlan p;
+    CHECK(render::gmemPlan(pass, &p, nullptr));
+    for (uint32_t h : {992u, 993u, 1008u, 1009u, 1984u, 1985u, 2016u, 2017u}) {
+        const uint32_t area[4] = {0, 0, 63, h - 1};
+        CHECK(render::gmemTiles(&p, area));
+        CHECK_EQ(p.rows, (h + limit - 1) / limit);
+        CHECK(p.binH <= limit && p.binH % a6xx::kTileAlignH == 0);
+        CHECK(p.rows * p.binH >= h && (p.rows - 1) * p.binH < h);
+    }
+}
+
 TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
     Rig r;
     for (const auto& [w, h, f] : {std::tuple<uint32_t, uint32_t, PixelFormat>{1125, 2436, PixelFormat::kBGRA8Unorm}, {1125, 2436, PixelFormat::kRGBA16Float},
@@ -5991,7 +6045,7 @@ TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
         std::string why;
         CHECK(render::gmemPlan(a, &p, &why));
         const uint32_t bpp = t->info().bytesPerPixel;
-        CHECK(p.binW % 32 == 0 && p.binH % 16 == 0 && p.binW <= 1024 && p.binH <= 1008);
+        CHECK(p.binW % a6xx::kTileAlignW == 0 && p.binH % a6xx::kTileAlignH == 0 && p.binW <= a6xx::kTileMaxW && p.binH <= a6xx::kTileMaxH);
         CHECK(uint64_t(p.binW) * p.binH * bpp <= a6xx::kGmemCcuColorOffset);
         CHECK(p.cols * p.binW >= w && (p.cols - 1) * p.binW < w && p.rows * p.binH >= h && (p.rows - 1) * p.binH < h);
         std::printf("       %ux%u %s: %u x %u tiles of %u x %u\n", w, h, t->info().name, p.cols, p.rows, p.binW, p.binH);

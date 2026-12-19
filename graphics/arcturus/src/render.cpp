@@ -2245,6 +2245,9 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         event(stream, ZPASS_DONE);
     }
     if (indirect) {
+        // A618's indirect_draw_wfm_quirk (Turnip draw_wfm): the CP can fetch arguments before a preceding
+        // WAIT_FOR_IDLE completes. We don't track pending waits across draws, so fence both indirect variants.
+        if constexpr (kA618) stream.waitForMe();
         // tu_CmdDrawIndirect / tu_CmdDrawIndexedIndirect (tu_cmd_buffer.cc:6385-6423): one draw, the CP reading its
         // words, setting VFD_INDEX_OFFSET and VFD_INSTANCE_START_OFFSET, and writing the VS's params at DST_OFF
         const uint64_t args = draw.indirect->gpuAddress() + draw.indirectOffset;
@@ -2457,7 +2460,8 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
 
 // the rows a bin BINW wide holds in every attachment's room, a multiple of kTileAlignH (below it: none fits)
 static uint32_t binRows(const GmemPlan& p, uint32_t binW) {
-    uint32_t fit = kTileMaxH;
+    // Round the hardware ceiling down too. On A618, aligning a 1008-row bin up to 32 rows would give 1024.
+    uint32_t fit = kTileMaxH / kTileAlignH * kTileAlignH;
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         if (p.bpp[i] != 0 && ((p.unplanned >> i) & 1) == 0) fit = std::min(fit, p.room[i] / (binW * p.bpp[i]) / kTileAlignH * kTileAlignH);
     }
