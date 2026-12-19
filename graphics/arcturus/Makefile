@@ -56,7 +56,7 @@ endif
 # the SDK: DARWIN_SDK (as kernel/build.sh takes it), or as hakios lays it out: theos, or on macOS xnu-deps/theos-mac
 SDK       ?= $(abspath $(firstword $(wildcard $(DARWIN_SDK) $(THEOS)/sdks/iPhoneOS16.5.sdk $(HAKIOS)/xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk $(HOME)/theos/sdks/iPhoneOS16.5.sdk)))
 ifeq ($(shell uname),Darwin)
-IOS_CXX   ?= xcrun clang++ -arch arm64 -isysroot $(SDK) -miphoneos-version-min=16.0
+IOS_CXX   ?= xcrun clang++ -arch $(IOS_ARCH) -isysroot $(SDK) -miphoneos-version-min=16.0
 IOS_AR    ?= ar rcs
 # (render_test's hakios_bench_mark is a weak import a sampler may give: Apple's linker wants it named as left undefined,
 # where Linux's takes a weak symbol that is not there as it is)
@@ -75,11 +75,33 @@ TESTS     = $(wildcard validation/*_test.cpp) validation/main.cpp
 
 # Build the fixed fixture encoder without invoking the generator or a test.
 ifeq ($(CHIP),618)
-.PHONY: a618-draw a618-check
+.PHONY: a618-draw a618-check a618-qemu
 a618-draw: $(HOSTOUT)/a618_draw
 
 a618-check: $(HOSTOUT)/a618_draw
 	python3 validation/check_a618.py $<
+
+# Exercise the same encoder and command-stream model on AArch64 Linux.
+# No physical GPU, Apple binaries or device connection are involved.
+AARCH64_CXX ?= aarch64-linux-gnu-g++
+QEMU_AARCH64 ?= qemu-aarch64
+A618_QEMU_OUT = out/qemu-a618
+a618-qemu:
+	$(MAKE) CHIP=618 MESA= SAN= CXX="$(AARCH64_CXX)" HOSTOUT=$(A618_QEMU_OUT) \
+		HOSTLIBS=-static $(A618_QEMU_OUT)/a618_draw $(A618_QEMU_OUT)/tests
+	python3 validation/check_a618.py --qemu "$(QEMU_AARCH64)" $(A618_QEMU_OUT)/a618_draw
+	$(QEMU_AARCH64) -cpu cortex-a76 $(A618_QEMU_OUT)/tests
+
+ifneq ($(strip $(MESA)),)
+# The checked-in compute fixtures target the A635. Run the separate Mesa
+# command-line compiler for the A618 and compare its output word for word
+# with the in-process compiler. Never overwrite the other chip's references.
+A618_COMPUTE = argbuf_res fill_id ptr_phi tex_copy tex_fill tex_fill_h tex_sample_gid tex_size_h tg_arg
+A618_REFS = $(addprefix $(HOSTOUT)/fixtures/,$(addsuffix _air.hpp,$(A618_COMPUTE)))
+$(HOSTOUT)/fixtures/%_air.hpp: out/host/kernels/%.bc tools/kernels/%.ll $(IR3_COMPILER) $(MESA_BUILD)/src/compiler/air/libair.a
+	@mkdir -p $(dir $@)
+	$(IR3_COMPILER) --chip-id 0x06010800 -o $@ -s tools/kernels/$*.ll -n $*_air $< > $(HOSTOUT)/fixtures/$*.listing
+endif
 
 $(HOSTOUT)/a618_draw: validation/a618_draw.cpp $(HOST) $(wildcard include/arcturus-engine/*.hpp) $(wildcard validation/fixtures/tri_*_air.hpp)
 	@mkdir -p $(dir $@)
@@ -89,10 +111,10 @@ endif
 .PHONY: test tsan asan check ios darwin clean sweep helper helper-test
 
 # (and the front end's archive: a test binary linked before the front end changed passed or failed for the old one)
-$(HOSTOUT)/tests: $(HOST) $(TESTS) $(wildcard include/arcturus-engine/*.hpp) $(wildcard validation/fixtures/*.hpp) validation/test.hpp runtime/ca_paths.c runtime/ca_paths.h \
+$(HOSTOUT)/tests: $(HOST) $(TESTS) $(A618_REFS) $(wildcard include/arcturus-engine/*.hpp) $(wildcard validation/fixtures/*.hpp) validation/test.hpp runtime/ca_paths.c runtime/ca_paths.h \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
+	$(CXX) $(CXXFLAGS) -I$(HOSTOUT) -Ivalidation -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
 
 # the metallib sweep (tools/sweep.cpp): every function of the libraries given through the compiler, the refusals counted;
 # `make sweep MESA=1` builds $(HOSTOUT)/sweep, then run it on the libraries where they lie (relinked when the front end's
@@ -143,11 +165,18 @@ IOS_CXXFLAGS += -DARCTURUS_ENGINE_CACHE_BUILD='"$(IOS_CACHE_BUILD)$(CHIP_DIR)"'
 endif
 endif
 
-$(IOSOUT)/libarcturus-engine.a: $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp $(wildcard include/arcturus-engine/*.hpp)
+IOS_SOURCES = $(CORE) src/iokit_transport.cpp
+ifeq ($(IOKIT_ONLY),1)
+IOS_CXXFLAGS += -DARCTURUS_ENGINE_IOKIT_ONLY=1
+else
+IOS_SOURCES += src/fake_gpu.cpp
+endif
+
+$(IOSOUT)/libarcturus-engine.a: $(IOS_SOURCES) $(wildcard include/arcturus-engine/*.hpp)
 	@mkdir -p $(IOSOUT)/obj
-	cd $(IOSOUT)/obj && for f in $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp; do \
+	cd $(IOSOUT)/obj && for f in $(IOS_SOURCES); do \
 		$(IOS_CXX) $(IOS_CXXFLAGS) -I../../../include -c ../../../$$f || exit 1; done
-	rm -f $@ && $(IOS_AR) $@ $(IOSOUT)/obj/*.o
+	rm -f $@ && $(IOS_AR) $@ $(patsubst src/%.cpp,$(IOSOUT)/obj/%.o,$(IOS_SOURCES))
 
 # (and the front end's archive, as the host tests: a probe linked before the front end changed tests the old one)
 $(IOSOUT)/arcturus-engine-probe: tools/probe.cpp $(IOSOUT)/libarcturus-engine.a $(wildcard validation/fixtures/*.hpp) \
@@ -163,8 +192,10 @@ $(IOSOUT)/arcturus-engine-tests: validation/main.cpp validation/render_test.cpp 
 		-framework IOKit -framework CoreFoundation -framework IOSurface -Wl,-U,_hakios_bench_mark
 
 # a kernel's bitcode as a header, for a probe that compiles it on the phone (our own kernels only: tools/kernels/*.ll)
+ifneq ($(filter validation/fixtures/%,$(MAKECMDGOALS)),)
 validation/fixtures/%_bc.hpp: out/host/kernels/%.bc tools/bc-header.py
 	python3 -I tools/bc-header.py $< $* > $@
+endif
 
 CARGO     ?= $(or $(shell command -v cargo 2>/dev/null),$(firstword $(wildcard $(HOME)/.rustup/toolchains/*/bin/cargo)))
 RUSTC     ?= $(or $(shell command -v rustc 2>/dev/null),$(patsubst %/cargo,%/rustc,$(CARGO)))

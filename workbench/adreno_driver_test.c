@@ -47,6 +47,7 @@ static struct {
 	uint32_t value;
 } writes[WRITES];
 static unsigned write_count;
+static void (*on_write)(vm_offset_t, uint32_t);
 
 /* the first write of `value` to `address` from write number `from` on; -1: none */
 static int
@@ -114,6 +115,7 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		*reg(GCC + 0x6203c) = 1u << 25 | (clock_runs[select] ? (value & 0xfffff) * 10 : 0);
 	}
 	*reg(address) = value;
+	if (on_write) on_write(address, value);
 }
 
 /* ---- what the driver has of the kernel and the rest of the system --------------------------------------- */
@@ -127,8 +129,11 @@ boolean_t pmap_valid_page(ppnum_t pn) { return pn == 0x80000000u / PAGE_SIZE; }
 void loader_return(void) {}
 void MiniIOMobileFramebufferShow(const uint8_t *pixels __unused, uint32_t width __unused, uint32_t height __unused,
     uint32_t row_bytes __unused) {}
-void HakiosGPUStart(void) {}
-void HakiosGPUStop(void) {}
+static bool service_starts = true;
+static unsigned service_calls;
+bool HakiosGPUStart(void) { service_calls++; return service_starts; }
+void hakios_gpu_stop(void);
+void HakiosGPUStop(void) { hakios_gpu_stop(); }
 /* what the GPU's user clients hold, from BoardGPU.cpp (for the log at a fault): none here */
 int hakios_gpu_memory_report(char *out, size_t room) { if (room > 0) { out[0] = 0; } return 0; }
 void hakios_tl(const char *format __unused, ...) {}
@@ -542,12 +547,121 @@ display_probe_bounded(void)
 	CHECK(logged("the interface's counters"), "and the probe got to its end: %s", log_text);
 }
 
+/* The A618 owns its clocks and SMMU. Exercise its handover to the actual
+ * shared queue, with an MMIO model which consumes the trailing fence
+ * packet and updates the read cursor. No shader is executed here. */
+static struct gpu_space owner_space = { .name = "model", .context = 3 };
+static uint32_t owner_ring[RING_WORDS], owner_scratch[1024];
+static bool power = true, complete = true, fault, failed_health;
+static unsigned owner_stops, owner_panics, submissions;
+static bool owner_powered(void) { return power; }
+static bool owner_healthy(void) { return power && !failed_health; }
+static void owner_report(void) {}
+static void owner_stop(uint32_t cursor) {
+	CHECK(cursor == ring_at, "return the final cursor");
+	owner_stops++;
+}
+static void owner_quiesce(void) { owner_panics++; }
+static struct adreno_queue owner = {
+	.space = &owner_space, .registers = 0x05000000, .context_base = SMMU + 0x13000,
+	.ring = (vm_offset_t)owner_ring, .scratch = (vm_offset_t)owner_scratch,
+	.ring_words = RING_WORDS, .cursor = RING_WORDS - 8, .scratch_address = CORE_SCRATCH_ADDRESS,
+	.chip_id = 0x06010800, .speed_bin = 159, .khz = 267000, .gmem_base = 0x100000,
+	.gmem_bytes = 512 * 1024, .highest_bank_bit = 14,
+	.powered = owner_powered, .healthy = owner_healthy, .stop = owner_stop, .quiesce = owner_quiesce, .report = owner_report,
+};
+
+static void
+consume(vm_offset_t address, uint32_t cursor)
+{
+	if (address != owner.registers + CP_RB_WPTR) return;
+	if (!submissions) CHECK(!hakios_gpu_ready(), "no clients can see the warm-up submission");
+	++submissions;
+	CHECK(cursor < RING_WORDS, "cursor %u within ring", cursor);
+#define BACK(n) owner_ring[(cursor + RING_WORDS - (n)) % RING_WORDS]
+	CHECK((BACK(5) >> 16 & 127) == CP_EVENT_WRITE && (BACK(5) & 0x3fff) == 4, "event packet");
+	CHECK(BACK(4) == EVENT_CACHE_FLUSH && BACK(3) == CORE_SCRATCH_ADDRESS + GPU_FENCE_AT &&
+	    BACK(2) == 0 && BACK(1) == submissions, "last packet flushes to the expected address with sequence %u", submissions);
+	if (complete) {
+		owner_scratch[GPU_FENCE_AT / 4] = BACK(1);
+		*reg(owner.registers + CP_RB_RPTR) = cursor;
+	}
+	if (fault) failed_health = true;
+#undef BACK
+}
+
+static void
+external_queue(void)
+{
+	fake_delay_divisor = 100;
+	CHECK(!hakios_gpu_claim(NULL) && !hakios_gpu_publish(&owner), "no queue has been claimed");
+	CHECK(hakios_gpu_claim(&owner) && !hakios_gpu_claim(&owner), "claim only once");
+	CHECK(!hakios_gpu_publish(&owner), "cannot publish without a page table");
+	CHECK(space_map(&owner_space, CORE_RING_ADDRESS, 0x90000000, PTE_CORE | PTE_READ_ONLY), "owner's ring");
+	space_commit(&owner_space);
+	*reg(owner.registers + CP_RB_RPTR) = owner.cursor;
+	on_write = consume;
+	power = false;
+	CHECK(!hakios_gpu_publish(&owner) && !service_calls && !submissions, "power required");
+	power = true;
+	bool up = hakios_gpu_publish(&owner);
+	CHECK(submissions == 1 && ring_at < owner.cursor, "first fence wraps around the ring");
+	if (!complete || !service_starts || fault) {
+		CHECK(!up && !hakios_gpu_ready(), "failed fence or service must keep clients out");
+		CHECK(service_calls == (complete && !fault), "a healthy fence must precede service registration");
+		CHECK(!hakios_gpu_publish(&owner), "cannot retry over a live or failed fence");
+		return;
+	}
+	CHECK(up && hakios_gpu_ready() && service_calls == 1, "service after fence");
+	uint64_t v;
+	CHECK(hakios_gpu_parameter(2, &v) && v == 512 * 1024, "A618 GMEM");
+	CHECK(hakios_gpu_parameter(6, &v) && v == 0x100000, "A618 GMEM base");
+	CHECK(hakios_gpu_parameter(3, &v) && v == (159ull << 32 | 0x06010800), "A618 and speed bin");
+	CHECK(hakios_gpu_parameter(4, &v) && v == 267000000, "fixed frequency");
+	CHECK(hakios_gpu_parameter(0x10, &v) && v == 14, "bank bit");
+	CHECK(hakios_gpu_parameter(0x13, &v) && !v, "macrotile mode");
+	uint64_t va = hakios_gpu_address(16384), invalid = CORE_RING_ADDRESS;
+	uint32_t words = 4;
+	CHECK(va == GPU_ADDRESSES_START, "user address above the driver");
+	CHECK(!hakios_gpu_map(invalid, 0x80000000, false) && !hakios_gpu_map(va, 0x80004000, false) &&
+	    !hakios_gpu_map(va, 0x80000001, true) && !hakios_gpu_map(va + 1, 0x80000000, true), "reserved or unowned");
+	for (unsigned i = 0; i < 4; ++i) {
+		CHECK(hakios_gpu_map(va + i * 4096, 0x80000000 + i * 4096, true), "map managed page %u", i);
+	}
+	hakios_gpu_mapped();
+	CHECK(tables_not_in_memory(&owner_space) == 0 && (owner_space.last_table[0] & PTE_READ_ONLY), "commit and protection");
+	CHECK(!hakios_gpu_submit(&invalid, &words, 1) && !hakios_gpu_submit(NULL, NULL, 1) &&
+	    !hakios_gpu_submit(&va, &words, UINT32_MAX), "bad commands");
+	invalid = 0xfffffffc;
+	CHECK(!hakios_gpu_submit(&invalid, &words, 1), "cannot cross end of VA space");
+	CHECK(hakios_gpu_submit(&va, &words, 1) == 2 && hakios_gpu_done(2), "client fence");
+	CHECK(!hakios_gpu_unmap(CORE_RING_ADDRESS, 4096) && !hakios_gpu_unmap(va, 1), "unmap bounds");
+	*reg(owner.context_base + SMMU_CB_TLBSTATUS) = 1;
+	CHECK(!hakios_gpu_unmap(va, 16384), "a timed-out TLB flush cannot free pages");
+	*reg(owner.context_base + SMMU_CB_TLBSTATUS) = 0;
+	CHECK(hakios_gpu_unmap(va, 16384) && !owner_space.last_table[0], "TLB synchronized");
+	CHECK(*reg(owner.context_base + SMMU_CB_TLBIASID) == owner_space.context, "owner's ASID");
+	hakios_gpu_address_free(va, 16384);
+	power = false;
+	CHECK(!hakios_gpu_submit(NULL, NULL, 0), "no writes after power loss");
+	hakios_adreno_quiesce();
+	CHECK(owner_panics == 1 && !scm_calls, "panic uses the owner");
+	hakios_adreno_stop();
+	hakios_adreno_stop();
+	CHECK(owner_stops == 1 && !hakios_gpu_ready() && !hakios_gpu_parameter(3, &v), "orderly stop once");
+}
+static void queue_stalled(void) { complete = false; external_queue(); }
+static void queue_fault(void) { fault = true; external_queue(); }
+static void queue_no_service(void) { service_starts = false; external_queue(); }
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "quiesce_second_stream", quiesce_second_stream }, { "map_fails_between_levels", map_fails_between_levels },
 		{ "mapped_page_ownership", mapped_page_ownership },
+		{ "external_queue", external_queue }, { "queue_stalled", queue_stalled },
+		{ "queue_fault", queue_fault }, { "queue_no_service", queue_no_service },
 		{ "unmap_makes_no_tables", unmap_makes_no_tables }, { "stale_stop_measures_ahb", stale_stop_measures_ahb },
 		{ "stale_stop_without_ahb", stale_stop_without_ahb }, { "stop_after_cx", stop_after_cx },
 		{ "stop_as_asked_keeps_cx", stop_as_asked_keeps_cx },

@@ -45,6 +45,7 @@ extern void gic_v3_irq_cpu_shutdown(void);
 
 void loader_log_putc(char c);
 void loader_return(void);
+void hakios_watchdog_expired(void);
 extern void hakios_adreno_quiesce(void);
 extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
@@ -731,16 +732,23 @@ hk_stack_snapshot_call(__unused thread_call_param_t p0, __unused thread_call_par
 	hk_stack_snapshot();
 }
 
+/* Run teardown at most once if the diagnostic timeout, a host request and
+ * the userspace watchdog coincide. Panic returns stay independent. */
 static void
-loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+loader_timed_return(const char *banner, bool diagnostic)
 {
-	static const char banner[] = "\n--- loader_return_after expired ---\n";
+	static bool stopping;
 	uint32_t cpu = 0, as_panic = 0;
 
+	if (!os_atomic_cmpxchg(&stopping, false, true, acq_rel)) {
+		return;
+	}
 	for (const char *c = banner; *c; c++) {
 		loader_log_putc(*c);
 	}
-	PE_parse_boot_argn("return_panic", &as_panic, sizeof(as_panic));
+	if (diagnostic) {
+		PE_parse_boot_argn("return_panic", &as_panic, sizeof(as_panic));
+	}
 	/* the watched processes once more, as the run ends: what is written now reaches the host in the
 	 * log the loader stages after the return, and the one of ten seconds ago may have been pushed out
 	 * of the ring by then (a megabyte of the window server's lines in ten seconds) */
@@ -762,7 +770,7 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 	{
 		int boot_cpu = master_processor->cpu_id;      /* (master_cpu was never set in this kernel) */
 
-		if (!PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu_number() != boot_cpu) {
+		if ((!diagnostic || !PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu))) && cpu_number() != boot_cpu) {
 			cpu = (uint32_t)boot_cpu;
 			if (cpu_xcall((int)cpu, loader_return_test, (void *)(uintptr_t)(as_panic ? 2 : 1)) == KERN_SUCCESS) {
 				for (;;) {
@@ -771,13 +779,25 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 			}
 		}
 	}
-	if (PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu <= (uint32_t)ml_get_max_cpu_number() &&
+	if (diagnostic && PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu <= (uint32_t)ml_get_max_cpu_number() &&
 	    cpu_xcall((int)cpu, loader_return_test, (void *)(uintptr_t)(as_panic ? 2 : 1)) == KERN_SUCCESS) {
 		for (;;) {
 			delay_for_interval(1000, NSEC_PER_MSEC);        /* that processor ends it */
 		}
 	}
 	loader_return_test((void *)(uintptr_t)(as_panic ? 2 : 1));
+}
+
+static void
+loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	loader_timed_return("\n--- loader_return_after expired ---\n", true);
+}
+
+void
+hakios_watchdog_expired(void)
+{
+	loader_timed_return("\n--- watchdogd missed check-in ---\n", false);
 }
 
 __startup_func
@@ -814,16 +834,8 @@ loader_stop_poll(__unused thread_call_param_t p0, __unused thread_call_param_t p
 	uint64_t deadline;
 
 	if (loader_live.stop) {
-		static const char banner[] = "\n--- the host asked for the end of the run: back to the loader ---\n";
-		for (const char *c = banner; *c; c++) {
-			loader_log_putc(*c);
-		}
-		hakios_var_save_on_return();
-		hakios_adreno_stop();
-		hakios_wifi_stop();
-		hakios_adsp_stop();
-		hakios_mpss_stop();
-		loader_return();
+		loader_timed_return("\n--- the host asked for the end of the run: back to the loader ---\n", false);
+		return;
 	}
 	clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(loader_stop_call, deadline);

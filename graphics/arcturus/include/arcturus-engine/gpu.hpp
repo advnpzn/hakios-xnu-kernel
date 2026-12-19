@@ -33,6 +33,7 @@ enum Request : uint32_t {
     kWaitFence = 0x47,
     kSubmitQueueNew = 0x4a,
     kSubmitQueueClose = 0x4b,
+    kHakiosHost = 0x7c,      // BoardGPU.cpp hostBuffer: wire pages already mapped by the caller
     kHakiosSurface = 0x7e,   // hakios's own (hakios.gpu.cpp surfaceBuffer): an IOSurface's memory as a buffer, by the surface's ID
 };
 
@@ -55,6 +56,8 @@ struct MsmGemSubmit {
 struct MsmWaitFence { uint32_t fence, flags; MsmTimespec timeout; uint32_t queueid; };
 struct MsmSubmitQueue { uint32_t flags, prio, id; };
 struct DrmGemClose { uint32_t handle, pad; };
+struct HakiosHost { uint64_t address, bytes; uint32_t handle, flags; };
+static_assert(sizeof(HakiosHost) == 24 && offsetof(HakiosHost, handle) == 16, "BoardGPU.cpp hakios_host layout");
 // struct hakios_surface (hakios.gpu.cpp): SURFACE the IOSurface's ID in; HANDLE kHakiosDescribe for a description alone,
 // else back the buffer (the same handle again while this client holds the surface's buffer); SIZE the buffer's bytes
 // (whole pages), OFFSET where the pixels start in it, ROW_BYTES, and the surface's WIDTH, HEIGHT, PIXEL_FORMAT (a
@@ -134,7 +137,7 @@ public:
     uint32_t handle() const { return handle_; }
     uint64_t size() const { return size_; }
     uint64_t gpuAddress() const { return iova_; }
-    void* cpu() const { return cpu_; }      // write-combined: write it in order, read it rarely
+    void* cpu() const { return cpu_; }      // imported pages retain the caller's mapping and cache policy
 
 private:
     friend class Gpu;
@@ -149,6 +152,7 @@ private:
     bool owned_ = true;   // false: another Bo owns the handle (Gpu::disown / pooled)
     bool counted_ = false;   // in Gpu::allocatedBytes: memory this driver asked for (not an IOSurface's)
     bool poolable_ = false;  // true for Bo allocated via newBo (eligible for Gpu pool reuse)
+    bool borrowed_ = false;  // the CPU mapping belongs to the caller, even after the GPU handle closes
 };
 
 struct BoUse {
@@ -182,17 +186,23 @@ public:
 
     // what the driver says about the GPU (kParam...): 0 and *value, or an errno
     int param(uint32_t which, uint64_t* value);
-    // the chip id without the speed bin above it: 0x06030500 on the phone, 0 if the driver does not say
+    // Chip ID without the speed bin above it, or zero if the driver does not say.
     uint32_t chipId();
+    // Check the layout before submitting commands with the compiled-in GMEM addresses.
+    bool matchesLayout();
     // how many times the kernel has reset a hung GPU in this run (0 when it cannot say)
     uint64_t faults();
 
     void setPoolEnabled(bool on) { poolEnabled_ = on; }
     bool poolEnabled() const { return poolEnabled_; }
+    void setMemoryPressure(bool low);
+    bool lowMemory() const { return lowMemory_.load(std::memory_order_relaxed); }
 
     // a buffer of SIZE bytes (rounded up to a page), its GPU address and its mapping; nullptr with *error set
     std::unique_ptr<Bo> newBo(uint64_t size, uint32_t flags, int* error, bool zero = true, bool* reused = nullptr);
-    // the bytes of every Bo newBo made and that is still the GPU's: MTLDevice's currentAllocatedSize, which a game
+    // Import whole, writable Darwin pages. No mapping is made in this process and no pages can enter the pool.
+    std::unique_ptr<Bo> hostBo(void* bytes, uint64_t length, int* error);
+    // the bytes of live allocations and imports: MTLDevice's currentAllocatedSize, which a game
     // sizes what it keeps resident by (Resident Evil 4 asks)
     uint64_t allocatedBytes() const { return allocated_.load(std::memory_order_relaxed); }
     // the memory of IOSurface SURFACE_ID as a buffer (the kernel holds the surface while the buffer lives), *INFO what
@@ -247,6 +257,8 @@ private:
     std::mutex poolLock_;
     std::vector<PooledBo> pool_;
     uint64_t poolBytes_ = 0;
+    std::atomic<bool> lowMemory_{false};
+    uint64_t drainPool(bool closing = false);
     bool poolEnabled_ = false;
     bool closing_ = false;
     void release(Bo& bo);

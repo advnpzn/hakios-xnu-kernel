@@ -9,7 +9,11 @@ NAME = PRODUCT['codename']
 HARDWARE = PRODUCT['hardware']
 BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
 TOUCH_STAGES = ('touch', 'touch_live')
-DISK_STAGES = ('disk', 'darwin')
+METAL_STAGE = 'darwin_metal'
+DARWIN_ARGS = ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
+               'cpus=7', 'battery=2', 'loader_return_after=360', 'hakios_watchdog=120', 'hakios_driverkit=1')
+DARWIN_STAGES = ('darwin', METAL_STAGE)
+DISK_STAGES = ('disk', *DARWIN_STAGES)
 STORAGE_STAGES = ('first', 'storage', *DISK_STAGES)
 # Each private stage has its own loader selection, never a combined GPU/radio run.
 GPU_STAGES = {'gpu_tile': 1, 'gpu_fill': 2, 'gpu_flat': 3, 'gpu_color': 4}
@@ -26,10 +30,8 @@ STAGES = {
     'storage': ('ufs=2', 'cpus=7', 'battery=2', 'loader_return_after=30'),
     'disk': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
              'cpus=7', 'battery=2', 'loader_return_after=45'),
-    'darwin': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
-               'cpus=7', 'battery=2', 'launchd_unsecure_cache=1', 'systrace=0',
-               'ustacks=lsd', 'ustacks_at=120', 'ustacks_ms=30000', 'ustacks_count=1',
-               'loader_return_after=180'),
+    'darwin': DARWIN_ARGS,
+    METAL_STAGE: (*DARWIN_ARGS, 'gpu=1', 'metal=1', 'metal_all=1', 'metal_strict=1'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
     'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),

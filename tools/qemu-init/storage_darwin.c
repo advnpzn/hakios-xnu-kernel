@@ -5,29 +5,32 @@
 #ifdef CONSOLE_DISK_DARWIN
 #define SYS_chdir 12
 #define SYS_symlink 57
+#define SYS_readlink 58
 #define SYS_execve 59
 #define SYS_dup2 90
 #define SYS_fchown 123
 #define SYS_fchmod 124
 #define SYS_mkdir 136
 #define SYS_sync 36
-#define SYS_unlink 10
-#define SYS_rmdir 137
 #define SYS_unmount 159
 #define SYS_mount 167
 #define O_NOFOLLOW 0x100
 #define O_DIRECTORY 0x100000
 #define O_CREAT 0x200
-#define O_TRUNC 0x400
 #define O_EXCL 0x800
 #define MNT_RDONLY 1
 #define EEXIST 17
 #define DEVICE "/dev/ufs_darwin"
+#define VIRT_DISK "/dev/rvblk0"
 #define VAR "/private/var"
 #define PREBOOT "/private/preboot"
 #define LAUNCHD "/sbin/launchd"
 #define CORE "/System/Library/CoreServices/"
 #define CACHE "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+#ifdef CONSOLE_DISK_METAL
+#define METAL_BUNDLE "/System/Library/Extensions/HakiosMetal.bundle"
+#define ARCTURUS PREBOOT "/lib/ArcturusEngine.bundle"
+#endif
 
 void storage_boot(void);
 
@@ -80,6 +83,36 @@ load(const char *name, void *buf, size_t capacity)
 	return n;
 }
 
+/* Check every link used to reach the two standalone OS libraries.
+ * Only these two public paths are allowed to resolve a final symlink.
+ * check_files still checks the bytes reached through each public name. */
+static int
+expected_link(const char *path, const char *expected)
+{
+	char target[128];
+	long n = syscall6(SYS_readlink, (long)path, (long)target, sizeof(target), 0, 0, 0);
+	if (n < 0 || (size_t)n != length(expected) || !bytes_same(target, expected, (size_t)n)) {
+		say_failed("storage: unexpected link", path, n < 0 ? n : -22);
+		return 0;
+	}
+	return 1;
+}
+
+static int
+system_layout(void)
+{
+	if (!expected_link("/System/Volumes/Preboot", "../../private/preboot") ||
+	    !expected_link("/System/Volumes/Data", "../../private/var") ||
+	    !expected_link("/System/Cryptexes/OS", "../../private/preboot/Cryptexes/OS") ||
+	    !expected_link("/System/Cryptexes/App", "../../private/preboot/Cryptexes/App") ||
+	    !expected_link("/usr/lib/libobjc-trampolines.dylib", "/System/Cryptexes/OS/usr/lib/libobjc-trampolines.dylib") ||
+	    !expected_link("/usr/lib/libffi-trampolines.dylib", "/System/Cryptexes/OS/usr/lib/libffi-trampolines.dylib")) {
+		return 0;
+	}
+	say("storage: System volume and cryptex links matched\n");
+	return 1;
+}
+
 /* Verify the files as served by the phone's APFS reader, including
  * transparent decompression. CRC here checks transport only. */
 static int
@@ -88,13 +121,20 @@ check_files(void)
 	struct check { uint32_t bytes, crc; };
 	static const char *const paths[] = {
 		LAUNCHD, "/usr/lib/dyld", CORE "SpringBoard.app/SpringBoard",
-		PREBOOT "/Cryptexes/OS" CACHE, CORE "SystemVersion.plist"
+		PREBOOT "/Cryptexes/OS" CACHE, "/usr/lib/libobjc-trampolines.dylib",
+		"/usr/lib/libffi-trampolines.dylib", CORE "SystemVersion.plist",
+#ifdef CONSOLE_DISK_METAL
+		METAL_BUNDLE "/ArcturusEngine", METAL_BUNDLE "/Info.plist",
+		"/System/Library/Frameworks/QuartzCore.framework/default.metallib",
+#endif
 	};
 	struct check checks[sizeof(paths) / sizeof(paths[0])];
 	static uint8_t buf[16384];
 	if (load(PREBOOT "/etc/stock-files", checks, sizeof(checks)) != sizeof(checks)) return 0;
 	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
-		long fd = syscall6(SYS_open, (long)paths[i], O_NOFOLLOW, 0, 0, 0, 0);
+		int flags = same(paths[i], "/usr/lib/libobjc-trampolines.dylib") ||
+		    same(paths[i], "/usr/lib/libffi-trampolines.dylib") ? 0 : O_NOFOLLOW;
+		long fd = syscall6(SYS_open, (long)paths[i], flags, 0, 0, 0, 0);
 		uint32_t sum = ~0U, bytes = 0;
 		if (!ok(paths[i], fd)) return 0;
 		long got;
@@ -256,22 +296,6 @@ create_var_file(const char *path, const char *text, unsigned mode, unsigned uid,
 	return done;
 }
 
-static int
-replace_var_file(const char *path, const char *text, unsigned mode, unsigned uid, unsigned gid)
-{
-	long fd = syscall6(SYS_open, (long)path, O_WRONLY | O_CREAT | O_TRUNC, mode, 0, 0, 0);
-	long len = (long)length(text), wrote;
-	int done;
-
-	if (!ok(path, fd)) return 0;
-	wrote = syscall6(SYS_write, fd, (long)text, len, 0, 0, 0);
-	done = wrote == len &&
-	    ok("file owner", syscall6(SYS_fchown, fd, uid, gid, 0, 0, 0)) &&
-	    ok("file mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0));
-	syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
-	return done;
-}
-
 static const char persona_plist[] =
 	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -333,49 +357,113 @@ seed_var(void)
 	    !ensure_dir("/private/var/root/Library/Preferences/ByHost", 0755, 0, 0) ||
 	    !create_var_file("/private/var/keybags/persona.kb", persona_plist, 0600, 0, 0) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist", purplebuddy_plist, 0644, 501, 501) ||
-	    !replace_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
-	    !replace_var_file("/private/var/mobile/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 501, 501) ||
-	    !replace_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 501, 501) ||
-	    !replace_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 501, 501) ||
+	    !create_var_file("/private/var/mobile/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.springboard.plist", springboard_plist, 0644, 501, 501) ||
 	    !create_var_file("/private/var/mobile/Library/Preferences/com.apple.frontboard.plist", frontboard_plist, 0644, 501, 501) ||
-	    !replace_var_file("/private/var/root/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 0, 0) ||
-	    !replace_var_file("/private/var/root/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 0, 0) ||
-	    !replace_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 0, 0) ||
-	    !replace_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 0, 0)) {
+	    !create_var_file("/private/var/root/Library/Preferences/com.apple.migration.plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/com.apple.DataMigration.plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration..plist", migration_plist, 0644, 0, 0) ||
+	    !create_var_file("/private/var/root/Library/Preferences/ByHost/com.apple.migration.plist", migration_plist, 0644, 0, 0)) {
 		return 0;
 	}
-	long removed = syscall6(SYS_unlink, (long)"/private/var/datamigrator/migrate", 0, 0, 0, 0, 0);
-	if (removed != 0) {
-		removed = syscall6(SYS_rmdir, (long)"/private/var/datamigrator/migrate", 0, 0, 0, 0, 0);
-	}
 	syscall6(SYS_sync, 0, 0, 0, 0, 0, 0);
-	say("storage: seeded /private/var metadata\n");
-	if (removed == 0) {
-		say("storage: cleared data migration sentinel\n");
-	}
+	say("storage: Data metadata ready, existing preferences preserved\n");
 	return 1;
 }
+
+#ifdef CONSOLE_DISK_METAL
+/* Mount only the single plug-in directory. A synthetic mount point cannot
+ * replace an entry on the read-only System volume. */
+static int
+mount_metal(void)
+{
+	return set("kern.apfs_synthetic", METAL_BUNDLE) &&
+	       ok("bind ArcturusEngine", syscall6(SYS_mount, (long)"bindfs", (long)METAL_BUNDLE,
+	           MNT_RDONLY, (long)ARCTURUS, 0, 0));
+}
+
+/* Firmware, a real offscreen draw and the IOKit service must all succeed.
+ * A late GPU must never change Metal discovery after launchd has started. */
+static void
+enable_metal(void)
+{
+	static const char name[] = "kern.a618_metal";
+	uint64_t state;
+	for (unsigned i = 0; i < 200; i++) {
+		if (!sysctl_number(name, &state)) break;
+		if (state == 1) {
+			const int enable = 1;
+			if (ok("enable A618", syscall6(SYS_sysctlbyname, (long)name, sizeof(name) - 1,
+			    0, 0, (long)&enable, sizeof(enable)))) {
+				say("storage: A618 ready, Metal discovery enabled\n");
+				return;
+			}
+			break;
+		}
+		if (state != 0) {
+			say("storage: A618 unavailable, leaving Metal discovery off\n");
+			return;
+		}
+		sleep_us(100000);
+	}
+	const int cancel = 0;
+	ok("cancel late A618", syscall6(SYS_sysctlbyname, (long)name, sizeof(name) - 1,
+	    0, 0, (long)&cancel, sizeof(cancel)));
+	say("storage: A618 startup not confirmed, leaving Metal discovery off\n");
+}
+#endif
 
 void
 storage_boot(void)
 {
 	const char *argv[] = { LAUNCHD, NULL };
 	const char *env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
+	/* QEMU uses the same kernel and md0 as the phone, with the three
+	 * read-only containers starting at block zero and ephemeral Data.
+	 * A real board never falls back to volatile storage on a UFS error. */
+	char board[64];
+	int virt = sysctl_string("hw.board.name", board, sizeof(board)) && same(board, "qemu-virt");
+#ifdef CONSOLE_METAL_PROBE
+	if (!virt) {
+		say("storage: the Metal test root requires QEMU virt\n");
+		return;
+	}
+#endif
 	if (syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0) != 1 ||
-	    !mount_volume("/flash", DEVICE ",c=1", MNT_RDONLY) || !applications() ||
+	    !mount_volume("/flash", virt ? VIRT_DISK ",c=0" : DEVICE ",c=1", MNT_RDONLY) || !applications() ||
 	    !set("kern.hakios_switch_root", "/flash private/preboot") ||
 	    !ok("chdir", syscall6(SYS_chdir, (long)"/", 0, 0, 0, 0, 0)) ||
-	    !mount_volume(PREBOOT "/Cryptexes/OS", DEVICE ",c=2", MNT_RDONLY) ||
-	    !mount_volume(PREBOOT "/Cryptexes/App", DEVICE ",c=3", MNT_RDONLY) || !check_files() ||
-	    !mount_volume(VAR, DEVICE "_var,rw", 0)) {
+	    !mount_volume(PREBOOT "/Cryptexes/OS", virt ? VIRT_DISK ",c=1" : DEVICE ",c=2", MNT_RDONLY) ||
+	    !mount_volume(PREBOOT "/Cryptexes/App", virt ? VIRT_DISK ",c=2" : DEVICE ",c=3", MNT_RDONLY) ||
+#ifdef CONSOLE_DISK_METAL
+	    !mount_metal() ||
+#endif
+	    !system_layout() || !check_files() || !(virt ? ok("volatile Data", syscall6(SYS_mount, (long)"ramfs", (long)VAR, 0, 0, 0, 0)) :
+	        mount_volume(VAR, DEVICE "_var,rw", 0))) {
 		say("storage: firmware preflight stopped\n");
 		return;
 	}
-	if (populate_data() && seed_var()) {
+	if (virt) say("storage: QEMU, read-only virtio disk and volatile Data\n");
+	if (populate_data() && (virt || seed_var())) {
+#ifdef CONSOLE_DISK_METAL
+		enable_metal();
+#endif
 		for (long i = 0; i < 3; i++) {
 			if (console != i) syscall6(SYS_dup2, console, i, 0, 0, 0, 0);
 		}
+#ifdef CONSOLE_METAL_PROBE
+		/* Dyld loads the actual product bundle in one process. The independent
+		 * packet interpreter has its own address space and no IOKit service. */
+		char *check[] = { "fork", PREBOOT "/sbin/metal_probe", NULL };
+		command_fork(2, check);
+		check[1] = PREBOOT "/sbin/metal_model";
+		command_fork(2, check);
+		say("storage: QEMU Metal probes finished\n");
+		return;
+#endif
 		say("storage: executing the restore volume's /sbin/launchd as PID 1\n");
 		long rc = syscall6(SYS_execve, (long)LAUNCHD, (long)argv, (long)env, 0, 0, 0);
 		say_failed("storage", "exec " LAUNCHD, rc);

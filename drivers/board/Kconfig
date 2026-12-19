@@ -228,6 +228,14 @@ config ADRENO_A618
 	  Signed GPU startup and bounded offscreen draws on a board with gpu-a618.
 	  Requires a local battery reading and a timed return to the RAM loader.
 
+config ADRENO_A618_SYSTEM
+	bool "Experimental A618 system rendering on a timed UFS boot"
+	depends on ADRENO_A618 && QCOM_THERMAL && BATTERY_PM6150 && QCOM_UFS
+	default y
+	help
+	  After a signed startup and a checked offscreen draw, offer the A618
+	  through HakiosGPU. Requires a separate private Darwin boot image.
+
 config MODEM_SM7125
 	bool "SM7125 modem, QMI location and WCN3990"
 	default y

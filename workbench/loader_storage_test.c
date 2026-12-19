@@ -14,6 +14,7 @@ static struct platform selected = { 0x8000, 0x1000, 0x1000, 0x1000 };
 #define RAM_STRIDE 3200
 #define RAM_STORAGE_PARTITION userdata
 #define RAM_STORAGE_DATA 3145728
+#define RAM_EXTRA_START 0xa1800000ULL
 static int starts_with(const char *a, const char *b) { return !strncmp(a, b, strlen(b)); }
 static int str_eq(const char *a, const char *b) { return !strcmp(a, b); }
 #include "src/ram_only.h"
@@ -70,8 +71,29 @@ main(int argc, char **argv)
 		return 0;
 	}
 	if (str_eq(argv[1], "arguments")) {
-#define GOOD "rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=1"
+#define DISK "rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=1"
+#ifdef RAM_STORAGE_METAL
+#define SERVICES " battery=2 thermal=1 loader_return_after=360 hakios_watchdog=120 hakios_driverkit=1 systrace=0" \
+	" metal_all=1 metal_strict=1"
+#define DEVICES " adsp=0 wifi=0 sound=0"
+#define GOOD DISK " gpu=1 metal=1" SERVICES DEVICES
+#else
+#define GOOD DISK " gpu=0 adsp=0 wifi=0 sound=0"
+#endif
 		const char *bad[] = { "", "rd=md0 ufs=2", GOOD " ufs_write=1", GOOD " ufs_write=0", GOOD " ufs=1",
+#ifdef RAM_STORAGE_METAL
+			DISK " gpu=1" SERVICES DEVICES, DISK " gpu=0 metal=1" SERVICES DEVICES,
+			DISK " gpu=1 metal=0" SERVICES DEVICES, DISK " gpu=1 metal=1" DEVICES,
+			GOOD " gpu=1", GOOD " metal=1", GOOD " thermal=0", GOOD " battery=1",
+			GOOD " metal_all=1", GOOD " metal_strict=0", GOOD " metal_not=SpringBoard",
+			GOOD " systrace=1", GOOD " hakios_watchdog=0", GOOD " loader_return_after=500",
+#else
+			GOOD " metal=1", GOOD " metal=0 metal=0",
+#endif
+			GOOD " arcturus=1", GOOD " arcturus_log=1", GOOD " metal_probe=1", GOOD " gpu_recover=1",
+			GOOD " gpu", GOOD " adreno_keep=1", GOOD " adreno_dirty=1", GOOD " a618_other=1",
+			DISK, DISK " gpu=0 adsp=0 sound=0", GOOD " wifi=1", GOOD " gpu=0", GOOD " adsp=1",
+			GOOD " lowdma=0xb4000000", GOOD " lowdma_mb=128", GOOD " sm7125_radio=1", GOOD " a618_draw=1",
 			GOOD " var_apfs=format", GOOD " var_store=1", GOOD " rd=md1", GOOD " root_apfs=ufs_other",
 			GOOD " ufs_native=1", GOOD " ufs_shared_pa=1", GOOD " ufs_probe=1", GOOD "\tother",
 			"rd=md0 ufs=2 ufs_write=1 root_apfs=ufs_darwin var_apfs=format" };

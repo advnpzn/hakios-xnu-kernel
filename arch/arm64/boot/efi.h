@@ -41,6 +41,8 @@ typedef struct efi_text_output {
 } efi_text_output;
 
 enum { EfiLoaderData = 2, EfiConventionalMemory = 7 };
+#define EFI_MEMORY_WB         0x0000000000000008ULL
+#define EFI_MEMORY_RUNTIME    0x8000000000000000ULL
 enum { AllocateAnyPages = 0, AllocateMaxAddress = 1, AllocateAddress = 2 };
 enum { ByProtocol = 2 };
 

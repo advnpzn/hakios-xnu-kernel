@@ -30,15 +30,20 @@ namespace {
 std::mutex gAddressLock;
 std::map<uint64_t, std::weak_ptr<Buffer>> gByAddress;   // by gpuAddress, every Buffer newBuffer made and still alive
 
-std::shared_ptr<Buffer> addressed(Buffer* raw) {
+std::shared_ptr<Buffer> addressed(Buffer* raw, ReleasePages release = nullptr, void* context = nullptr) {
     const uint64_t at = raw->gpuAddress();
-    std::shared_ptr<Buffer> b(raw, [at](Buffer* x) {
+    std::shared_ptr<Buffer> b(raw, [at, release, context](Buffer* x) {
         {
             std::lock_guard<std::mutex> g(gAddressLock);
             auto it = gByAddress.find(at);
             if (it != gByAddress.end() && it->second.expired()) gByAddress.erase(it);
         }
+        // Commands and argument buffers keep the same strong reference. Hand the pages back only
+        // after the last reference closes the GPU handle, with no address table lock held.
+        void* bytes = x->contents();
+        const uint64_t length = x->length();
         delete x;
+        if (release) release(context, bytes, length);
     });
     std::lock_guard<std::mutex> g(gAddressLock);
     gByAddress[at] = b;
@@ -55,6 +60,16 @@ std::shared_ptr<Buffer> bufferAt(uint64_t address, uint64_t* offset) {
     if (b == nullptr || address - it->first >= b->length()) return nullptr;
     *offset = address - it->first;
     return b;
+}
+
+std::shared_ptr<Buffer> borrowBuffer(Gpu& gpu, void* bytes, uint64_t length, ReleasePages release, void* context, std::string* why) {
+    int error = 0;
+    auto bo = gpu.hostBo(bytes, length, &error);
+    if (!bo) {
+        *why = "could not import " + std::to_string(length) + " bytes of shared pages: " + strerror(error);
+        return nullptr;
+    }
+    return addressed(new Buffer(std::move(bo), length), release, context);
 }
 
 std::atomic<uint32_t> gBuffersMade{0}, gBuffersReused{0};

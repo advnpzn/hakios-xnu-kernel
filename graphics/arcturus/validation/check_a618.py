@@ -6,7 +6,7 @@ import re
 import subprocess
 
 
-def check(program):
+def check(program, qemu=None):
     driver = Path(__file__).resolve().parents[3] / 'drivers/board'
     source = (driver / 'adreno_a618.c').read_text()
     table = source.split('static const uint32_t a630_protect[32] = {', 1)[1].split('};', 1)[0]
@@ -15,7 +15,7 @@ def check(program):
     if len(rules) != 32:
         raise ValueError('unexpected CP register protection table')
     for options, filename in [([], 'a618_draw_data.h'), (['--color'], 'a618_color_data.h')]:
-        command = [program, *options]
+        command = [qemu, '-cpu', 'cortex-a76', program, *options] if qemu else [program, *options]
         if subprocess.check_output(command, timeout=30) != (driver / filename).read_bytes():
             raise ValueError(f'{filename} differs from the encoder output')
         regs = [int(r, 0) for r in subprocess.check_output([*command, '--registers'], timeout=30).split()]
@@ -29,5 +29,7 @@ def check(program):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--qemu', help='path to qemu-aarch64 for a static AArch64 build')
     parser.add_argument('program', type=Path, help='compiled A618 fixture encoder')
-    check(parser.parse_args().program.resolve())
+    args = parser.parse_args()
+    check(args.program.resolve(), args.qemu)

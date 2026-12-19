@@ -62,6 +62,8 @@ private:
 };
 
 std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, bool zero = true);
+using ReleasePages = void (*)(void* context, void* bytes, uint64_t length);
+std::shared_ptr<Buffer> borrowBuffer(Gpu& gpu, void* bytes, uint64_t length, ReleasePages release, void* context, std::string* why);
 // the live Buffer whose memory holds GPU address ADDRESS, and *OFFSET its offset in it; nullptr when none does. An
 // argument buffer names a buffer member by the address it was encoded with (setBuffer:offset:atIndex:, or the
 // gpuAddress an application writes itself), and this is how the draw finds the Buffer to bind and keep.

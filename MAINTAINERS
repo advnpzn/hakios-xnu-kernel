@@ -180,6 +180,8 @@ F:	drivers/board/a618_render.h
 F:	drivers/board/a618_draw_data.h
 F:	drivers/board/a618_color_data.h
 F:	drivers/board/adreno_profile.h
+F:	drivers/board/adreno_queue.h
+F:	drivers/board/adreno_space.h
 F:	drivers/board/gen8_regs.h
 F:	drivers/iokit/BoardGPU.cpp
 F:	drivers/iokit/MiniIOSurface.cpp
@@ -187,11 +189,12 @@ F:	drivers/iokit/MiniIOSurface.h
 F:	drivers/iokit/MiniIOMobileFramebuffer.cpp
 F:	graphics/arcturus/
 T:	workbench/adreno_driver_test.c
+T:	workbench/a618_driver_test.c
 T:	workbench/board_test.c
 T:	graphics/arcturus/Makefile (make -C graphics/arcturus test)
 D:	Documentation/metal-glass.md
 D:	Documentation/metal-plugin.md
-K:	gpu-a660; gpu=, metal=
+K:	gpu-a660, gpu-a618; gpu=, metal=, a618_draw=
 
 HAPTICS
 F:	drivers/board/haptic.c
@@ -257,9 +260,11 @@ F:	bench
 F:	build.config.bench
 T:	workbench/loader_test.c
 T:	workbench/loader_window_test.c
+T:	workbench/loader_extra_ram_test.c
 T:	workbench/loader_download_test.c
 T:	workbench/loader_ram_test.c
 T:	workbench/loader_storage_test.c
+T:	workbench/loader_storage_metal_test.c
 T:	workbench/loader_pon_test.c
 T:	workbench/loader_dsu_test.c
 T:	workbench/loader_log_partition_test.c
@@ -425,8 +430,14 @@ F:	drivers/board/time.h
 F:	drivers/board/cache.h
 F:	drivers/iokit/GenericARMPE.cpp
 F:	drivers/iokit/MiniDrivers.h
+F:	drivers/iokit/MiniIOWatchdog.cpp
+F:	drivers/iokit/hakios_watchdog.h
+F:	kernel/overlay/libkern/c++/hakios_driverkit.h
+F:	kernel/patches/0004-mach.patch
 F:	drivers/iokit/build_date.h
 F:	Documentation/examples/
+T:	workbench/watchdog_test.c
+T:	workbench/driverkit_test.c
 T:	Documentation/examples/example_led_test.c
 D:	Documentation/writing-a-driver.md
 

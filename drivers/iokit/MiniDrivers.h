@@ -8,6 +8,7 @@
  *   MiniAppleKeyStore.cpp          AppleKeyStore: the keybag of a device without a passcode
  *   MiniIONetworkStack.cpp         IONetworkStack: what configd's interface namer waits for
  *   MiniIOReport.cpp               IOReportHub: what libIOReport reads the drivers' reports through
+ *   MiniIOWatchdog.cpp             IOWatchdog: watchdogd check-ins and a software deadline
  */
 #ifndef _IOKIT_MINIDRIVERS_H
 #define _IOKIT_MINIDRIVERS_H
@@ -21,5 +22,6 @@ void MiniIONetworkStackStart(void);
 void MiniFairPlayStart(void);
 void MiniIOHIDResourceStart(void);
 void MiniIOReportStart(void);
+void MiniIOWatchdogStart(void);
 
 #endif /* _IOKIT_MINIDRIVERS_H */

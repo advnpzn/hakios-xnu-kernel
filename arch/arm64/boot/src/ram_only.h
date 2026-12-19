@@ -1,6 +1,9 @@
-/* Part of the loader (included by loader.c): USB diagnostics with an optional bounded UFS service. */
+/* Part of the loader (included by loader.c, not compiled alone): USB diagnostics with an optional bounded UFS service. */
 #if defined(RAM_STORAGE_DATA) && (!defined(LOADER_RAM_ONLY) || !defined(RAM_STORAGE_PARTITION))
 #error The data window requires the restricted single-partition loader.
+#endif
+#if defined(RAM_STORAGE_METAL) && (!defined(RAM_STORAGE_DATA) || !defined(RAM_EXTRA_START))
+#error Metal requires the bounded UFS loader with the VM bank checks.
 #endif
 /*
  * Only for bring-up. The board and geometry come from the selected package.
@@ -47,6 +50,12 @@ static int
 ram_storage_args(const char *line)
 {
 	unsigned ufs = 0, root = 0, writes = 0, system = 0, data = 0;
+#ifdef RAM_EXTRA_START
+	unsigned gpu = 0, metal = 0, adsp = 0, sound = 0, wifi = 0;
+#ifdef RAM_STORAGE_METAL
+	unsigned gauge = 0, thermal = 0, seconds = 0, watchdog = 0, driverkit = 0, trace = 0, clients = 0, strict = 0;
+#endif
+#endif
 	if (!line) return 0;
 	while (*line) {
 		while (*line == ' ') line++;
@@ -60,6 +69,45 @@ ram_storage_args(const char *line)
 			if (!TOKEN_IS("ufs=2") || ufs++) return 0;
 		} else if (starts_with(line, "rd=")) {
 			if (!TOKEN_IS("rd=md0") || root++) return 0;
+#ifdef RAM_EXTRA_START
+		/* These profiles can use the entire low DMA pool for VM pages. */
+		} else if (starts_with(line, "gpu=")) {
+#ifdef RAM_STORAGE_METAL
+			if (!TOKEN_IS("gpu=1") || gpu++) return 0;
+		} else if (starts_with(line, "metal=")) {
+			if (!TOKEN_IS("metal=1") || metal++) return 0;
+		} else if (TOKEN_IS("metal_all=1")) {
+			if (clients++) return 0;
+		} else if (TOKEN_IS("metal_strict=1")) {
+			if (strict++) return 0;
+		} else if (starts_with(line, "battery=")) {
+			if (!TOKEN_IS("battery=2") || gauge++) return 0;
+		} else if (starts_with(line, "thermal=")) {
+			if (!TOKEN_IS("thermal=1") || thermal++) return 0;
+		} else if (starts_with(line, "loader_return_after=")) {
+			if (!TOKEN_IS("loader_return_after=360") || seconds++) return 0;
+		} else if (starts_with(line, "hakios_watchdog=")) {
+			if (!TOKEN_IS("hakios_watchdog=120") || watchdog++) return 0;
+		} else if (starts_with(line, "hakios_driverkit=")) {
+			if (!TOKEN_IS("hakios_driverkit=1") || driverkit++) return 0;
+		} else if (starts_with(line, "systrace=")) {
+			if (!TOKEN_IS("systrace=0") || trace++) return 0;
+#else
+			if (!TOKEN_IS("gpu=0") || gpu++) return 0;
+		} else if (starts_with(line, "metal=")) {
+			if (!TOKEN_IS("metal=0") || metal++) return 0;
+#endif
+		} else if (starts_with(line, "adsp=")) {
+			if (!TOKEN_IS("adsp=0") || adsp++) return 0;
+		} else if (starts_with(line, "sound=")) {
+			if (!TOKEN_IS("sound=0") || sound++) return 0;
+		} else if (starts_with(line, "wifi=")) {
+			if (!TOKEN_IS("wifi=0") || wifi++) return 0;
+		} else if (starts_with(line, "lowdma") || starts_with(line, "adreno") || starts_with(line, "arcturus") ||
+		    starts_with(line, "gpu") || starts_with(line, "metal") || starts_with(line, "sm7125_radio") ||
+		    starts_with(line, "a618_")) {
+			return 0;
+#endif
 #ifdef RAM_STORAGE_DATA
 		} else if (TOKEN_IS("ufs_write=1")) {
 			if (writes++) return 0;
@@ -75,6 +123,12 @@ ram_storage_args(const char *line)
 #undef TOKEN_IS
 		line = end;
 	}
+#ifdef RAM_EXTRA_START
+	if (!gpu || !adsp || !sound || !wifi) return 0;
+#ifdef RAM_STORAGE_METAL
+	if (!metal || !clients || !strict || !gauge || !thermal || !seconds || !watchdog || !driverkit || !trace) return 0;
+#endif
+#endif
 	return ufs && root && writes == RAM_STORAGE_WRITES &&
 	       system == RAM_STORAGE_WRITES && data == RAM_STORAGE_WRITES;
 }

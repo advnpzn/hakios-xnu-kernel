@@ -40,17 +40,20 @@ TEST(gpu_params) {
     // what the kernel answers (hakios: bsd/dev/hakios.adreno.c, hakios_gpu_parameter), written here from that source by
     // hand, so that the fake and this test are two readings of it and not one
     Rig r;
+    CHECK(r.gpu->matchesLayout());
     uint64_t v = 0;
     CHECK_EQ(r.gpu->param(kParamGpuId, &v), 0);
     CHECK_EQ(v, 0ull);                                      // "GPU_ID: none, the chip ID says it"
     CHECK_EQ(r.gpu->param(kParamChipId, &v), 0);
     CHECK_EQ(uint32_t(v), a6xx::kA618 ? 0x06010800u : 0x06030500u);
-    CHECK_EQ(v >> 32, FakeGpu::kSpeedBin);                  // ... "with the speed bin above it"
+    CHECK_EQ(v >> 32, a6xx::kA618 ? 159ull : 0x75ull);
     CHECK_EQ(r.gpu->chipId(), a6xx::kChipId);
     CHECK_EQ(r.gpu->param(kParamGmemSize, &v), 0);
     CHECK_EQ(v, 512ull * 1024);
+    CHECK_EQ(r.gpu->param(kParamGmemBase, &v), 0);
+    CHECK_EQ(v, a6xx::kA618 ? 0x100000ull : 0ull);
     CHECK_EQ(r.gpu->param(kParamMaxFreq, &v), 0);
-    CHECK_EQ(v, 550000000ull);                              // core_khz * 1000, the default clock
+    CHECK_EQ(v, a6xx::kA618 ? 267000000ull : 550000000ull);
     CHECK_EQ(r.gpu->param(kParamFaults, &v), 0);
     CHECK_EQ(v, 0ull);
     CHECK_EQ(r.gpu->param(kParamPriorities, &v), 0);
@@ -64,6 +67,32 @@ TEST(gpu_params) {
     CHECK_EQ(r.gpu->param(0x0e, &v), EINVAL);               // VA_START: "addresses are ours to give"
     CHECK_EQ(r.gpu->param(0x0f, &v), EINVAL);               // VA_SIZE
     CHECK_EQ(r.gpu->param(0x99, &v), EINVAL);
+}
+
+TEST(a_wrong_or_missing_gpu_layout_must_not_be_used) {
+    class WrongLayout : public FakeGpu {
+    public:
+        uint32_t wrong = 0;
+        bool missing = false;
+        int call(uint32_t request, void* data, size_t size) override {
+            int err = FakeGpu::call(request, data, size);
+            if (request == kGetParam && !err && static_cast<MsmParam*>(data)->param == wrong) {
+                if (missing) return EINVAL;
+                static_cast<MsmParam*>(data)->value ^= 1;
+            }
+            return err;
+        }
+    };
+    auto model = std::make_unique<WrongLayout>();
+    auto* parameters = model.get();
+    Gpu gpu(std::move(model));
+    for (auto key : {kParamGmemBase, kParamGmemSize, kParamHighestBankBit, kParamUbwcSwizzle, kParamMacrotileMode}) {
+        parameters->wrong = key;
+        for (bool missing : {false, true}) {
+            parameters->missing = missing;
+            CHECK(!gpu.matchesLayout());
+        }
+    }
 }
 
 TEST(copy_moves_the_bytes) {
@@ -291,6 +320,72 @@ TEST(gpu_bo_pool_reuses_zeros_and_cleans_up) {
     }
     // Destruction of Gpu drains the pool and frees all kernel buffers
     CHECK_EQ(fake->liveBuffers(), 0u);
+}
+
+TEST(memory_pressure_drains_idle_handles_and_preserves_live_and_imported_storage) {
+    struct Failable final : Transport {
+        FakeGpu gpu;
+        unsigned attempts = 0, closes = 0, unmaps = 0;
+        int failure = 0;
+        int call(uint32_t request, void* data, size_t size) override {
+            if (request == kGemNew) {
+                attempts++;
+                if (failure) {
+                    const int e = failure;
+                    failure = 0;
+                    memset(data, 0, size);
+                    return e;
+                }
+            }
+            if (request == kGemClose) closes++;
+            return gpu.call(request, data, size);
+        }
+        void* map(uint32_t handle, uint64_t size) override { return gpu.map(handle, size); }
+        void unmap(uint32_t handle, void* addr) override { unmaps++; gpu.unmap(handle, addr); }
+        int64_t nowNs() override { return gpu.nowNs(); }
+    };
+    auto t = std::make_unique<Failable>();
+    auto* p = t.get();
+    Gpu gpu(std::move(t));
+    gpu.setPoolEnabled(true);
+    int err = 0;
+    alignas(16384) uint8_t pages[16384] = {};
+    auto live = gpu.newBo(16384, 0, &err);
+    auto imported = gpu.hostBo(pages, sizeof(pages), &err);
+    CHECK(live && imported && imported->cpu() == pages);
+    memset(live->cpu(), 0x33, 16384);
+    auto idle = gpu.newBo(32768, 0, &err);
+    idle.reset();
+    CHECK_EQ(p->gpu.liveBuffers(), 3u);
+    gpu.setMemoryPressure(true);
+    CHECK(gpu.lowMemory());
+    CHECK_EQ(p->gpu.liveBuffers(), 2u);
+    CHECK_EQ(gpu.allocatedBytes(), 32768ull);
+    CHECK_EQ(static_cast<const uint8_t*>(live->cpu())[16383], 0x33);
+    live.reset();
+    CHECK_EQ(p->gpu.liveBuffers(), 1u);
+    gpu.setMemoryPressure(false);
+    imported.reset();
+    CHECK_EQ(p->gpu.liveBuffers(), 0u);
+    CHECK_EQ(p->unmaps, 2u);  // both owned mappings, no unmap of the caller's pointer
+    CHECK_EQ(p->closes, 3u);
+    CHECK(!gpu.newBo(UINT64_MAX, 0, &err) && err == EINVAL);
+    idle = gpu.newBo(16384, 0, &err);
+    idle.reset();
+    CHECK_EQ(p->gpu.liveBuffers(), 1u);
+    unsigned calls = p->attempts;
+    p->failure = EINVAL;
+    CHECK(!gpu.newBo(32768, 0, &err) && err == EINVAL);
+    CHECK_EQ(p->attempts, calls + 1);
+    CHECK_EQ(p->gpu.liveBuffers(), 1u);
+    p->failure = ENOMEM;
+    live = gpu.newBo(32768, 0, &err);
+    CHECK(live && !err && live->size() == 32768);
+    CHECK_EQ(p->attempts, calls + 3);
+    CHECK_EQ(p->gpu.liveBuffers(), 1u);
+    p->failure = ENOMEM;
+    CHECK(!gpu.newBo(16384, 0, &err) && err == ENOMEM);
+    CHECK_EQ(p->attempts, calls + 4);  // no idle handles, nothing to retry
 }
 
 TEST(a_bad_stream_is_a_hang_the_kernel_resets_the_gpu_for) {

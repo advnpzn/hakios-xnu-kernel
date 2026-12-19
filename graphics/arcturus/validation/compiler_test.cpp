@@ -17,16 +17,16 @@
 #include "arcturus-engine/command.hpp"
 #include "arcturus-engine/fake_gpu.hpp"
 #include "arcturus-engine/gpu.hpp"
-#include "fixtures/argbuf_res_air.hpp"
+#include <fixtures/argbuf_res_air.hpp>
 #include "arcturus-engine/arcturus_engine.h"
-#include "fixtures/fill_id_air.hpp"
-#include "fixtures/tex_copy_air.hpp"
-#include "fixtures/tex_fill_air.hpp"
-#include "fixtures/tex_size_h_air.hpp"
-#include "fixtures/tg_arg_air.hpp"
-#include "fixtures/ptr_phi_air.hpp"
-#include "fixtures/tex_sample_gid_air.hpp"
-#include "fixtures/tex_fill_h_air.hpp"
+#include <fixtures/fill_id_air.hpp>
+#include <fixtures/tex_copy_air.hpp>
+#include <fixtures/tex_fill_air.hpp>
+#include <fixtures/tex_size_h_air.hpp>
+#include <fixtures/tg_arg_air.hpp>
+#include <fixtures/ptr_phi_air.hpp>
+#include <fixtures/tex_sample_gid_air.hpp>
+#include <fixtures/tex_fill_h_air.hpp>
 #include "fixtures/tri_dbuf_fs_bc.hpp"
 #include "fixtures/tri_dwrite_fs_bc.hpp"
 #include "fixtures/tri_color_fs_air.hpp"
@@ -197,7 +197,7 @@ TEST(a_threadgroup_argument_starts_past_the_static_arrays) {
         std::printf("       (no compiler in this build: the threadgroup layout did not run)\n");
         return;
     }
-    auto k = compareWithFixture("tg_arg", kernels::tg_arg_air, "tg_arg", "l[r1.z+256]");
+    auto k = compareWithFixture("tg_arg", kernels::tg_arg_air, "tg_arg", a6xx::kA618 ? "l[r2.x+256]" : "l[r1.z+256]");
     if (k) {
         CHECK(k->hasThreadgroupArg);
         CHECK_EQ(k->threadgroupArgBase, 256u);

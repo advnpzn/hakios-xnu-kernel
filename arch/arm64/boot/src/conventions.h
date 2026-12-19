@@ -41,3 +41,25 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #ifndef PAYLOAD_MAX_SIZE
 #define PAYLOAD_MAX_SIZE    0x04000000ULL
 #endif
+
+/* Opt in only on a board with a continuous, free RAM bank across 4 GiB.
+ * Keep the USB driver's 32-bit allocations below this address at startup. */
+#ifndef USB_KEEP_BELOW
+#define USB_KEEP_BELOW      0ULL
+#endif
+#if USB_KEEP_BELOW
+#if USB_KEEP_BELOW >= 0x100000000ULL || (USB_KEEP_BELOW & (BASE_ALIGN - 1)) || \
+    (PAYLOAD_BASE < 0x100000000ULL && PAYLOAD_BASE + PAYLOAD_MAX_SIZE > USB_KEEP_BELOW)
+#error USB_KEEP_BELOW must start a block-aligned range below 4 GiB clear of the payload
+#endif
+#endif
+
+#if defined(RAM_EXTRA_START) || defined(RAM_EXTRA_END)
+#if !defined(RAM_EXTRA_START) || !defined(RAM_EXTRA_END) || !defined(RAM_STORAGE_PARTITION) || \
+    !defined(LOADER_RAM_ONLY) || defined(RAM_RADIO_STAGE) || !USB_KEEP_BELOW || \
+    RAM_EXTRA_START >= PAYLOAD_BASE || RAM_EXTRA_END > USB_KEEP_BELOW || \
+    RAM_EXTRA_END <= PAYLOAD_BASE + PAYLOAD_MAX_SIZE || \
+    ((RAM_EXTRA_START | RAM_EXTRA_END | PAYLOAD_BASE | PAYLOAD_MAX_SIZE) & (PAGE_SIZE_MAX - 1))
+#error Extra RAM needs a bounded storage-only profile with distinct banks either side of the payload
+#endif
+#endif

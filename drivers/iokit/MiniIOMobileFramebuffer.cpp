@@ -34,6 +34,7 @@
 extern "C" {
 #include <console/video_console.h>
 #include "../../bsd/dev/board/board.h"   /* (the board's table: flipping's pipe, control path and reservation) */
+#include "../../bsd/dev/board/kconfig.h"
 extern struct vc_info vinfo;            /* the boot framebuffer, as the text console knows it */
 }
 
@@ -3311,7 +3312,7 @@ publishDisplayNode(void)
  * over by both, which leaves CoreAnimation with its software renderer, as before.
  *
  * With boot-arg metal=1 the service names our Metal plug-in from the start: MetalPluginName
- * "HakiosMetal", MetalPluginClassName "HakiosMetalDevice" (components/metal/plugin/plugin/HakiosMetalCA.m, installed as
+ * "HakiosMetal", MetalPluginClassName "ArcturusDevice" (graphics/arcturus/runtime/ArcturusEngineCA.m, installed as
  * /System/Library/Extensions/HakiosMetal.bundle), and a program that asks Metal for a device gets
  * ours -- CoreAnimation in backboardd among them, which then draws the screen with the GPU. A user
  * process may also remove the two, or put them back as they were (setProperties below): removing
@@ -3340,6 +3341,30 @@ public:
 };
 
 OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+
+#if CONFIG_ADRENO_A618_SYSTEM
+/* Keep the ordinary accelerator service for software rendering. Only the
+ * bootstrap can advertise the plug-in, after the A618 and the mount are
+ * both ready, before the first Metal client starts. */
+static IOAcceleratorES *gA618Accelerator;
+extern "C" bool MiniIOMobileFramebufferEnableA618(void);
+extern "C" bool
+MiniIOMobileFramebufferEnableA618(void)
+{
+	IOAcceleratorES *accelerator = gA618Accelerator;
+	if (!accelerator || !hakios_board_has(HAKIOS_HAS_GPU_A618)) {
+		return false;
+	}
+	if (!accelerator->setProperty(kAcceleratorPluginClassNameKey, kAcceleratorPluginClassName) ||
+	    !accelerator->setProperty(kAcceleratorPluginNameKey, kAcceleratorPluginName)) {
+		accelerator->removeProperty(kAcceleratorPluginNameKey);
+		accelerator->removeProperty(kAcceleratorPluginClassNameKey);
+		return false;
+	}
+	IOLog("ArcturusEngine: Adreno 618, HakiosMetal.bundle, ArcturusDevice published\n");
+	return true;
+}
+#endif
 
 /*
  * Switch Metal's own device discovery on, from user space: IORegistryEntrySetCFProperties() with
@@ -3455,11 +3480,25 @@ publishAccelerator(IOService * provider)
 	bool hasMetal = PE_parse_boot_argn("metal", &metal, sizeof(metal)) && metal != 0;
 	bool hasArcturus = !hasMetal && PE_parse_boot_argn("arcturus", &metal, sizeof(metal)) && metal != 0;
 
-	gAcceleratorTakesProperties = hasMetal || hasArcturus;
+	bool a618 = hakios_board_has(HAKIOS_HAS_GPU_A618);
+	/* Never expose the private profile on QEMU, which has no Qualcomm GPU.
+	 * The A618 also keeps user space from re-enabling a failed device. */
+	bool a618Only = CONFIG_ADRENO_A618_SYSTEM && !CONFIG_ADRENO_A6XX;
+	gAcceleratorTakesProperties = !a618 && !a618Only && (hasMetal || hasArcturus);
 	if (accelerator != NULL && accelerator->init() && accelerator->attach(provider)) {
 		accelerator->setName("sgx");
 		accelerator->setProperty("ArcturusEngineVersion", "2.0-arcturus");
-		accelerator->setProperty("ArcturusRenderer", "Adreno 642L Tile-First");
+		if (a618) {
+			accelerator->setProperty("ArcturusRenderer", "Adreno 618");
+#if CONFIG_ADRENO_A618_SYSTEM
+			if (hasMetal && metal == 1) {
+				accelerator->retain();
+				gA618Accelerator = accelerator;
+			}
+#endif
+		} else if (hakios_board_has(HAKIOS_HAS_GPU_A660)) {
+			accelerator->setProperty("ArcturusRenderer", "Adreno 642L Tile-First");
+		}
 		/* (before registerService: whoever finds the service finds it with them) */
 		if (gAcceleratorTakesProperties) {
 			accelerator->setProperty(kAcceleratorPluginNameKey, kAcceleratorPluginName);

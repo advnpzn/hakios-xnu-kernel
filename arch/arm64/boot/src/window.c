@@ -21,6 +21,20 @@ set_result(const char *what, uint64_t a, uint64_t b)
 	format_into(last_result, sizeof(last_result), "%s %d %x", what, a, b);
 }
 
+/* Firmware can append fields to descriptors. Never walk a short or partial record. */
+static int
+valid_memory_map(uint64_t bytes, uint64_t capacity, uint64_t stride)
+{
+	return bytes && bytes <= capacity && stride >= sizeof(efi_memory_descriptor) && !(bytes % stride);
+}
+
+static int
+conventional_ram(const efi_memory_descriptor *d)
+{
+	return d->type == EfiConventionalMemory && !(d->attribute & EFI_MEMORY_RUNTIME) &&
+	       !(d->phys_start & 4095) && d->pages && d->pages <= ((~0ULL - d->phys_start) >> 12);
+}
+
 /* Every range of the firmware's memory map of 1 MB or more, and the total of each type. */
 static void
 print_memory_map(void)
@@ -29,14 +43,16 @@ print_memory_map(void)
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size, totals[16];
 	uint32_t desc_ver;
 
-	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver)) ||
+	    !valid_memory_map(map_size, sizeof(map_buf), desc_size)) {
 		print("GetMemoryMap failed\n");
 		return;
 	}
 	memset(totals, 0, sizeof(totals));
 	print("memory map (type 7 = free, 1/2 = loader, 3/4 = boot services, 5/6 = runtime, 0 = reserved):\n");
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
-		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+		efi_memory_descriptor entry, *d = &entry;
+		memcpy(d, map_buf + off, sizeof(*d));
 
 		if (d->type < 16) {
 			totals[d->type] += d->pages << 12;
@@ -56,6 +72,39 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL    /* 128 MB: the sound (64 KiB), the Wi-Fi chip's firmware, its memory and rings, the driver's buffers (124 MB from 4 MB on; 60 ran out before the first receive buffers: run wifi22) */
 static uint64_t low_dma;
 
+#ifdef RAM_EXTRA_START
+static unsigned int extra_bank_count;
+static void claim_extra_ram(uint8_t *map, uint64_t capacity);
+#endif
+
+/*
+ * Some USB drivers take a buffer at the highest address they can reach.
+ * A single page just below 4 GiB splits a free bank in two. Hold the lower
+ * part while the driver starts, then release it even on a USB error. Never
+ * move a live buffer. choose_window() still needs a fresh map and a claim.
+ */
+static int
+usb_preserve_window(uint64_t base, int (*start)(void))
+{
+	if (!base) {
+		return start();
+	}
+	uint64_t addr = base, pages = (0x100000000ULL - base) >> 12;
+	efi_status status = BS->allocate_pages(AllocateAddress, EfiLoaderData, pages, &addr);
+	if (EFI_ERROR(status)) {
+		print("usb: cannot hold %x to 4 GiB (%x), using normal buffer placement\n", base, status);
+		return start();
+	}
+	int ready = start();
+	status = BS->free_pages(addr, pages);
+	if (EFI_ERROR(status)) {
+		print("usb: release of %x to 4 GiB failed (%x), leaving it reserved\n", addr, status);
+	} else {
+		print("usb: released %x to 4 GiB after buffer allocation\n", addr);
+	}
+	return ready;
+}
+
 static int
 choose_window(const struct payload_info *pi)
 {
@@ -68,16 +117,18 @@ choose_window(const struct payload_info *pi)
 	if (win_size != 0) {
 		return 1;
 	}
-	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver)) ||
+	    !valid_memory_map(map_size, sizeof(map_buf), desc_size)) {
 		print("GetMemoryMap failed\n");
 		return 0;
 	}
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
-		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
-		if (d->type != EfiConventionalMemory) {
+		efi_memory_descriptor d;
+		memcpy(&d, map_buf + off, sizeof(d));
+		if (!conventional_ram(&d) || d.phys_start > ~0ULL - (BASE_ALIGN - 1)) {
 			continue;
 		}
-		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
+		uint64_t lo = d.phys_start, hi = d.phys_start + (d.pages << 12);
 		/* the payload sits in RAM that UEFI may consider free: stay clear of it */
 		if (lo < pay_hi && hi > pay_lo) {
 			/* (the larger of what is left below it and above it; either may be nothing, and neither sum wraps) */
@@ -90,7 +141,15 @@ choose_window(const struct payload_info *pi)
 			}
 		}
 		lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
-		hi &= ~(BASE_ALIGN - 1);
+		uint64_t end_align = BASE_ALIGN;
+#ifdef RAM_EXTRA_START
+		/* The bootstrap maps whole L2 blocks from the aligned base. The
+		 * final arm64 aperture also maps a trailing partial block as pages. */
+		if (lo == USB_KEEP_BELOW && hi > lo && hi - lo >= BASE_ALIGN) {
+			end_align = PAGE_SIZE_MAX;
+		}
+#endif
+		hi &= ~(end_align - 1);
 		if (hi > lo && hi - lo > best_size) {
 			best_base = lo;
 			best_size = hi - lo;
@@ -121,6 +180,15 @@ choose_window(const struct payload_info *pi)
 	}
 	win_base = best_base;
 	win_size = best_size;
+#ifdef RAM_EXTRA_START
+	/* UEFI handles storage. The optional A618 uses SMMU mappings and a
+	 * separate PAS reservation. Neither uses the radio/audio DMA pool.
+	 * Do not expose a claimed bank as a DMA pool. */
+	claim_extra_ram(map_buf, sizeof(map_buf));
+	if (extra_bank_count) {
+		return 1;
+	}
+#endif
 	/*
 	 * Memory below 4 GB for devices that take only 32-bit addresses (the audio DSP's buffers): every
 	 * page of the kernel's window is above. Once, kept for the kernel (UEFI stays alive), and handed to

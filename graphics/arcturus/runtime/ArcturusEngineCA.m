@@ -578,6 +578,7 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 @interface ArcturusDevice : _MTLDevice {
 	io_service_t _acceleratorService;        /* the IOAcceleratorES service Metal handed us */
 	arcturus_engine_device *_gpu;               /* arcturus-engine's device: the kernel's HakiosGPU client */
+	dispatch_source_t _pressure;
 	struct MTLTargetDeviceArch _target;      /* answered by pointer: see -targetDeviceInfo */
 	char _targetName[96];                    /* the bytes _target.name points at, inside the object */
 	id _architecture;                        /* iOS 26 and later: -targetDeviceArchitecture's object, made once */
@@ -586,18 +587,18 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 - (arcturus_engine_device *)hakiosDevice;
 @end
 
+static void hm_pressure(arcturus_engine_device *gpu, bool low);
+static void hm_memoryless_drain(arcturus_engine_device *gpu);
+
 @interface ArcturusBuffer : _MTLResource {
 	ArcturusDevice *_device;
 	arcturus_engine_buffer *_buffer;
-	/* a no-copy buffer's own pages and the block Metal promises to call when the buffer goes (see
-	 * -newBufferWithBytesNoCopy:...) */
-	void (^_deallocator)(void *, NSUInteger);
-	void *_callerBytes;
-	NSUInteger _callerLength;
+	BOOL _borrowed;     /* original, cached CPU mapping, wired by BoardGPU */
 }
 - (instancetype)initWithHakiosDevice:(ArcturusDevice *)device length:(NSUInteger)length;
 - (instancetype)initWithHakiosDevice:(ArcturusDevice *)device length:(NSUInteger)length zero:(BOOL)zero;
-- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;
+- (instancetype)initWithHakiosDevice:(ArcturusDevice *)device pages:(void *)bytes length:(NSUInteger)length
+			 deallocator:(void (^)(void *, NSUInteger))deallocator;
 - (arcturus_engine_buffer *)hakiosBuffer;
 - (void *)contents;
 @end
@@ -2263,6 +2264,11 @@ HM_REFUSES_OUT_LOUD
 static BOOL
 hm_strict(void)
 {
+#ifdef ARCTURUS_ENGINE_IOKIT_ONLY
+	/* A refused draw, dispatch or copy must fail the command buffer.
+	 * Never report success for a frame with missing commands. */
+	return YES;
+#else
 	static int strict = -1;
 	const char *env = getenv("ARCTURUS_ENGINE_STRICT");
 
@@ -2276,8 +2282,22 @@ hm_strict(void)
 		strict = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_strict") != NULL;
 	}
 	return strict != 0;
+#endif
 }
 
+#ifdef HM_STOCK_QUARTZCORE
+/* The 27.2 restore contains its own AIR functions. Keep their actual
+ * colour transforms and specializations, including edr_scale. */
+static NSData *
+hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
+{
+	(void)pipeline;
+	(void)vertex;
+	SEL bitcode = sel_getUid("bitcodeData");
+	if (![function respondsToSelector:bitcode]) return nil;
+	return ((NSData *(*)(id, SEL))objc_msgSend)(function, bitcode);
+}
+#else
 /*
  * CoreAnimation's shaders, chosen (hakios): this image is the iPhone X's, whose QuartzCore carries no default.metallib
  * of its functions -- only default.pipelinelib, a library of pipelines precompiled for Apple's GPU. Its "functions"
@@ -2593,6 +2613,7 @@ hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 	}
 	return variant != nil ? variant : own;
 }
+#endif
 
 static void
 hm_dump_function(const char *label, id function, const char *key, const arcturus_engine_constant *constants, unsigned count)
@@ -2771,6 +2792,7 @@ hm_functions_encode_from_metadata(void)
 	});
 }
 
+#ifndef HM_STOCK_QUARTZCORE
 /*
  * Functions CoreAnimation of iOS 16.5 asks its library for that the library given it (QuartzCore-default.metallib:
  * this image's uber shaders and a later CoreAnimation's other functions) does not have under that name, each answered
@@ -2850,6 +2872,7 @@ hm_library_stand_ins(void)
 			method_setImplementation(b, (IMP)hm_fn_constants);
 	});
 }
+#endif
 
 /*
  * (hakios) boot-arg ca_prof=US, the window server: every US microseconds every thread of the process is looked at
@@ -3336,7 +3359,15 @@ hm_shared_cache_parent(const char *dir)
 			return nil;     /* (not released: before -init, _MTLDevice's -dealloc reads what -init never set) */
 		}
 	}
+#ifndef HM_STOCK_QUARTZCORE
 	hm_library_stand_ins();
+#endif
+#ifdef ARCTURUS_ENGINE_IOKIT_ONLY
+	if (!arcturus_engine_has_compiler()) {
+		hm_print("no device: the AIR compiler is unavailable\n");
+		return nil;
+	}
+#endif
 	ca_prof_start();
 	/* (hakios) the window server's compiled stages kept on disk (arcturus-engine: compileStage's cache), so that a
 	 * CoreAnimation shader compiled once is not compiled again by the next window server; and no listings.
@@ -3414,9 +3445,32 @@ hm_shared_cache_parent(const char *dir)
 		[self release];
 		return nil;
 	}
+	/* Capture only the engine handle. The cancellation handler owns its final close, so a
+	 * notification in flight cannot reach a freed device or keep the Objective-C device alive. */
+	arcturus_engine_device *gpu = _gpu;
+	dispatch_source_t pressure = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+	    DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+	    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+	if (pressure) {
+		_pressure = pressure;
+		dispatch_source_set_event_handler(pressure, ^{
+			unsigned long state = dispatch_source_get_data(pressure);
+			hm_pressure(gpu, (state & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0);
+		});
+		dispatch_source_set_cancel_handler(pressure, ^{
+			hm_memoryless_drain(gpu);
+			arcturus_engine_close(gpu);
+		});
+		dispatch_resume(pressure);
+	}
 	/* Without this the device inherits _MTLDevice's own name, "Apple GPU": true of the code, false of the hardware.
 	 * The chip id is asked of the kernel (arcturus-engine reads it off the GPU's parameters), not written down. */
-	_name = [[NSString alloc] initWithFormat:@"Adreno 642L (Arcturus Engine 2.0, chip %#llx)", (unsigned long long)arcturus_engine_gpu_id(_gpu)];
+#if defined(ARCTURUS_ENGINE_A618)
+	NSString *model = @"Adreno 618";
+#else
+	NSString *model = @"Adreno 642L";
+#endif
+	_name = [[NSString alloc] initWithFormat:@"%@ (Arcturus Engine 2.0, chip %#llx)", model, (unsigned long long)arcturus_engine_gpu_id(_gpu)];
 	/* The struct -targetDeviceInfo answers by pointer, filled once here where nobody can have asked yet: the name
 	 * with its spaces removed is Apple's own rule for a device that does not answer, and the bytes are copied into
 	 * the object because the pointer is handed out for as long as the device lives. */
@@ -3436,7 +3490,11 @@ hm_shared_cache_parent(const char *dir)
 
 - (void)dealloc
 {
-	if (_gpu != NULL) {
+	if (_pressure) {
+		dispatch_source_cancel(_pressure);
+		dispatch_release(_pressure);
+	} else if (_gpu != NULL) {
+		hm_memoryless_drain(_gpu);
 		arcturus_engine_close(_gpu);
 	}
 	if (_acceleratorService != IO_OBJECT_NULL) {
@@ -3448,6 +3506,12 @@ hm_shared_cache_parent(const char *dir)
 }
 
 - (arcturus_engine_device *)hakiosDevice { return _gpu; }
+
+#if defined(ARCTURUS_ENGINE_A618)
+/* QuartzCore ships additional tile kernels with imageblock inputs. This
+ * renderer has no Apple imageblock implementation, even in GMEM mode. */
+- (BOOL)supportsTileShaders { return NO; }
+#endif
 
 /* The profile is what -[_MTLDevice initLimits] switches on: measured on the phone, 0, 1 and 4 to 9 fill the limits
  * table and 2, 3 and 10 to 12 abort inside Apple on _limits.maxColorAttachments > 0. 0 claims only Apple1 and Common1
@@ -3514,8 +3578,7 @@ hm_shared_cache_parent(const char *dir)
 	return tier2 ? MTLArgumentBuffersTier2 : MTLArgumentBuffersTier1;
 }
 
-/* Not measured: nothing has asked the kernel what one allocation may be. It only has to be non-zero for initLimits
- * to accept it; a buffer longer than the kernel gives is refused at -newBufferWithLength:options:, with the reason. */
+/* Per MTLBuffer, independent of the amount of shared memory in the machine. */
 - (uint64_t)maxBufferLength { return 256ULL << 20; }
 
 /* profile 0's own maxVertexAmplificationCount is 1 */
@@ -3783,6 +3846,7 @@ hm_print_callers(const char *what)
 - (id)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
 {
 	HM_MAIN_TIMED("newBufferWithLength");
+	if (length > [self maxBufferLength]) return nil;
 	if ((options & MTLResourceStorageModeMask) == MTLResourceStorageModePrivate) {
 		HM_ONCE("a buffer was asked for with private storage; every buffer here is shared memory, and that is what "
 			"is given (the GPU reads the same pages the processor maps)\n");
@@ -3793,6 +3857,7 @@ hm_print_callers(const char *what)
 - (id)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options
 {
 	HM_MAIN_TIMED("newBufferWithBytes");
+	if (length > [self maxBufferLength] || (length && !bytes)) return nil;
 	if ((options & MTLResourceStorageModeMask) == MTLResourceStorageModePrivate) {
 		HM_ONCE("a buffer was asked for with private storage; every buffer here is shared memory, and that is what "
 			"is given (the GPU reads the same pages the processor maps)\n");
@@ -3805,23 +3870,13 @@ hm_print_callers(const char *what)
 	return buffer;
 }
 
-/* The GPU's memory is the kernel's allocation and nothing else: an application's own pages cannot be handed to it as
- * they are. So the bytes are copied into GPU memory as the buffer is made, and the deallocator is kept and called when
- * the buffer goes, as Metal promises. What the copy loses is the sharing: a write by the GPU is not seen in the caller's
- * pages, nor a later write by the caller in the GPU's. QuartzCore's one caller (CA::OGL::MetalContext::
- * copy_image_to_texture) wraps a decoded image to blit it into a texture at once, which loses neither; refusing it had
- * left those textures as whatever memory they were given. */
+/* Preserve CPU pointer identity. The driver maps the caller's pages into the SMMU until the last use.
+ * A failed import must leave ownership with the caller. */
 - (id)newBufferWithBytesNoCopy:(void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options
 		   deallocator:(void (^)(void *, NSUInteger))deallocator
 {
-	ArcturusBuffer *buffer = [self newBufferWithBytes:bytes length:length options:options];
-
-	HM_ONCE("a no-copy buffer was asked for; its bytes are copied into GPU memory, so neither side sees the other's later "
-		"writes\n");
-	if (buffer != nil && deallocator != nil) {
-		[buffer hakiosSetDeallocator:deallocator bytes:bytes length:length];
-	}
-	return buffer;
+	if (length > [self maxBufferLength] || (options & MTLResourceStorageModeMask) != MTLResourceStorageModeShared) return nil;
+	return [[ArcturusBuffer alloc] initWithHakiosDevice:self pages:bytes length:length deallocator:deallocator];
 }
 
 /* the layout of a texture's bytes as -newTextureWithBytesNoCopy: here reads them (ArcturusTextureLayout says what) */
@@ -3841,7 +3896,7 @@ hm_print_callers(const char *what)
 }
 
 /* A texture over the caller's bytes (QuartzCore's, for an image it already holds in memory): copied into a texture of
- * the GPU's own, as a no-copy buffer is, with the rows LENGTH / height bytes apart -- the one layout the call can mean
+ * the GPU's own, with the rows LENGTH / height bytes apart -- the one layout the call can mean
  * without a bytesPerRow of its own. The caller's bytes are handed back to its deallocator when the texture goes. */
 - (id)newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)descriptor
 		   deallocator:(void (^)(void *, NSUInteger))deallocator
@@ -4969,6 +5024,7 @@ struct hm_memoryless {
 	unsigned type, format, width, height, levels;
 	MTLTextureUsage usage;
 	uint64_t bytes, given;          /* its size, and when it was given up (a count): the oldest makes way */
+	arcturus_engine_device *gpu;
 };
 static uint64_t hm_memoryless_gives;
 static struct hm_memoryless hm_memoryless_kept[HM_MEMORYLESS_SLOTS];
@@ -4993,16 +5049,36 @@ hm_memoryless_size(unsigned format, unsigned width, unsigned height, unsigned le
 	return total;
 }
 
+static void
+hm_memoryless_drain(arcturus_engine_device *gpu)
+{
+	arcturus_engine_texture *out[HM_MEMORYLESS_SLOTS];
+	unsigned count = 0;
+
+	pthread_mutex_lock(&hm_memoryless_lock);
+	for (unsigned i = 0; i < HM_MEMORYLESS_SLOTS; i++) {
+		struct hm_memoryless *k = &hm_memoryless_kept[i];
+		if (k->texture && k->gpu == gpu) {
+			out[count++] = k->texture;
+			hm_memoryless_bytes -= k->bytes;
+			k->texture = NULL;
+		}
+	}
+	pthread_mutex_unlock(&hm_memoryless_lock);
+	for (unsigned i = 0; i < count; i++) arcturus_engine_texture_free(out[i]);
+}
+
 /* a kept texture of this shape, the caller's now; NULL when there is none */
 static arcturus_engine_texture *
-hm_memoryless_take(unsigned type, unsigned format, unsigned width, unsigned height, unsigned levels, MTLTextureUsage usage)
+hm_memoryless_take(arcturus_engine_device *gpu, unsigned type, unsigned format, unsigned width, unsigned height,
+		   unsigned levels, MTLTextureUsage usage)
 {
 	arcturus_engine_texture *t = NULL;
 
 	pthread_mutex_lock(&hm_memoryless_lock);
 	for (unsigned i = 0; i < HM_MEMORYLESS_SLOTS; i++) {
 		struct hm_memoryless *k = &hm_memoryless_kept[i];
-		if (k->texture != NULL && k->type == type && k->format == format && k->width == width && k->height == height &&
+		if (k->texture != NULL && k->gpu == gpu && k->type == type && k->format == format && k->width == width && k->height == height &&
 		    k->levels == levels && k->usage == usage) {
 			t = k->texture;
 			hm_memoryless_bytes -= k->bytes;
@@ -5019,7 +5095,7 @@ hm_memoryless_take(unsigned type, unsigned format, unsigned width, unsigned heig
 /* T, of that shape, kept for the next memoryless texture like it, the ones kept longest freed to make room (the lock
  * screen's shapes are not asked for again on the home screen, and kept they took the room of the home screen's) */
 static void
-hm_memoryless_give(arcturus_engine_texture *t, unsigned type, unsigned format, unsigned width, unsigned height, unsigned levels,
+hm_memoryless_give(arcturus_engine_device *gpu, arcturus_engine_texture *t, unsigned type, unsigned format, unsigned width, unsigned height, unsigned levels,
 		   MTLTextureUsage usage)
 {
 	const uint64_t bytes = hm_memoryless_size(format, width, height, levels);
@@ -5027,7 +5103,7 @@ hm_memoryless_give(arcturus_engine_texture *t, unsigned type, unsigned format, u
 	unsigned outs = 0;
 
 	pthread_mutex_lock(&hm_memoryless_lock);
-	while (bytes != 0 && bytes <= HM_MEMORYLESS_KEEP) {
+	while (bytes != 0 && bytes <= HM_MEMORYLESS_KEEP && !arcturus_engine_device_low_memory(gpu)) {
 		struct hm_memoryless *free_slot = NULL, *oldest = NULL;
 		for (unsigned i = 0; i < HM_MEMORYLESS_SLOTS; i++) {
 			struct hm_memoryless *k = &hm_memoryless_kept[i];
@@ -5038,7 +5114,7 @@ hm_memoryless_give(arcturus_engine_texture *t, unsigned type, unsigned format, u
 			}
 		}
 		if (free_slot != NULL && hm_memoryless_bytes + bytes <= HM_MEMORYLESS_KEEP) {
-			*free_slot = (struct hm_memoryless){ t, type, format, width, height, levels, usage, bytes, ++hm_memoryless_gives };
+			*free_slot = (struct hm_memoryless){ t, type, format, width, height, levels, usage, bytes, ++hm_memoryless_gives, gpu };
 			hm_memoryless_bytes += bytes;
 			t = NULL;
 			break;
@@ -5244,7 +5320,7 @@ hm_memoryless_give(arcturus_engine_texture *t, unsigned type, unsigned format, u
 	} else {
 		texture = NULL;
 		if (memoryless) {
-			texture = hm_memoryless_take(shape[0], shape[1], shape[2], shape[3], shape[4], usage);
+			texture = hm_memoryless_take(_gpu, shape[0], shape[1], shape[2], shape[3], shape[4], usage);
 		}
 		if (texture == NULL) {
 			texture = arcturus_engine_texture_new_levels(_gpu, (unsigned)[descriptor textureType], (unsigned)[descriptor pixelFormat],
@@ -5726,6 +5802,14 @@ hm_refuse_sampler(NSString *why)
  * The buffer: arcturus-engine's GPU memory with its CPU mapping
  * ============================================================================================================ */
 
+static void
+hm_release_pages(void *context, void *bytes, uint64_t length)
+{
+	void (^deallocator)(void *, NSUInteger) = context;
+	deallocator(bytes, length);
+	Block_release(deallocator);
+}
+
 @implementation ArcturusBuffer
 
 /* Conformance is a static property of the class and callers test it (MPS tests the command buffer's before anything
@@ -5758,24 +5842,31 @@ HM_REFUSES_OUT_LOUD
 	return self;
 }
 
+- (instancetype)initWithHakiosDevice:(ArcturusDevice *)device pages:(void *)bytes length:(NSUInteger)length
+			 deallocator:(void (^)(void *, NSUInteger))deallocator
+{
+	self = [super init];
+	if (self == nil) return nil;
+	void (^done)(void *, NSUInteger) = deallocator ? Block_copy(deallocator) : nil;
+	_buffer = arcturus_engine_buffer_no_copy([device hakiosDevice], bytes, length, done ? hm_release_pages : NULL, done);
+	if (!_buffer) {
+		if (done) Block_release(done);
+		hm_print("refused: a no-copy buffer: %s\n", arcturus_engine_error());
+		[self release];
+		return nil;
+	}
+	_device = [device retain];
+	_borrowed = YES;
+	return self;
+}
+
 - (void)dealloc
 {
 	if (_buffer != NULL) {
 		arcturus_engine_buffer_free(_buffer);   /* a command buffer still using it keeps its own reference */
 	}
-	if (_deallocator != nil) {
-		_deallocator(_callerBytes, _callerLength);
-		[_deallocator release];
-	}
 	[_device release];
 	[super dealloc];
-}
-
-- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length
-{
-	_deallocator = [deallocator copy];
-	_callerBytes = bytes;
-	_callerLength = length;
 }
 
 - (arcturus_engine_buffer *)hakiosBuffer { return _buffer; }
@@ -5786,14 +5877,13 @@ HM_REFUSES_OUT_LOUD
 - (NSUInteger)allocatedSize { return [self length]; }
 - (id)device                { return _device; }
 
-/* The memory is write-combined and the GPU reads it through no cache of the processor's, so there is nothing to push
- * out: a no-op that is the truth about this memory, not an omission (and the method is macOS-only in any case). */
+/* BoardGPU flushes the caller's cached pages on every submission that references them. */
 - (void)didModifyRange:(NSRange)range { (void)range; }
 
 /* what was asked for does not change what was given: one kind of memory, described as what it is */
 - (MTLStorageMode)storageMode               { return MTLStorageModeShared; }
-- (MTLCPUCacheMode)cpuCacheMode             { return MTLCPUCacheModeWriteCombined; }
-- (MTLResourceOptions)resourceOptions       { return MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined; }
+- (MTLCPUCacheMode)cpuCacheMode             { return _borrowed ? MTLCPUCacheModeDefaultCache : MTLCPUCacheModeWriteCombined; }
+- (MTLResourceOptions)resourceOptions       { return MTLResourceStorageModeShared | (_borrowed ? 0 : MTLResourceCPUCacheModeWriteCombined); }
 - (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeDefault; }
 - (id)heap                                  { return nil; }   /* every buffer is its own allocation; nil is Metal's answer for that */
 - (NSUInteger)heapOffset                    { return 0; }
@@ -5930,7 +6020,7 @@ HM_REFUSES_OUT_LOUD
 - (void)dealloc
 {
 	if (_texture != NULL && _parent == nil && _poolable && _iosurface == NULL) {
-		hm_memoryless_give(_texture, _shape[0], _shape[1], _shape[2], _shape[3], _shape[4], _usage);
+		hm_memoryless_give([_device hakiosDevice], _texture, _shape[0], _shape[1], _shape[2], _shape[3], _shape[4], _usage);
 	} else if (_texture != NULL && (_parent == nil || _ownsView)) {
 		arcturus_engine_texture_free(_texture);   /* a command buffer still using it keeps its memory */
 	}
@@ -6872,6 +6962,19 @@ HM_REFUSES_OUT_LOUD
 static pthread_mutex_t hm_arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableArray *hm_arena_pool;
 
+static void
+hm_pressure(arcturus_engine_device *gpu, bool low)
+{
+	arcturus_engine_device_memory_pressure(gpu, low);
+	if (!low) return;
+	hm_memoryless_drain(gpu);
+	pthread_mutex_lock(&hm_arena_lock);
+	NSMutableArray *idle = hm_arena_pool;
+	hm_arena_pool = nil;
+	pthread_mutex_unlock(&hm_arena_lock);
+	[idle release];
+}
+
 /* an arena, retained: the pool's or a new one */
 static ArcturusBuffer *
 hm_arena_take(id<MTLDevice> device)
@@ -6879,9 +6982,12 @@ hm_arena_take(id<MTLDevice> device)
 	ArcturusBuffer *arena = nil;
 
 	pthread_mutex_lock(&hm_arena_lock);
-	if ([hm_arena_pool count] != 0) {
-		arena = [[hm_arena_pool lastObject] retain];
-		[hm_arena_pool removeLastObject];
+	for (NSUInteger i = [hm_arena_pool count]; i > 0; i--) {
+		ArcturusBuffer *candidate = [hm_arena_pool objectAtIndex:i - 1];
+		if ([(id<MTLBuffer>)candidate device] != device) continue;
+		arena = [candidate retain];
+		[hm_arena_pool removeObjectAtIndex:i - 1];
+		break;
 	}
 	pthread_mutex_unlock(&hm_arena_lock);
 	return arena != nil ? arena : [device newBufferWithLength:HM_ARENA_BYTES options:0];
@@ -6893,7 +6999,10 @@ hm_arenas_give(NSArray *arenas)
 	pthread_mutex_lock(&hm_arena_lock);
 	if (hm_arena_pool == nil) hm_arena_pool = [[NSMutableArray alloc] init];
 	for (ArcturusBuffer *arena in arenas) {
-		if ([hm_arena_pool count] < HM_ARENA_POOL) [hm_arena_pool addObject:arena];
+		if ([hm_arena_pool count] < HM_ARENA_POOL &&
+		    !arcturus_engine_device_low_memory([(ArcturusDevice *)[(id<MTLBuffer>)arena device] hakiosDevice])) {
+			[hm_arena_pool addObject:arena];
+		}
 	}
 	pthread_mutex_unlock(&hm_arena_lock);
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The gram product works with the standard board readers. No private package is needed."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import struct
 import subprocess
 import sys
@@ -17,9 +19,14 @@ sys.path.insert(0, str(HERE))
 
 import build  # noqa: E402
 import configure  # noqa: E402
+import metal  # noqa: E402
+import qemu_gram  # noqa: E402
 import radio  # noqa: E402
 import storage  # noqa: E402
 import volumes  # noqa: E402
+
+sys.path.insert(0, str(ROOT / 'tools/apfs'))
+import mkapfs  # noqa: E402
 
 
 class Gram(unittest.TestCase):
@@ -60,15 +67,30 @@ class Gram(unittest.TestCase):
                 self.assertIn('-DRAM_SELECTION=' + name, build.loader_flags(profile))
                 args = build.boot_line(self.board, stage).split()
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
+                self.assertIn('systrace=0', args)
+                darwin = stage in configure.DARWIN_STAGES
+                gpu = stage == configure.METAL_STAGE
+                self.assertEqual('-v' in args, not darwin)
+                services = {a for a in args if a.startswith(('hakios_watchdog=', 'hakios_driverkit='))}
+                self.assertEqual(services, {'hakios_watchdog=120', 'hakios_driverkit=1'} if darwin else set())
                 count = {'bench2': 2, 'bench7': 7, 'storage': 7}.get(stage, 1)
                 if stage in (*configure.GPU_STAGES, *configure.RADIO_STAGES, *configure.DISK_STAGES):
                     count = 7
                 seconds = 50 if stage == 'touch_live' or stage in configure.GPU_STAGES else 14
                 flags = build.loader_flags(profile)
+                self.assertEqual('-DRAM_STORAGE_METAL=1' in flags, gpu)
+                self.assertEqual('metal.config' in build.environment(profile, self.out)['KCONFIG_FRAGMENTS'], gpu)
+                self.assertIn('metal=1' if gpu else 'metal=0', args)
+                self.assertEqual({a for a in args if a.startswith('metal_')},
+                                 {'metal_all=1', 'metal_strict=1'} if gpu else set())
+                self.assertIn('-DUSB_KEEP_BELOW=0xc0000000ULL', flags.split())
+                boot = build.PRODUCT['boot']
+                self.assertLessEqual(int(boot['payload_base'], 0) + int(boot['payload_size'], 0),
+                                     int(boot['usb_keep_below'], 0))
                 if stage == 'storage':
                     seconds = 30
                 if stage in configure.DISK_STAGES:
-                    seconds = 360 if stage == 'darwin' else 45
+                    seconds = 360 if darwin else 45
                     self.assertIn('-DRAM_STORAGE_DATA=3145728', flags)
                     self.assertTrue({'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1'} <= set(args))
                 else:
@@ -76,6 +98,10 @@ class Gram(unittest.TestCase):
                     self.assertFalse(any(a.startswith(('ufs_write=', 'root_apfs=', 'var_apfs=')) for a in args))
                 access = stage in configure.STORAGE_STAGES
                 self.assertEqual('-DRAM_STORAGE_PARTITION=userdata' in flags, access)
+                self.assertEqual('-DRAM_EXTRA_START=0xa1800000ULL' in flags, access)
+                self.assertEqual('-DRAM_EXTRA_END=0xbcc00000ULL' in flags, access)
+                if access:
+                    self.assertTrue({'wifi=0', 'adsp=0', 'sound=0', f'gpu={int(gpu)}'} <= set(args))
                 if stage in configure.RADIO_STAGES:
                     level, seconds = configure.RADIO_STAGES[stage]
                     self.assertIn(f'sm7125_radio={level}', args)
@@ -89,7 +115,7 @@ class Gram(unittest.TestCase):
                 else:
                     self.assertFalse(any(a.startswith('a618_draw=') for a in args))
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
-                                 ('ufs=2' if access else 'ufs=0'), 'cpufreq=0', 'wifi=0', 'gpu=0',
+                                 ('ufs=2' if access else 'ufs=0'), 'cpufreq=0', 'wifi=0', f'gpu={int(gpu)}',
                                  f'loader_return_after={seconds}'} <= set(args))
                 self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
                 if stage in configure.LOCAL_STAGES or stage == 'therm':
@@ -159,11 +185,73 @@ class Gram(unittest.TestCase):
         (self.out / 'a618_gmu.bin').write_bytes(bytes(32768))
         (self.out / 'unrelated.img').write_bytes(bytes(8))
         self.assertEqual(set(build.gpu_firmware(self.out, 8192)), set(build.GPU_FILES))
+        sqe = self.out / 'a630_sqe.fw'
+        sqe.unlink()
+        sqe.symlink_to('unrelated.img')
+        with self.assertRaisesRegex(ValueError, 'linked'):
+            build.gpu_firmware(self.out, 8192)
+        sqe.unlink()
+        sqe.write_bytes(bytes(8))
         with self.assertRaises(ValueError):
             build.gpu_firmware(self.out, 512)
         (self.out / 'a615_zap.b01').write_bytes(bytes(4))
         with self.assertRaises(ValueError):
             build.gpu_firmware(self.out, 8192)
+
+    def test_metal_requires_unmodified_extension_directory_and_air(self):
+        ext = self.out / 'rootfs/System/Library/Extensions'
+        ext.mkdir(parents=True)
+        shader = ext.parent / 'Frameworks/QuartzCore.framework/default.metallib'
+        shader.parent.mkdir(parents=True)
+        data = bytearray(88)
+        struct.pack_into('<4s12xQ', data, 0, b'MTLB', len(data))
+        fat = struct.pack('>7I', 0xcafebabe, 1, 0x01000017, 0, 28, len(data), 0) + data
+        for content in (data, fat):
+            shader.write_bytes(content)
+            self.assertEqual(metal.preflight(self.out), content)
+        cover = ext / 'HakiosMetal.bundle'
+        cover.symlink_to('absent')
+        with self.assertRaisesRegex(ValueError, 'cover'):
+            metal.preflight(self.out)
+        cover.unlink()
+        for bad in (b'', data[:-1], fat[:7], fat[:-1], fat[:8] + bytes(4) + fat[12:],
+                    fat[:16] + bytes(4) + fat[20:], fat[:-88] + bytes(88)):
+            shader.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                metal.preflight(self.out)
+
+    def test_metal_bundle_and_crcs(self):
+        plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
+        # A structural fixture without executable code, never installed.
+        markers = (b'Adreno 618\0_OBJC_CLASS_$_ArcturusDevice\0_IOServiceOpen\0_arcturus_engine_open\0'
+                   b'_air_to_nir\0_ir3_compiler_create\0' + b'f' * 24 + b'-a618\0')
+        binary = (struct.pack('<8I', 0xfeedfacf, 0x0100000c, 0x80000002, 8, 3, 56, 0, 0) +
+                  struct.pack('<6I', 0x32, 24, 2, 0x100000, 0x100500, 0) +
+                  struct.pack('<8I', 0x80000034, 16, 88, 8, 0x1d, 16, 96, 8) + bytes(16) + markers)
+        xml = plist.read_bytes()
+        metal.check_bundle(binary, xml)
+        for bad in (binary[:32], binary[:-1], binary + b'FakeGpu', binary.replace(b'618', b'635')):
+            with self.assertRaises(ValueError):
+                metal.check_bundle(bad, xml)
+        for at, value in ((8, 2), (12, 6), (16, 7), (36, 1), (40, 7), (56, 0), (72, 0x80000034), (80, 1)):
+            bad = bytearray(binary)
+            struct.pack_into('<I', bad, at, value)
+            with self.assertRaises(ValueError):
+                metal.check_bundle(bad, xml)
+        with self.assertRaises(ValueError):
+            metal.check_bundle(binary, xml.replace(b'ArcturusDevice', b'Unknown'))
+        (self.out / 'ArcturusEngine').write_bytes(binary)
+        (self.out / 'stock-files').write_bytes(bytes(56))
+        (self.out / 'stock-apps').write_bytes(b'a.app\n')
+        (self.out / 'var.skel').write_bytes(b'd\t755\t0\t0\t/private/var/db\n')
+        firmware = {name: b'data' for name in build.GPU_FILES}
+        report = metal.stage(self.out, firmware, plist, b'shaders')
+        self.assertEqual(len(report['sha256']), 8)
+        self.assertEqual(report['chip'], '0x06010800')
+        records = (self.out / 'stock-files').read_bytes()
+        self.assertEqual(records, bytes(56) + b''.join(struct.pack('<II', len(v), zlib.crc32(v))
+                                                       for v in (binary, xml, b'shaders')))
+        self.assertIn(b'd\t1777\t0\t0\t/private/var/db/arcturus-engine-cache\n', (self.out / 'var.skel').read_bytes())
 
     def test_firmware_size_and_complement(self):
         data = bytearray(400)
@@ -235,6 +323,11 @@ class Gram(unittest.TestCase):
 class Storage(unittest.TestCase):
     """Synthetic GPT and APFS records. No phone IDs, UEFI or IPSW required."""
 
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name).resolve()
+
     @staticmethod
     def gpt(entries=None):
         entries = entries or [('recovery', 100, 199), ('super', 200, 399), ('userdata', 400, 5000000)]
@@ -288,6 +381,122 @@ class Storage(unittest.TestCase):
         c = 0xffffffff - (a + b) % 0xffffffff
         struct.pack_into('<II', block, 0, c, 0xffffffff - (a + c) % 0xffffffff)
         return block
+
+    def test_system_libraries_are_staged_without_modifying_restore(self):
+        lib = self.out / 'cryptex/os/usr/lib'
+        dest = self.out / 'rootfs/usr/lib'
+        system = self.out / 'rootfs/System'
+        for d in (dest, lib, system / 'Cryptexes'):
+            d.mkdir(parents=True)
+        for name, target in volumes.CRYPTEX_LINKS.items():
+            (system / 'Cryptexes' / name).symlink_to(target.decode())
+        for name in volumes.OS_LIBRARIES:
+            (lib / name).write_bytes(name.encode())
+        for name, target in volumes.OS_LINKS.items():
+            (lib / name).symlink_to(target)
+        (lib / 'unexpected.dylib').write_bytes(b'extra')
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        volumes.system_libraries(self.out, root, mkapfs)
+        entries = root.children['usr'].children['lib'].children
+        self.assertEqual(set(entries), set(volumes.OS_LIBRARIES) | set(volumes.OS_LINKS))
+        self.assertFalse(list(dest.iterdir()))
+        for name in entries:
+            self.assertEqual(entries[name].target, ('/System/Cryptexes/OS/usr/lib/' + name).encode())
+        self.assertFalse((system / 'Volumes').exists())
+        links = root.children['System'].children['Volumes'].children
+        self.assertEqual({k: v.target for k, v in links.items()}, volumes.VOLUME_LINKS)
+        for role in (-1, 65536):
+            with self.assertRaisesRegex(ValueError, 'volume role'):
+                mkapfs.Volume(0, 'System', root, False, 0, role=role)
+        volume = mkapfs.Volume(0, 'System', root, False, 0, role=volumes.SYSTEM_ROLE)
+        container = mkapfs.Container([volume], 512, 'test gram')
+        container.layout()
+        packed = self.out / 'System.apfs'
+        container.write(str(packed))
+        self.assertEqual(struct.unpack_from('<H', packed.read_bytes(), volume.sb_bno * 4096 + 0x3c4), (1,))
+        existing = dest / storage.TRAMPOLINES[0]
+        existing.write_bytes(b'conflict')
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        with self.assertRaisesRegex(ValueError, 'conflicting System link'):
+            volumes.system_libraries(self.out, root, mkapfs)
+        self.assertEqual(existing.read_bytes(), b'conflict')
+        existing.unlink()
+        root = mkapfs.read_tree(str(self.out / 'rootfs'))
+        bad_link = lib / 'libstdc++.6.dylib'
+        bad_link.unlink()
+        bad_link.symlink_to('../../outside')
+        with self.assertRaisesRegex(ValueError, 'unexpected link'):
+            volumes.system_libraries(self.out, root, mkapfs)
+        fake = lib / storage.TRAMPOLINES[0]
+        fake.unlink()
+        fake.symlink_to(storage.TRAMPOLINES[1])
+        with self.assertRaisesRegex(ValueError, 'invalid OS library'):
+            volumes.system_libraries(self.out, root, mkapfs)
+
+    def test_darwin_checks_use_the_os_trampolines(self):
+        version = plistlib.dumps(dict(ProductVersion='27.2', ProductBuildVersion='24B119',
+                                      SupportedProductTypes=['iPhone12,1']))
+        (self.out / 'BuildManifest.plist').write_bytes(version)
+        (self.out / 'var.skel').write_bytes(b'd\t755\t0\t0\t/private/var/mobile\n')
+        for rel in storage.STOCK_FILES:
+            f = self.out / rel
+            f.parent.mkdir(exist_ok=True, parents=True)
+            f.write_bytes(version if rel.endswith('.plist') else rel.encode())
+        checks = storage.darwin_inputs(self.out)['stock-files']
+        self.assertEqual(len(checks), 7 * 8)
+        for i, name in enumerate(('libobjc-trampolines.dylib', 'libffi-trampolines.dylib'), 4):
+            data = ('cryptex/os/usr/lib/' + name).encode()
+            self.assertEqual(struct.unpack_from('<II', checks, i * 8), (len(data), zlib.crc32(data)))
+        (self.out / storage.STOCK_FILES[4]).unlink()
+        with self.assertRaisesRegex(ValueError, 'libobjc-trampolines'):
+            storage.darwin_inputs(self.out)
+
+    def test_qemu_requires_a_matching_private_product(self):
+        profile = configure.select('darwin')
+        digest = {}
+        for name in ('console.apfs', 'kernel'):
+            (self.out / name).write_bytes(name.encode())
+            digest[name] = hashlib.sha256(name.encode()).hexdigest()
+        meta = dict(profile=profile, selection=build.selection(profile), identity='local', sha256=digest)
+        (self.out / 'manifest.json').write_text(json.dumps(meta))
+        self.assertEqual(qemu_gram.product(self.out, False), profile)
+        with self.assertRaisesRegex(ValueError, 'require darwin_metal'):
+            qemu_gram.product(self.out, True)
+        (self.out / 'kernel').write_bytes(b'wrong')
+        with self.assertRaisesRegex(ValueError, 'kernel changed'):
+            qemu_gram.product(self.out, False)
+
+    def test_qemu_disk_has_only_the_verified_containers(self):
+        paths = [self.out / (name + '.apfs') for name in qemu_gram.CONTAINERS]
+        target = self.out / 'drive.img'
+        for i, path in enumerate(paths):
+            path.write_bytes(self.container(i + 1))
+        with patch.object(volumes, 'verify_files', side_effect=ValueError('wrong role')):
+            with self.assertRaisesRegex(ValueError, 'wrong role'):
+                qemu_gram.disk(target, self.out, self.out, 'reader')
+        self.assertFalse(target.exists())
+        with patch.object(volumes, 'verify_files') as verify, patch.object(
+                subprocess, 'check_output', side_effect=[b'[0] OS  role 0', b'[0] App  role 0']):
+            qemu_gram.disk(target, self.out, self.out, 'reader')
+            verify.assert_called_once_with(self.out, self.out, 'reader')
+        self.assertEqual(target.read_bytes(), b''.join(p.read_bytes() for p in paths))
+        paths[-1].write_bytes(paths[0].read_bytes())
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            qemu_gram.disk(target, self.out, self.out, 'reader')
+
+    def test_qemu_marker_alone_never_passes(self):
+        text = ('storage: QEMU, read-only virtio disk and volatile Data\n'
+                'storage: A618 unavailable, leaving Metal discovery off\n'
+                'metal-check: PASS\nfork: child 2 ran it and exited with 0\n'
+                'metal-model: PASS\nfork: child 3 ran it and exited with 0\n' + qemu_gram.FINISHED)
+        qemu_gram.check_log(text, True, True)
+        for bad in (text + '\npanic(cpu 0)', text.replace('with 0', 'with 1'),
+                    text.replace('metal-model: PASS', 'failed'), text.replace('child 3', 'child 2'),
+                    text + 'Metal discovery enabled', qemu_gram.FINISHED):
+            with self.assertRaises(ValueError):
+                qemu_gram.check_log(bad, True, True)
+        with self.assertRaises(ValueError):
+            qemu_gram.check_log(text, False, True)
 
     def test_only_firmware_spans_change(self):
         with tempfile.TemporaryDirectory() as tmp:

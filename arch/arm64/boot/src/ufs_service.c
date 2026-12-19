@@ -88,10 +88,6 @@ block_gpt_fallback(efi_block_io *bio, uint64_t unit, uint8_t lun)
 	return parts;
 }
 
-#ifdef RAM_STORAGE_DATA
-#include "storage_layout.h"
-#endif
-
 static void
 block_start(void)
 {

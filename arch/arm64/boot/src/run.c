@@ -519,6 +519,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
+#ifdef RAM_EXTRA_START
+	if (extra_bank_count) {
+		dt_prop(&w, HAKIOS_EXTRA_RAM_KEY, extra_banks, extra_bank_count * sizeof(extra_banks[0]));
+	}
+#endif
 	dt_prop_u32(&w, "debug-enabled", 1);
 	/*
 	 * The iPhone's screen (identity.h, from its /product): what MobileGestalt answers "main screen scale" from,
@@ -910,7 +915,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 */
 	uint64_t ram_lo = win_base, ram_size = win_size - PANIC_LOG_RESERVE;
 #define KERNEL_WORDS(p, n)      ((p) >= kern_lo && (p) <= kern_hi && (n) <= kern_hi - (p))
-#define IN_RAM(pa, n)           ((pa) >= ram_lo && (n) <= ram_size && (pa) - ram_lo <= ram_size - (n))
+#define IN_PRIMARY(pa, n)       ((pa) >= ram_lo && (n) <= ram_size && (pa) - ram_lo <= ram_size - (n))
+#ifdef RAM_EXTRA_START
+#define IN_RAM(pa, n)           (IN_PRIMARY(pa, n) || extra_contains((pa), (n)))
+#else
+#define IN_RAM(pa, n)           IN_PRIMARY(pa, n)
+#endif
 	recording_data = NULL;
 	recording_len = 0;
 	if (kernel_live != NULL && kernel_live->recording != 0 && checkpoint != CHECKPOINT_SELFTEST &&
@@ -966,6 +976,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 #undef KERNEL_WORDS
 #undef IN_RAM
+#undef IN_PRIMARY
 	write_logs(klog, klog_len);
 	return 1;
 }

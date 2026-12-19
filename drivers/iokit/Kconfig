@@ -12,7 +12,7 @@ config IOKIT_SURFACE
 	  IOSurface (MiniIOSurface.cpp).
 
 config IOKIT_GPU
-	def_bool ADRENO_A6XX
+	def_bool ADRENO_A6XX || ADRENO_A618_SYSTEM
 	help
 	  The GPU for user space, as Mesa's freedreno speaks to Linux's msm driver (BoardGPU.cpp): there when the GPU's
 	  driver is.

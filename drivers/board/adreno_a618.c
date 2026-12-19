@@ -1,8 +1,8 @@
 /*
  * Adreno 618, Atoll legacy GMU. Derived from HakiOS's A618 port (see NOTICE.md).
- * Run the complete sequence once, then undo the clocks and power votes.
- * No device node, client command buffers, clock overrides or alternate PAS path.
- * The only work submitted is in a618_blit.h and a618_render.h.
+ * The diagnostic stages undo their clocks and power votes after the fixed
+ * draws. The separate ADRENO_A618_SYSTEM configuration hands the verified
+ * ring to HakiosGPU until the timed UFS boot ends. Both use signed PAS.
  *
  * Register references
  *   GCC         linux gcc-sm7150.c, msm-4.14 gcc-sdmmagpie.c
@@ -32,6 +32,7 @@ int sm7125_rpmh_crypto_vote(uint32_t vote);
 int sm7125_rpmh_ddr_vote(uint32_t vote, bool send);
 #include <sys/errno.h>
 #include <sys/fcntl.h>
+#include <sys/proc.h>
 #include <sys/uio.h>
 #include <sys/sysctl.h>
 #include <sys/vnode.h>
@@ -39,6 +40,9 @@ int sm7125_rpmh_ddr_vote(uint32_t vote, bool send);
 #include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
 #include "log.h"
 #include "board.h"
+#include "kconfig.h"
+#include "cache.h"
+#include "scm.h"
 
 #include <sys/board/input.h>
 static bool a618_pas_prepared;
@@ -51,6 +55,7 @@ extern kern_return_t thread_terminate(thread_t);
 
 static const uint32_t pause_ms = 50;
 static uint32_t a618_blit;
+static bool a618_system;
 static uint32_t gpu_top = 5;
 static uint32_t atoll_speeds_for(uint32_t bin);
 static uint32_t speed_bin;              /* which of the GPUs of this kind the fuses say this is (step 2) */
@@ -73,25 +78,9 @@ sleep_ms(uint32_t ms)
 
 /* ---- register access ------------------------------------------------------------------------------- */
 
-/*
- * One access is one plain load or store of a general register: some of what is touched (the SMMU's
- * global registers at least) is the hypervisor's imitation of the hardware, which decodes the
- * trapped instruction and copes with the simplest forms only.
- */
-static uint32_t __attribute__((noinline))
-rd(vm_offset_t address)
-{
-	uint32_t value;
-
-	__asm__ volatile ("ldr %w0, [%1]" : "=r" (value) : "r" (address) : "memory");
-	return value;
-}
-
-static void __attribute__((noinline))
-wr(vm_offset_t address, uint32_t value)
-{
-	__asm__ volatile ("str %w0, [%1]" : : "r" (value), "r" (address) : "memory");
-}
+/* The hypervisor expects one simple instruction per SMMU register access. */
+#define HAKIOS_MMIO_EXACT
+#include "mmio.h"
 
 /* A stretch of registers; mapped when a step first needs it. */
 struct block {
@@ -1101,103 +1090,18 @@ fw_file(const char *name, uint64_t *size)
 static void
 settle(void)
 {
-	__asm__ volatile ("dsb sy");
+	hakios_barrier();
 }
 
 /* Push what this processor has written to a stretch of memory out of its cache: the GPU block reads memory. */
 static void
 to_memory(vm_offset_t start, vm_size_t size)
 {
-	for (vm_offset_t line = start & ~(vm_offset_t)63; line < start + size; line += 64) {
-		__asm__ volatile ("dc civac, %0" : : "r" (line));
-	}
-	settle();
+	hakios_cache_flush(start, start + size);
 }
 
-#define SPACE_TABLES            2064           /* 4 GB of addresses: 2048 2 MB tables, the 4 they hang off, and the root (the
-                                               * whole 32-bit window; 1024 = 2 GB ran out under Maps on thyme, 7ee01dd) */
-
-struct gpu_space {
-	const char *name;
-	uint32_t context;               /* which of the SMMU's */
-	uint32_t control;               /* bits of its control register besides the usual */
-	uint32_t table_count;
-	uint64_t *root;
-	struct {
-		uint64_t phys;
-		uint64_t *table;
-	} tables[SPACE_TABLES];
-};
-
-static uint64_t *
-space_new_table(struct gpu_space *space)
-{
-	static vm_offset_t spare;
-	static unsigned spare_left;
-	uint64_t *table;
-
-	if (space->table_count == SPACE_TABLES) {
-		return NULL;
-	}
-	if (spare_left == 0) {
-		if (kmem_alloc(kernel_map, &spare, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) !=
-		    KERN_SUCCESS) {
-			return NULL;
-		}
-		spare_left = PAGE_SIZE / 4096;
-	}
-	table = (uint64_t *)(spare + PAGE_SIZE - 4096 * spare_left--);
-	space->tables[space->table_count].phys = kvtophys((vm_offset_t)table);
-	space->tables[space->table_count++].table = table;
-	return table;
-}
-
-static uint64_t *
-space_next(struct gpu_space *space, uint64_t *entry)
-{
-	uint64_t *table;
-
-	if (*entry & 1) {
-		for (uint32_t i = 0; i < space->table_count; i++) {
-			if (space->tables[i].phys == (*entry & PTE_ADDRESS)) {
-				return space->tables[i].table;
-			}
-		}
-		return NULL;
-	}
-	table = space_new_table(space);
-	if (table != NULL) {
-		*entry = kvtophys((vm_offset_t)table) | PTE_TABLE;
-	}
-	return table;
-}
-
-/* One 4K page. */
-static bool
-space_map(struct gpu_space *space, uint64_t address, uint64_t phys, uint64_t attributes)
-{
-	uint64_t *level2, *level3;
-
-	if (address >> 39 || (space->root == NULL && (space->root = space_new_table(space)) == NULL)) {
-		return false;
-	}
-	level2 = space_next(space, &space->root[address >> 30 & 0x1ff]);
-	level3 = level2 == NULL ? NULL : space_next(space, &level2[address >> 21 & 0x1ff]);
-	if (level3 == NULL) {
-		return false;
-	}
-	level3[address >> 12 & 0x1ff] = phys == 0 && attributes == 0 ? 0 : phys | attributes | PTE_PAGE;
-	return true;
-}
-
-/* The SMMU reads the tables from memory, not from this processor's cache. */
-static void
-space_commit(struct gpu_space *space)
-{
-	for (uint32_t i = 0; i < space->table_count; i++) {
-		to_memory((vm_offset_t)space->tables[i].table, 4096);
-	}
-}
+#include "adreno_space.h"
+#include "adreno_queue.h"
 
 /* Memory of ours, in one piece, that the GPU block sees at an address of its own. */
 struct gpu_block {
@@ -1349,20 +1253,6 @@ space_off(struct gpu_space *space, uint32_t match)
  * HakiOS's step 11, with three images this SoC starts that way for comparison (sdmmagpie.dtsi
  * qcom,pas-id: audio 1, modem 4, video 9).
  */
-#define SCM_FAST                (1ull << 31)
-#define SCM_64                  (1ull << 30)
-#define SCM_SIP                 (2ull << 24)
-#define SCM_CALL(service, command) ((uint64_t)(service) << 8 | (command))
-#define SCM_IS_CALL_AVAILABLE   SCM_CALL(6, 1)
-#define SCM_PAS_INIT_IMAGE      SCM_CALL(2, 1)
-#define SCM_PAS_MEM_SETUP       SCM_CALL(2, 2)
-#define SCM_PAS_AUTH_AND_RESET  SCM_CALL(2, 5)
-#define SCM_PAS_SHUTDOWN        SCM_CALL(2, 6)
-#define SCM_PAS_IS_SUPPORTED    SCM_CALL(2, 7)
-#define SCM_ONE_VALUE           1
-#define SCM_THREE_VALUES        3
-#define SCM_VALUE_AND_BUFFER    (2 | 2 << 6)
-#define SCM_INTERRUPTED         1
 #define PAS_GPU                 13
 
 /* One call. What TrustZone returns: 0 or an error of its own, and a word of answer. */
@@ -1370,33 +1260,17 @@ static int32_t
 scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uint64_t second, uint64_t third,
     uint64_t *answer)
 {
-	uint64_t session = 0;
-
 	hakios_say("adreno: %u: about to ask TrustZone %s: smc %#llx, arguments %#llx, %#llx, %#llx\n", step, what, function,
 	    first, second, third);
 	snprintf(last_write, sizeof(last_write), "step %u asked TrustZone %#llx(%#llx, %#llx)", step, function, first, second);
 	hold(true);
-	for (int i = 0; i < 100; i++) {
-		register uint64_t x0 __asm__("x0") = i == 0 ? function : SCM_INTERRUPTED;
-		register uint64_t x1 __asm__("x1") = arguments;
-		register uint64_t x2 __asm__("x2") = first;
-		register uint64_t x3 __asm__("x3") = second;
-		register uint64_t x4 __asm__("x4") = third;
-		register uint64_t x5 __asm__("x5") = 0;
-		register uint64_t x6 __asm__("x6") = session;
-		register uint64_t x7 __asm__("x7") = 0;
-
-		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3), "+r" (x4), "+r" (x5), "+r" (x6),
-		    "+r" (x7) : : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
-		session = x6;
-		if (x0 != SCM_INTERRUPTED) {
-			hakios_say("adreno: %u: TrustZone returns %d, answer %#llx\n", step, (int32_t)x0, x1);
-			*answer = x1;
-			return (int32_t)x0;
-		}
+	int result = hakios_scm_call(function, arguments, first, second, third, answer);
+	if (result == SCM_GAVE_UP) {
+		hakios_say("adreno: %u: TrustZone did not finish the call\n", step);
+		return -1;
 	}
-	hakios_say("adreno: %u: TrustZone keeps saying the call was interrupted\n", step);
-	return -1;
+	hakios_say("adreno: %u: TrustZone returns %d, answer %#llx\n", step, result, *answer);
+	return result;
 }
 
 static bool
@@ -2197,6 +2071,9 @@ static struct block gpu = { "gpu", 0, 0x40000 };
 #define UCHE_WRITE_RANGE_MAX    GPU_WORD(0x0e05)
 #define UCHE_WRITE_THRU_BASE    GPU_WORD(0x0e07)
 #define UCHE_TRAP_BASE          GPU_WORD(0x0e09)
+/* 1 MiB offset in the UCHE's internal GMEM range, not a CPU physical address. */
+#define A618_GMEM_BASE          (1u << 20)
+#define A618_GMEM_BYTES         (512u * 1024u)
 #define UCHE_GMEM_RANGE_MIN     GPU_WORD(0x0e0b)
 #define UCHE_GMEM_RANGE_MAX     GPU_WORD(0x0e0d)
 #define UCHE_CACHE_WAYS         GPU_WORD(0x0e17)
@@ -2389,7 +2266,8 @@ step_core_space(void)
 	announce("make the 3D core's memory: its ring, its microcode (" FW_DIRECTORY FW_SQE "), a page to try writing to");
 	microcode = fw_file(FW_SQE, &size);
 	if (microcode == NULL || size < 8 || size > 0x40000 ||
-	    !block_new(&core_space, &core_ring, CORE_RING_ADDRESS, CORE_RING_SIZE, PTE_CORE) ||
+	    !block_new(&core_space, &core_ring, CORE_RING_ADDRESS, CORE_RING_SIZE,
+	        PTE_CORE | (a618_system ? PTE_READ_ONLY : 0)) ||
 	    !block_new(&core_space, &core_sqe, CORE_SQE_ADDRESS, (uint32_t)size - 4, PTE_CORE | PTE_READ_ONLY) ||
 	    !block_new(&core_space, &core_scratch, CORE_SCRATCH_ADDRESS, 4096, PTE_CORE) ||
 	    (a618_blit >= 2 && !a618_panel_space())) {
@@ -2723,8 +2601,8 @@ step_core_start(void)
 	put64(&gpu, "uche_write_range_max", UCHE_WRITE_RANGE_MAX, 0x1fffffffff000ull + 0xfc0);
 	put64(&gpu, "uche_trap_base", UCHE_TRAP_BASE, 0x1fffffffff000ull);
 	put64(&gpu, "uche_write_thru_base", UCHE_WRITE_THRU_BASE, 0x1fffffffff000ull);
-	put64(&gpu, "uche_gmem_range_min", UCHE_GMEM_RANGE_MIN, 0x100000);
-	put64(&gpu, "uche_gmem_range_max", UCHE_GMEM_RANGE_MAX, 0x100000 + 0x80000 - 1);       /* 512K of GMEM */
+	put64(&gpu, "uche_gmem_range_min", UCHE_GMEM_RANGE_MIN, A618_GMEM_BASE);
+	put64(&gpu, "uche_gmem_range_max", UCHE_GMEM_RANGE_MAX, A618_GMEM_BASE + A618_GMEM_BYTES - 1);
 	put(&gpu, "uche_filter_cntl", UCHE_FILTER_CNTL, 0x804);
 	put(&gpu, "uche_cache_ways", UCHE_CACHE_WAYS, 0x4);
 	put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x010000c0);
@@ -2845,7 +2723,7 @@ core_bus_halt(void)
 static void
 gpu_core_stop(void)
 {
-	if (core_runs && core_is_on) {
+	if (core_runs && core_is_on && gx_on() && !(rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0)) {
 		hakios_say("adreno: the 3D core before it is stopped: status %#x, interrupts %#x, ring read up to %u of %u\n",
 		    rd(gpu.base + RBBM_STATUS), rd(gpu.base + RBBM_INT_0_STATUS), rd(gpu.base + CP_RB_RPTR), ring_at);
 		core_bus_halt();
@@ -2942,6 +2820,136 @@ gpu_block_stop(void)
 	}
 }
 
+/* A separate state from kern.a618_gpu_ready. A good tile says nothing
+ * about the live queue, the bundle mount or the accelerator properties. */
+static int a618_metal_state = -1;
+
+static void
+a618_quiesce(void)
+{
+	/* Panic/return path. No logging, allocation, sleep or firmware calls.
+	 * Send both stream matches to fault before relinquishing the page tables. */
+	if (gmu_runs) {
+		wr(gmu.base + GMU_CM3_SYSRESET, 1);
+		gmu_runs = false;
+	}
+	if (core_runs && core_is_on && gx_on()) core_bus_halt();
+	core_runs = false;
+	if (core_space_is_on) {
+		wr(smmu.base + SMMU_SMR(core_match), 0);
+		wr(smmu.base + SMMU_S2CR(core_match), SMMU_S2CR_FAULT);
+		wr(smmu.base + smmu_context(&core_space) + SMMU_CB_SCTLR, 0);
+		core_space_is_on = false;
+	}
+	if (gmu_space_is_on) {
+		wr(smmu.base + SMMU_SMR(gmu_match), 0);
+		wr(smmu.base + SMMU_S2CR(gmu_match), SMMU_S2CR_FAULT);
+		wr(smmu.base + smmu_context(&gmu_space) + SMMU_CB_SCTLR, 0);
+		gmu_space_is_on = false;
+	}
+	settle();
+}
+
+static bool
+a618_powered(void)
+{
+	return core_runs && core_is_on && gmu_runs && gmu_space_is_on && core_space_is_on &&
+	       zap_is_loaded && gx_on() && !(rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0);
+}
+
+static bool
+a618_healthy(void)
+{
+	return a618_powered() && hakios_battery_qg_ready() && !rd(gpu.base + CP_HW_FAULT) &&
+	       !rd(gpu.base + CP_PROTECT_STATUS) && !(rd(gpu.base + A618_INT_0_STATUS) & A618_ERROR_BITS) &&
+	       !space_faulted(&core_space) && !space_faulted(&gmu_space);
+}
+
+static void
+a618_fault_report(void)
+{
+	if (a618_powered()) say_int_bits("A618 fault", rd(gpu.base + A618_INT_0_STATUS));
+	(void)space_faulted(&core_space);
+	(void)space_faulted(&gmu_space);
+}
+
+static void
+a618_stop(uint32_t cursor)
+{
+	__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
+	ring_at = ring_sent = cursor;
+	gpu_block_stop();
+}
+
+static struct adreno_queue a618_queue = {
+	.space = &core_space, .ring_words = RING_WORDS, .scratch_address = CORE_SCRATCH_ADDRESS,
+	.chip_id = 0x06010800, .gmem_base = A618_GMEM_BASE, .gmem_bytes = A618_GMEM_BYTES, .highest_bank_bit = 14,
+	.powered = a618_powered, .healthy = a618_healthy, .report = a618_fault_report,
+	.stop = a618_stop, .quiesce = a618_quiesce,
+};
+
+static bool
+a618_publish(void)
+{
+	int expected = 0;
+	if (__atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE) != 0 ||
+	    !a618_healthy() || ring_sent != ring_at || rd(gpu.base + CP_RB_RPTR) != ring_at ||
+	    __atomic_load_n(&a618_gpu_ready, __ATOMIC_ACQUIRE) != 1) return false;
+	a618_queue.registers = gpu.base;
+	a618_queue.context_base = smmu.base + smmu_context(&core_space);
+	a618_queue.ring = core_ring.memory;
+	a618_queue.scratch = core_scratch.memory;
+	a618_queue.cursor = ring_at;
+	a618_queue.speed_bin = speed_bin;
+	a618_queue.khz = gpu_speeds[gpu_speed].khz;
+	if (!hakios_gpu_publish(&a618_queue)) return false;
+	/* Once published, only the shared queue owner may unwind the GPU.
+	 * If PID 1 timed out during the fence, revoke it before returning. */
+	if (!__atomic_compare_exchange_n(&a618_metal_state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		hakios_adreno_stop();
+		return true;
+	}
+	hakios_say("adreno: A618 tile and queue fence passed, HakiosGPU ready\n");
+	return true;
+}
+
+#if CONFIG_ADRENO_A618_SYSTEM
+extern bool MiniIOMobileFramebufferEnableA618(void);
+
+/* Only the bootstrap, after checking the read-only Metal mount. A timeout
+ * leaves the registry untouched even if the hardware becomes ready later. */
+static int
+a618_metal SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int state = __atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE);
+	int value = state, error = sysctl_io_number(req, state, sizeof(value), &value, NULL);
+	if (error || !req->newptr) return error;
+	if (proc_selfpid() != 1) return EPERM;
+	if (value == 0) {
+		while (state == 0 || state == 1) {
+			if (__atomic_compare_exchange_n(&a618_metal_state, &state, -1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+				if (state == 1) hakios_adreno_stop();
+				return 0;
+			}
+		}
+		return state == -1 ? 0 : EBUSY;
+	}
+	if (value != 1 || state != 1 || !hakios_gpu_ready() || !a618_healthy()) return ENXIO;
+	if (!__atomic_compare_exchange_n(&a618_metal_state, &state, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		return EBUSY;
+	}
+	if (!MiniIOMobileFramebufferEnableA618()) {
+		__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
+		hakios_adreno_stop();
+		return ENXIO;
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, a618_metal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, a618_metal, "I", "A618: -1 unavailable, 0 starting, 1 ready, 2 offered to Metal");
+#endif
+
 static void
 adreno_thread(void *arg, wait_result_t result)
 {
@@ -2950,14 +2958,18 @@ adreno_thread(void *arg, wait_result_t result)
 	sleep_ms(4000);
 	newest_step = STEPS;
 	for (step = 1; step <= STEPS; step++) {
-		if (!hakios_battery_qg_ready() || !steps[step - 1]()) {
+		if ((a618_system && __atomic_load_n(&a618_metal_state, __ATOMIC_ACQUIRE) != 0) ||
+		    !hakios_battery_qg_ready() || !steps[step - 1]()) {
 			hakios_say("adreno: stopped at step %u of %u\n", step, STEPS);
 			a618_gpu_ready = -1;
 			break;
 		}
 		hakios_say("adreno: step %u: done\n", step);
 	}
-	gpu_block_stop();
+	if (!a618_system || step <= STEPS || !a618_publish()) {
+		gpu_block_stop();
+		__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
+	}
 	(void)thread_terminate(current_thread());
 	thread_block(THREAD_CONTINUE_NULL);
 }
@@ -2965,21 +2977,38 @@ adreno_thread(void *arg, wait_result_t result)
 /* a618_draw=1 runs a fixed tile, 2 adds 120 full offscreen fills,
  * 3 adds a flat triangle, 4 draws two interpolated triangles after the fills.
  * loader_return_after=35..60 bounds the stage.
- * thermal=1 and ufs=0 are required. sm7125_radio must be absent. */
+ * thermal=1 enables temperature monitoring. ufs=0 for drawing tests, ufs=2 for a bounded storage boot.
+ * battery=2 requires the PM6150 fuel gauge on a system boot.
+ * gpu=1 keeps a verified queue for system use with the private Metal profile.
+ * metal=1 allows PID 1 to offer the GPU after verifying the bundle and shader library.
+ * metal_all=1 requests discovery for every process on this profile.
+ * metal_strict=1 reports failed commands instead of dropping them from a frame.
+ * sm7125_radio= selects radio diagnostics, incompatible with this GPU start. */
 void
 hakios_a618_init(void)
 {
 	static bool started;
 	thread_t thread;
 	uint32_t seconds = 0, thermal = 0, ufs = 1, radio = 0;
+	uint32_t system_gpu = 0, metal = 0, battery = 0, all = 0, strict = 0;
 	const struct hakios_board *b = hakios_board();
-	if (!b || started || !hakios_board_has(HAKIOS_HAS_GPU_A618) ||
-	    !PE_parse_boot_argn("a618_draw", &a618_blit, sizeof(a618_blit)) || !a618_blit) return;
-	PE_parse_boot_argn("sm7125_radio", &radio, sizeof(radio));
+	if (!b || started || !hakios_board_has(HAKIOS_HAS_GPU_A618)) return;
+	bool draw = PE_parse_boot_argn("a618_draw", &a618_blit, sizeof(a618_blit));
+	PE_parse_boot_argn("gpu", &system_gpu, sizeof(system_gpu));
+	PE_parse_boot_argn("metal", &metal, sizeof(metal));
+	if (!a618_blit && !system_gpu && !metal) return;
+	if (PE_parse_boot_argn("sm7125_radio", &radio, sizeof(radio))) return;
+	PE_parse_boot_argn("battery", &battery, sizeof(battery));
+	PE_parse_boot_argn("metal_all", &all, sizeof(all));
+	PE_parse_boot_argn("metal_strict", &strict, sizeof(strict));
 	PE_parse_boot_argn("ufs", &ufs, sizeof(ufs));
 	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
 	PE_parse_boot_argn("loader_return_after", &seconds, sizeof(seconds));
-	if (a618_blit > 4 || seconds < 35 || seconds > 60 || ufs || thermal != 1 || radio ||
+	a618_system = CONFIG_ADRENO_A618_SYSTEM && CONFIG_IOKIT_GPU && !draw &&
+	    system_gpu == 1 && metal == 1 && all == 1 && strict == 1 && seconds == 360 && ufs == 2 && battery == 2;
+	bool diagnostic = !system_gpu && !metal && !all && !strict && a618_blit >= 1 && a618_blit <= 4 &&
+	    seconds >= 35 && seconds <= 60 && !ufs;
+	if ((!a618_system && !diagnostic) || thermal != 1 ||
 	    !b->rpmh.cmd_db_pointer || b->rpmh.cmd_db_size < 0x2000 || !b->gpu_pas.memory ||
 	    b->gpu_pas.memory_size != 8192 || b->adreno.intid < 32 || b->adreno.intid >= 1020 ||
 	    !b->adreno.gem_noc || !hakios_board_has(HAKIOS_HAS_BATTERY_PM6150)) {
@@ -3004,9 +3033,15 @@ hakios_a618_init(void)
 		need(blocks[i]);
 		if (!blocks[i]->base) return;
 	}
+	if (a618_system) {
+		if (!hakios_gpu_claim(&a618_queue)) return;
+		a618_blit = 1;  /* The exact 512-pixel tile, including guards and both fences. */
+		__atomic_store_n(&a618_metal_state, 0, __ATOMIC_RELEASE);
+	}
 	if (kernel_thread_start(adreno_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
+		__atomic_store_n(&a618_metal_state, -1, __ATOMIC_RELEASE);
 		hakios_say("adreno: kernel_thread_start failed\n");
 	}
 }

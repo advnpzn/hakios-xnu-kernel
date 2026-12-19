@@ -20,9 +20,13 @@ MIN_DATA = 262144     # Leave at least 1 GiB to Data.
 HEADER = struct.Struct('<8sIIIIQQQQ16sQIII')
 ENTRY = struct.Struct('<16s16sQQQ72s')
 CORE_SERVICES = 'System/Library/CoreServices/'
+# These are opened at absolute /usr/lib paths before a normal cryptex
+# overlay is available. Always take the reference bytes from this IPSW.
+TRAMPOLINES = ('libobjc-trampolines.dylib', 'libffi-trampolines.dylib')
 STOCK_FILES = ('rootfs/sbin/launchd', 'rootfs/usr/lib/dyld',
                'rootfs/' + CORE_SERVICES + 'SpringBoard.app/SpringBoard',
                'cryptex/os/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e',
+               *('cryptex/os/usr/lib/' + name for name in TRAMPOLINES),
                'rootfs/' + CORE_SERVICES + 'SystemVersion.plist')
 
 
@@ -36,7 +40,7 @@ def darwin_inputs(source):
     checks = bytearray()
     for path in STOCK_FILES:
         f = source / path
-        require(f.is_file() and not f.is_symlink() and 0 < f.stat().st_size <= 32 << 20,
+        require(f.is_file() and f.resolve() == source.resolve() / path and 0 < f.stat().st_size <= 32 << 20,
                 'missing or unexpected size for ' + path)
         data = f.read_bytes()
         checks.extend(struct.pack('<II', len(data), zlib.crc32(data)))
