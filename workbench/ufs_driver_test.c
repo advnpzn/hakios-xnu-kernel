@@ -851,6 +851,19 @@ startup_reads(void)
 }
 
 static void
+service_clock(void)
+{
+	struct loader_watch watch = { .magic = WATCH_MAGIC };
+	ufs_watch = &watch;
+	watch.freq = 19200000;
+	CHECK(ufs_loader_ns(19200) == 1000000, "one millisecond at 19.2 MHz");
+	CHECK(ufs_loader_ns(19200000ull * 3600 + 9600000) == 3600500000000ull, "long service run");
+	watch.freq = 24000000;
+	CHECK(ufs_loader_ns(19200) == 800000, "800 microseconds at 24 MHz");
+	ufs_watch = NULL;
+}
+
+static void
 the_report(void)
 {
 	loader("ufs_write=1");
@@ -1109,6 +1122,7 @@ main(int argc, char **argv)
 		{ "reads_short_of_a_block", reads_short_of_a_block, 1 }, { "reads_that_follow", reads_that_follow, 1 }, { "its_devices", its_devices, 1 },
 		{ "the_report", the_report, 1 }, { "the_report_read_only", the_report_read_only, 1 }, { "one_past_the_last", one_past_the_last, 1 },
 		{ "startup_reads", startup_reads, 1 },
+		{ "service_clock", service_clock, 1 },
 	};
 
 	if (argc < 2) {

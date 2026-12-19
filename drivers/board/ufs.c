@@ -505,10 +505,19 @@ hakios_ufs_dev(dev_t dev)
 	       (ufs_cmajor >= 0 && major(dev) == ufs_cmajor));
 }
 
-/*
- * Where the time of reading the storage went, so far: waiting for core 0's answer (of which
- * the loader's own clock says how long ReadBlocks itself took) and copying out of its buffer.
- */
+/* The loader records physical CNTVCT ticks. mach_absolute_time() may
+ * expose a different rate to Darwin, for example 24 MHz on a 19.2 MHz
+ * board. Split at whole seconds to keep long runs in range. */
+static uint64_t
+ufs_loader_ns(uint64_t ticks)
+{
+	uint64_t hz = ufs_watch ? ufs_watch->freq : 0;
+	if (!hz || hz > UINT32_MAX) hz = __builtin_arm_rsr64("CNTFRQ_EL0");
+	if (!hz || hz > UINT32_MAX) return 0;
+	return ticks / hz * 1000000000ull + ticks % hz * 1000000000ull / hz;
+}
+
+/* The service interval includes the loader's cache maintenance. */
 void
 hakios_ufs_report(const char *when)
 {
@@ -518,7 +527,7 @@ hakios_ufs_report(const char *when)
 		return;
 	}
 	ufshc_report(when);
-	absolutetime_to_nanoseconds(ufs_page->answer.ticks, &loader_ns);
+	loader_ns = ufs_loader_ns(ufs_page->answer.ticks);
 	printf("ufs: %s: %llu requests (%llu of 4 KB or less, %llu to 64 KB, %llu more; %llu right after "
 	    "the one before), %llu errors, %llu bytes; waiting %llu ms, of it in the loader %llu ms; "
 	    "copying %llu ms\n", when, ufs_requests, ufs_small, ufs_medium, ufs_large, ufs_sequential,
@@ -1491,17 +1500,16 @@ ufs_bench(bool brief)
 			n++;
 		}
 		absolutetime_to_nanoseconds(mach_absolute_time() - started, &ns);
-		absolutetime_to_nanoseconds(ufs_page->answer.ticks - loader0, &loader_ns);
+		loader_ns = ufs_loader_ns(ufs_page->answer.ticks - loader0);
 		if (error || !n) {
 			hakios_say("ufs: bench: read failed at block size %u, error %d\n", sizes[z], error);
 			break;
 		}
 		uint64_t wait = ufs_wait_us - wait0, service = loader_ns / 1000;
 		hakios_say("ufs: bench: %7u bytes a request: %4llu MB/s, %llu requests, %llu us each: "
-		    "ReadBlocks %llu, the rest of waiting %llu, copying %llu%s\n", sizes[z],
+		    "loader %llu, the rest of waiting %llu, copying %llu\n", sizes[z],
 		    ns ? (done * 1000ULL) / ns : 0, n, ns / 1000 / n, loader_ns / 1000 / n,
-		    (wait > service ? wait - service : 0) / n, (ufs_copy_us - copy0) / n,
-		    error ? " (an error)" : "");
+		    (wait > service ? wait - service : 0) / n, (ufs_copy_us - copy0) / n);
 		base += total;
 	}
 	kfree_data(dst, ufs_buffer_size);
