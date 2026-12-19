@@ -108,7 +108,7 @@ Keep `boot.img` and `run.bin` from the same `<stage>/boot/` directory.
 | `touch` | Start the FT8756, sample the thermistor and show the first input records |
 | `touch_live` | The same touch test with a 50-second window for manual contact tests |
 | `gauge` | Read voltage, current, USB presence and charger status without writing to the PMIC |
-| `therm` | Also measure the battery thermistor through the idle ADC5 user peripheral and restore its controls |
+| `therm` | Measure battery, NVM, quiet and display thermistors using the two ADC5 peripherals and restore their controls |
 | `light` | Request level 600 and restore the original value on return |
 | `bench1`, `bench2`, `bench7` | Run the console benchmark on one, two or seven cores with device probes off |
 
@@ -216,6 +216,11 @@ counter frequency for seconds of service. Write service includes cache
 flushes, readback and both checksums. These are measurements of the
 installed storage stack. The flash's theoretical bandwidth needs a separate
 link and device measurement.
+
+The I/O check also requests the firmware's UFS and DDR clock readings,
+groups neighboring APFS reads, and counts distinct bundle metadata opens
+without logging file paths. The clock survey uses the firmware's frequency
+counter before starting XNU. A missing reading leaves that clock unverified.
 
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
 for the OSM CPU clocks. The hardware check also prints the available rows.

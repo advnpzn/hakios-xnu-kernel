@@ -130,6 +130,13 @@ void hakios_backlight_set_cap(uint32_t level) { cap = level; }
 uint32_t hakios_adreno_core_mhz(void) { return 550; }
 static bool qg_ok = true;
 bool hakios_battery_qg_ready(void) { return qg_ok; }
+static int32_t nvm_sensor = 390, quiet_sensor = 385;
+bool hakios_battery_board_temps(int32_t *nvm, int32_t *quiet)
+{
+	*nvm = nvm_sensor;
+	*quiet = quiet_sensor;
+	return qg_ok;
+}
 
 void
 hakios_tl(const char *format, ...)
@@ -198,6 +205,57 @@ phone(int tenths)
 	temperature(1, 1, tenths - 50);
 	perf[0] = perf[1] = perf[2] = ROWS - 1;      /* (cpufreq=1 has raised them) */
 	lmh[0] = lmh[1] = lmh[2] = 100;             /* the hardware allows the top row: cool */
+}
+
+static void
+board_zones(void)
+{
+	static const struct hakios_pmic_cooling model = {
+		.nvm_trip = {530, 500}, .nvm_clear = {510, 480}, .nvm_limit_khz = {1324800, 1555200},
+		.die_trip = {1100, 950}, .cpu_hysteresis = 100, .quiet_trip = {600, 570, 610}
+	};
+	cooling = &model;
+	die_max[0] = 580;
+	die_max[1] = 520;
+	cpu_feedback_sample(580, 0);
+	CHECK(hakios_thermal_cpu_ceiling() == 10 && hakios_thermal_gpu_ceiling() == 10, "58 C on die");
+	nvm_sensor = 500;
+	cpu_feedback_sample(580, 0);
+	CHECK(!hakios_thermal_cap_khz(0) && hakios_thermal_cap_khz(1) == 1555200, "Gold first");
+	nvm_sensor = 530;
+	cpu_feedback_sample(580, 0);
+	CHECK(hakios_thermal_cap_khz(0) == 1324800, "Silver cap");
+	nvm_sensor = 520;
+	cpu_feedback_sample(580, 0);
+	CHECK(hakios_thermal_cap_khz(0) == 1324800, "Silver hysteresis");
+	nvm_sensor = 510;
+	cpu_feedback_sample(580, 0);
+	CHECK(!hakios_thermal_cap_khz(0) && hakios_thermal_cap_khz(1), "Silver releases first");
+	nvm_sensor = 480;
+	die_max[1] = 950;
+	cpu_feedback_sample(950, 0);
+	CHECK(!hakios_thermal_cap_khz(1) && hakios_thermal_cpu_ceiling() && !hakios_thermal_gpu_ceiling(), "GPU only");
+	die_max[1] = 720;
+	die_max[0] = 1100;
+	cpu_feedback_sample(1100, 0);
+	CHECK(!hakios_thermal_cpu_ceiling() && hakios_thermal_gpu_ceiling(), "CPU only");
+	die_max[0] = 1050;
+	cpu_feedback_sample(1050, 0);
+	CHECK(!hakios_thermal_cpu_ceiling(), "CPU hysteresis");
+	die_max[0] = 1000;
+	cpu_feedback_sample(1000, 0);
+	CHECK(hakios_thermal_cpu_ceiling(), "CPU cooled");
+	quiet_sensor = 600;
+	cpu_feedback_sample(1000, 0);
+	CHECK(!hakios_thermal_cpu_ceiling() && !hakios_thermal_gpu_ceiling(), "board high state");
+	quiet_sensor = 570;
+	cpu_feedback_sample(1000, 0);
+	CHECK(hakios_thermal_cpu_ceiling() && hakios_thermal_gpu_ceiling(), "board cooled");
+	cpu_feedback_sample(1000, 1);
+	CHECK(!hakios_thermal_cpu_ceiling() && !hakios_thermal_gpu_ceiling(), "missing TSENS");
+	qg_ok = false;
+	cpu_feedback_sample(1000, 0);
+	CHECK(!hakios_thermal_cpu_ceiling() && !hakios_thermal_gpu_ceiling(), "missing NTC");
 }
 
 static void
@@ -792,6 +850,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "adaptive_ceiling", adaptive_ceiling },
+		{ "board_zones", board_zones },
 		{ "looks_by_default", looks_by_default }, { "off_when_asked", off_when_asked },
 		{ "throttled_by_the_hardware", throttled_by_the_hardware }, { "look_only", look_only }, { "heat_and_cool", heat_and_cool },
 		{ "osm_chip", osm_chip }, { "group_not_in_charge", group_not_in_charge },

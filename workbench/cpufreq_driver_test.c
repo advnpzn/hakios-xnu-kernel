@@ -96,6 +96,8 @@ static unsigned load_meters, memory_votes, benchmarks;
 static bool vote_with_cpufreq;
 static uint32_t available = 10;
 uint32_t hakios_thermal_cpu_ceiling(void) { return available; }
+static uint32_t cooling_caps[2];
+uint32_t hakios_thermal_cap_khz(unsigned d) { return d < 2 ? cooling_caps[d] : 0; }
 static bool loader_on_zero;
 static const ml_topology_info_t *
 test_topology(void)
@@ -506,6 +508,13 @@ adaptive_osm(void)
 	busy[1] = 100;
 	gov_look(busy);
 	CHECK(epss.wanted[1] == 12, "big cluster top");
+	cooling_caps[1] = 1555200;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 9 && epss.wanted[1] == 5, "NVM Gold cap");
+	cooling_caps[0] = 1324800;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 5 && epss.wanted[1] == 5, "cooling overrides shared floor");
+	cooling_caps[0] = cooling_caps[1] = 0;
 	available = 5;
 	gov_look(busy);
 	CHECK(epss.wanted[0] == 7 && epss.wanted[1] == 6, "thermal bound applies immediately");

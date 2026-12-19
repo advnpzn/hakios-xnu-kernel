@@ -12,16 +12,36 @@ The `darwin_metal` target uses `cpufreq=2 thermal=1 battery=2`. The governor
 chooses rows from each cluster's own hardware frequency table. It follows the
 busiest XNU core in the cluster and applies thermal limits even during UI boosts.
 One small core stays in the loader to service storage, USB and timed return.
-Its load is invisible to XNU, so this cluster keeps its boot row as a minimum.
+Its load is invisible to XNU, so this cluster normally keeps its boot row as
+a minimum. A lower cooling cap takes priority.
 The loader gets the original requests back at shutdown.
 
-Every 500 ms, the hottest TSENS reading adjusts a shared ceiling in tenths
-of each cluster's available row range. At 53.5 °C it drops one step per
-sample, at or below 52 °C it recovers one step, and at 56 °C it goes to
-the floor immediately. These are supervised bring-up settings for the
-exposed board. They are not silicon temperature ratings. A missing gauge,
-loss of a reporting sensor or a stale sweep also takes the governor to
-the floor. The thermal thread never races the governor for OSM writes.
+`th_board=1` uses the temperatures in the Gram package. The sources are the
+ATOLL-AB Gram DT overlay and the normal thermal profile from the India
+V14.0.5.0.SJPINXM vendor image. The package pairs each value with its sensor.
+
+| Input | Action | Release |
+| --- | --- | --- |
+| PM6150 NVM at 50 °C | Gold capped at 1555.2 MHz | 48 °C |
+| PM6150 NVM at 53 °C | Silver capped at 1324.8 MHz | 51 °C |
+| PM6150L quiet at 60 °C | Drop both clock ceilings to the minimum | 57 °C |
+| TSENS CPU cores at 110 °C | Request CPU cooling | 100 °C |
+| TSENS GPU at 95 °C | Request GPU cooling | Below 95 °C |
+
+The die values are passive cooling trips in the
+[Gram thermal tree](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/gram-q-oss/arch/arm64/boot/dts/qcom/atoll-thermal.dtsi).
+No maximum junction rating is inferred. This is a port of the sensor
+assignments and clock limits. It does not implement MIUI's charger
+current control or core hotplug. The supervised test returns to the
+loader at a die trip or a board hotplug request (61 °C on quiet).
+The battery must remain in the full-current JEITA band common to
+the Gram battery profiles, 15.1 to 45 °C, with USB present.
+
+Sample the thermistors every five seconds. GPIO1 must be high impedance
+during the NVM conversion. The driver verifies and restores its original
+state and each ADC's controls. Sample TSENS every 100 ms and log normal
+readings at 2 Hz. A missing gauge, loss of a reporting sensor or a stale
+sweep takes the governor to its floor. Only the load governor writes OSM.
 
 Use `cpufreq_table=1` to log the frequency rows. Compare the requests in
 `tl: h` with `tl: osm` for actual average kHz between OSM counter samples.

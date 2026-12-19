@@ -459,9 +459,11 @@ hakios_battery_report(const struct hakios_battery_state *b)
 /* Publish only measurements. A QG sample by itself cannot tell the cell's
  * state of charge. Never invent a percentage or substitute a temperature. */
 static int battery_qg_tenths = -2730;
+static const struct hakios_pmic_cooling *battery_cooling;
+static int battery_nvm = QG_NO_TEMP, battery_quiet_tenths = QG_NO_TEMP, battery_lcd = QG_NO_TEMP;
 
-bool
-hakios_battery_qg_ready(void)
+static bool
+battery_qg_is_ready(int32_t *nvm, int32_t *quiet)
 {
 	uint64_t max_age;
 	nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &max_age);
@@ -469,22 +471,43 @@ hakios_battery_qg_ready(void)
 	uint64_t fresh = __atomic_load_n(&battery_fresh_at, __ATOMIC_RELAXED);
 	bool ready = battery_local && !battery_source_dsp && battery_present && fresh &&
 	    mach_absolute_time() - fresh < max_age &&
-	    battery_voltage_mv >= 3550 && battery_voltage_mv < 4510 &&
-	    battery_qg_tenths >= 120 && battery_qg_tenths < 390;
+	    battery_voltage_mv >= 3550 && battery_voltage_mv < 4510;
+	if (battery_cooling) {
+		ready = ready && battery_charger_present &&
+		    battery_qg_tenths >= battery_cooling->cell_band[0] && battery_qg_tenths <= battery_cooling->cell_band[1] &&
+		    battery_nvm != QG_NO_TEMP && battery_quiet_tenths != QG_NO_TEMP && battery_lcd != QG_NO_TEMP;
+	} else {
+		ready = ready && !nvm && battery_qg_tenths >= 120 && battery_qg_tenths < 390;
+	}
+	if (nvm) *nvm = battery_nvm;
+	if (quiet) *quiet = battery_quiet_tenths;
 	lck_mtx_unlock(&battery_report_lock);
 	return ready;
+}
+
+bool
+hakios_battery_qg_ready(void)
+{
+	return battery_qg_is_ready(NULL, NULL);
+}
+
+bool
+hakios_battery_board_temps(int32_t *nvm, int32_t *quiet)
+{
+	return battery_qg_is_ready(nvm, quiet);
 }
 
 static void
 battery_qg_poll(void)
 {
 	struct qg_reading data;
+	int nvm = QG_NO_TEMP, quiet = QG_NO_TEMP, lcd = QG_NO_TEMP;
 	bool ok = qg_sample(&battery_qg, &data);
-	if (ok && battery_qg.board_adc) {
-		const uint16_t *inputs = hakios_board()->thermal.cooling.thermistors;
-		int nvm = qg_nvm_temperature(&battery_qg, inputs[0]);
-		int quiet = qg_temperature(&battery_aux, inputs[2]);
-		int lcd = qg_temperature(&battery_aux, inputs[3]);
+	if (ok && battery_cooling) {
+		const uint16_t *inputs = battery_cooling->thermistors;
+		nvm = qg_nvm_temperature(&battery_qg, inputs[0]);
+		quiet = qg_temperature(&battery_aux, inputs[2]);
+		lcd = qg_temperature(&battery_aux, inputs[3]);
 		printf("qg: board nvm %d quiet %d lcd %d tenths C\n", nvm, quiet, lcd);
 	}
 
@@ -496,6 +519,9 @@ battery_qg_poll(void)
 	battery_voltage_mv = data.mv;
 	battery_current_ma = data.ma;
 	battery_qg_tenths = ok ? data.tenths : -2730;
+	battery_nvm = nvm;
+	battery_quiet_tenths = quiet;
+	battery_lcd = lcd;
 	battery_temperature_c = battery_plausible_c(data.tenths / 10);
 	battery_present = ok;
 	battery_charger_present = data.usb;
@@ -568,7 +594,8 @@ hakios_battery_init(void)
 		/* Boot-arg th_board=1: also sample the board thermistors from the device package. */
 		uint32_t sensors = 0;
 		if (enabled == 2 && PE_parse_boot_argn("th_board", &sensors, sizeof(sensors)) && sensors == 1) {
-			qg_board_open(&battery_qg, &battery_aux, &hakios_board()->thermal.cooling);
+			battery_cooling = &hakios_board()->thermal.cooling;
+			qg_board_open(&battery_qg, &battery_aux, battery_cooling);
 		}
 		printf("qg: PM6150 %s, no charger control\n", enabled == 2 ? "with ADC5" : "read-only");
 		if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);

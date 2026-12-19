@@ -102,8 +102,10 @@ static volatile uint32_t step, most;
  * Publish a ceiling, in tenths of the usable row range, from the same
  * sensor sweep. The governor must fall back if sweeps ever stop. */
 static bool cpu_feedback;
-static uint32_t cpu_ceiling;
+static uint32_t cpu_ceiling, gpu_ceiling, cap_khz[2];
 static uint64_t cpu_until;
+static const struct hakios_pmic_cooling *cooling;
+static int32_t die_max[2] = { TH_NONE, TH_NONE };
 
 uint32_t
 hakios_thermal_cpu_ceiling(void)
@@ -112,18 +114,62 @@ hakios_thermal_cpu_ceiling(void)
 	return mach_absolute_time() < until ? __atomic_load_n(&cpu_ceiling, __ATOMIC_RELAXED) : 0;
 }
 
+uint32_t
+hakios_thermal_gpu_ceiling(void)
+{
+	uint64_t until = __atomic_load_n(&cpu_until, __ATOMIC_ACQUIRE);
+	return mach_absolute_time() < until ? __atomic_load_n(&gpu_ceiling, __ATOMIC_RELAXED) : 0;
+}
+
+uint32_t
+hakios_thermal_cap_khz(unsigned group)
+{
+	return group < 2 ? __atomic_load_n(&cap_khz[group], __ATOMIC_RELAXED) : 0;
+}
+
 #if CONFIG_BATTERY_PM6150
 extern bool hakios_battery_qg_ready(void);
+extern bool hakios_battery_board_temps(int32_t *, int32_t *);
+
+static bool
+thermal_latch(bool held, int32_t t, int32_t trip, int32_t clear)
+{
+	return t >= trip || (held && t > clear);
+}
 
 static void
 cpu_feedback_sample(int32_t t, unsigned silent)
 {
 	static uint32_t penalty;
+	static bool nvm_limit[2], board_hot, cpu_hot;
 	uint64_t fresh;
-	const bool valid = t != TH_NONE && silent == 0 && hakios_battery_qg_ready();
-	penalty = valid ? th_next_step(penalty, 10, t, &in_force) : 10;
+	bool valid = t != TH_NONE && !silent;
+	uint32_t cpu, gpu;
+	if (cooling) {
+		/* The normal board policy limits the two clusters separately.
+		 * Its NVM and quiet temperatures are external NTC readings.
+		 * Each on-die passive trip applies only to its TSENS zone. */
+		int32_t nvm = TH_NONE, quiet = TH_NONE;
+		valid = valid && hakios_battery_board_temps(&nvm, &quiet) &&
+		    die_max[0] != TH_NONE && die_max[1] != TH_NONE;
+		if (valid) {
+			board_hot = thermal_latch(board_hot, quiet, cooling->quiet_trip[0], cooling->quiet_trip[1]);
+			cpu_hot = thermal_latch(cpu_hot, die_max[0], cooling->die_trip[0],
+			    cooling->die_trip[0] - cooling->cpu_hysteresis);
+			for (unsigned d = 0; d < 2; d++) {
+				nvm_limit[d] = thermal_latch(nvm_limit[d], nvm, cooling->nvm_trip[d], cooling->nvm_clear[d]);
+				__atomic_store_n(&cap_khz[d], nvm_limit[d] ? cooling->nvm_limit_khz[d] : 0, __ATOMIC_RELAXED);
+			}
+		}
+		cpu = valid && !cpu_hot && !board_hot ? 10 : 0;
+		gpu = valid && die_max[1] < cooling->die_trip[1] && !board_hot ? 10 : 0;
+	} else {
+		penalty = valid && hakios_battery_qg_ready() ? th_next_step(penalty, 10, t, &in_force) : 10;
+		cpu = gpu = 10 - penalty;
+	}
 	nanoseconds_to_absolutetime(3ULL * NSEC_PER_SEC, &fresh);
-	__atomic_store_n(&cpu_ceiling, 10 - penalty, __ATOMIC_RELAXED);
+	__atomic_store_n(&cpu_ceiling, cpu, __ATOMIC_RELAXED);
+	__atomic_store_n(&gpu_ceiling, gpu, __ATOMIC_RELAXED);
 	__atomic_store_n(&cpu_until, mach_absolute_time() + fresh, __ATOMIC_RELEASE);
 }
 #endif
@@ -191,6 +237,15 @@ read_hottest(unsigned *which, unsigned *silent)
 		}
 	}
 	hot = th_hottest(readings, n);
+	if (cooling) {
+		for (unsigned zone = 0; zone < 2; zone++) {
+			die_max[zone] = TH_NONE;
+			for (unsigned i = 0; i < TH_SENSORS && i < n; i++) {
+				if ((cooling->die_masks[zone] & (1u << i)) && readings[i] > die_max[zone])
+					die_max[zone] = readings[i];
+			}
+		}
+	}
 	*which = 0;
 	for (unsigned i = 0; i < n && hot != TH_NONE; i++) {
 		if (readings[i] == hot) {
@@ -223,6 +278,10 @@ tell_look(int32_t t, unsigned which)
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
 	hakios_tl("tl: h at %llu hottest %d sensor %u limit %s asked %s gpu %u\n", (unsigned long long)(now_ns / 1000), t, which,
 	    limits[0] ? limits : "-", asked[0] ? asked : "-", hakios_adreno_core_mhz());
+	if (cooling) {
+		hakios_tl("tl: zones cpu %d gpu %d cap_khz %u,%u gpu_ceiling %u\n",
+		    die_max[0], die_max[1], hakios_thermal_cap_khz(0), hakios_thermal_cap_khz(1), hakios_thermal_gpu_ceiling());
+	}
 	/* The Atoll OSM driver samples core zero's copy in cluster mode. The
 	 * unsigned delta handles a wrap. Do not infer a rate over a long gap. */
 	if (cpu_feedback && this_board->cpufreq.block == HAKIOS_CPUFREQ_OSM &&
@@ -322,7 +381,11 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 #if CONFIG_BATTERY_PM6150
 		if (cpu_feedback) cpu_feedback_sample(t, silent);
 #endif
-		tell_look(t, which);
+		/* On a 100 ms board sweep keep normal telemetry at 2 Hz.
+		 * Always report a passive trip or a sensor failure immediately. */
+		if (!cooling || period_ms != 100 || looks % 5 == 0 || silent ||
+		    die_max[0] == TH_NONE || die_max[1] == TH_NONE ||
+		    die_max[0] >= cooling->die_trip[0] || die_max[1] >= cooling->die_trip[1]) tell_look(t, which);
 		if (mode >= 2) {
 			/*
 			 * applied at every look, not only when the step changes: apply() writes only the groups that are not
@@ -441,6 +504,14 @@ hakios_thermal_init(void)
 		say("thermal: this board's file has no thermal { } (arch/arm64/boot/dts/NAME/board.dts): nothing read\n");
 		mode = 0;
 		return;
+	}
+	/* Boot-arg th_board=1: use external thermistors and separate CPU and GPU die zones for adaptive clocks. */
+	if (cpu_feedback && PE_parse_boot_argn("th_board", &value, sizeof(value)) && value == 1) {
+		cooling = &this_board->thermal.cooling;
+		if (!cooling->thermistors[0] || !cooling->die_masks[0] || !cooling->die_masks[1]) {
+			say("thermal: missing board cooling data, no speed increases\n");
+			return;
+		}
 	}
 	if (mode >= 2 && this_board->cpufreq.epss == 0) {
 		uint32_t found, top;

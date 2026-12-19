@@ -246,6 +246,8 @@ class Gram(unittest.TestCase):
                 self.assertIn('ufs_bench=2', line.split())
                 self.assertIn('apfs_cheap=0', line.split())
                 self.assertIn('apfs_bundles=1', line.split())
+                self.assertIn('th_board=1', line.split())
+                self.assertIn('th_period_ms=100', line.split())
                 self.assertIn('-DRAM_STORAGE_CLOCKS=1', build.loader_flags(profile).split())
                 self.assertIn(f'loader_return_after={seconds}', line.split())
                 self.assertIn('ustacks_count=14' if seconds == 900 else 'ustacks_count=10', line.split())

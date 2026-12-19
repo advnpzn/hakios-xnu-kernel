@@ -34,7 +34,7 @@ const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *si
 int sm7125_rpmh_crypto_vote(uint32_t vote) { return -1; }
 int sm7125_rpmh_ddr_vote(uint32_t vote, bool send) { return -1; }
 bool hakios_battery_qg_ready(void) { return gauge; }
-uint32_t hakios_thermal_cpu_ceiling(void) { return 10; }
+uint32_t hakios_thermal_gpu_ceiling(void) { return 10; }
 bool hakios_gpu_ready(void) { return published; }
 void hakios_adreno_stop(void) { stopped++; published = false; }
 bool MiniIOMobileFramebufferEnableA618(void) { offered = !refuse; return offered; }

@@ -2902,7 +2902,7 @@ a618_measured_mhz(void)
 }
 
 #if CONFIG_ADRENO_A618_SYSTEM
-extern uint32_t hakios_thermal_cpu_ceiling(void);
+extern uint32_t hakios_thermal_gpu_ceiling(void);
 static uint32_t a618_dvfs, a618_last_fence;
 static uint64_t a618_busy_ticks;
 
@@ -2984,7 +2984,7 @@ a618_govern(void)
 		if (!pending) load.retired = fence;
 		uint64_t ns;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-		uint32_t ceiling = hakios_thermal_cpu_ceiling();
+		uint32_t ceiling = hakios_thermal_gpu_ceiling();
 		uint32_t next = a618_target_row(&load, ns / 1000, pending, ticks, ceiling);
 		if (next != load.row) {
 			if (!a618_request_speed(next)) {

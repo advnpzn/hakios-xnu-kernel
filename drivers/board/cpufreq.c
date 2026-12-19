@@ -682,7 +682,14 @@ gov_look(const uint32_t *busy)
 		}
 		/* Thermal limits override both the UI boost and normal down hysteresis.
 		 * The loader shares one cluster but is absent from busy[]. */
-		const uint32_t limit = g->floor + (g->top - g->floor) * ceiling / 10;
+		uint32_t limit = g->floor + (g->top - g->floor) * ceiling / 10;
+#if CONFIG_QCOM_THERMAL
+		extern uint32_t hakios_thermal_cap_khz(unsigned);
+		uint32_t cap = gov_adaptive ? hakios_thermal_cap_khz(d) : 0;
+		/* A board cooling request takes precedence over the loader's
+		 * normal performance floor. The original row is still restored. */
+		while (cap && limit && g->khz[limit] > cap) limit--;
+#endif
 		want = MIN(MAX(want, g->floor), limit);
 		if (want >= g->row || g->row > limit) {
 			gov_set(g, want);
