@@ -375,6 +375,14 @@ class Gram(unittest.TestCase):
                 args = build.boot_line(self.board, 'darwin_metal').split()
                 self.assertTrue({'ustacks_threads=1', 'ustacks_at=25', 'ustacks_ms=2000',
                                  'ustacks_count=0', 'hakios_watchdog=120'} <= set(args))
+                self.assertNotIn('hakios_prof=SpringBoard', args)
+                with patch.dict(os.environ, GRAM_UI_PROFILE='1'):
+                    line = build.boot_line(self.board, 'darwin_metal')
+                    self.assertTrue({'hakios_prof=SpringBoard', 'hakios_prof_main=1',
+                                     'hakios_prof_secs=10'} <= set(line.split()))
+                    self.assertLess(len(line), 1024)
+            with patch.dict(os.environ, GRAM_UI_PROFILE='1'), self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
         with patch.dict(os.environ, GRAM_USTACKS='backboardd'):
             self.assertIn('ustacks=backboardd', build.boot_line(self.board, 'darwin_metal').split())
             self.assertNotIn('ustacks=', build.boot_line(self.board, 'first'))

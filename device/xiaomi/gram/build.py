@@ -200,6 +200,13 @@ def boot_line(board, stage='first'):
             args['metal_fps'] = 'metal_fps=draws,mainpass'
             args['bl_trace'] = 'bl_trace=1'
         sample = os.environ.get('GRAM_USTACKS', '')
+        profile_ui = os.environ.get('GRAM_UI_PROFILE', '0')
+        require(profile_ui in ('0', '1') and (profile_ui == '0' or
+                (trace == '1' and manual_boot(stage) and sample == 'SpringBoard')),
+                'GRAM_UI_PROFILE=1 requires supervised SpringBoard watchdog tracing')
+        if profile_ui == '1':
+            args.update(prof='hakios_prof=SpringBoard', prof_main='hakios_prof_main=1',
+                        prof_secs='hakios_prof_secs=10')
         if sample:
             names = sample.split(',')
             require(len(sample) < 32 and len(names) == len(set(names)) and

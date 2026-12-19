@@ -46,6 +46,19 @@ static const char *const emu_names[EMU_KINDS] = {
 };
 static uint64_t emu_count[EMU_KINDS];
 
+/* Read the existing counters at the profiler's cadence without adding
+ * another operation to each exception. No process addresses are exposed. */
+uint64_t hakios_emulated_total(void);
+uint64_t
+hakios_emulated_total(void)
+{
+	uint64_t n = 0;
+	for (unsigned i = 0; i < EMU_KINDS; ++i) {
+		n += __atomic_load_n(&emu_count[i], __ATOMIC_RELAXED);
+	}
+	return n;
+}
+
 static uint64_t
 xreg(arm_saved_state_t *ss, unsigned n, bool sp)
 {
