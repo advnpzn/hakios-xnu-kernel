@@ -2,13 +2,6 @@
 /* ------------------------------------------------------------------------ */
 /* Platform description                                                     */
 
-#ifdef LOADER_RAM_ONLY
-static uint32_t pon_rd(uint64_t address) { return *(volatile uint32_t *)(uintptr_t)address; }
-static void pon_wr(uint64_t address, uint32_t v) { *(volatile uint32_t *)(uintptr_t)address = v; }
-static void pon_wait_us(void) { BS->stall(1); }
-#endif
-#include "ram_pon.h"
-
 struct platform {
 	const char *name;
 	uint64_t io_base, io_size;       /* one window covering the SoC peripherals */

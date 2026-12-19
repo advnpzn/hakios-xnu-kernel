@@ -1,3 +1,4 @@
+/* Part of the loader (included by loader.c, not compiled alone): bootloader restart on a Qualcomm Gen2 PON. */
 /* Optional Qualcomm Gen2 primary PON, version 5 SPMI arbiter.
  * The RAM loader runs single-threaded with no active kernel on reset.
  * Only the firmware's boot reason is writable, never reset sequencing.

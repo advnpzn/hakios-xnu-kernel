@@ -41,6 +41,7 @@ print(const char *format, ...)
 	va_end(list);
 }
 
+#include "src/ram_pon.h"
 #include "src/platform.h"                       /* struct platform, and the tests' boards (platforms.h) */
 static const struct platform *PLAT;
 #include "src/block_page.h"

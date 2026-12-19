@@ -31,6 +31,12 @@
 #include "src/logstore.c"         /* the log kept across runs: a raw write to a partition (phone only) */
 #include "src/devicetree.c"       /* the writer of the Apple-format device tree */
 #include "src/identity_given.c"   /* which iPhone Darwin is told it runs on: built in, or from the payload */
+#ifdef LOADER_RAM_ONLY
+static uint32_t pon_rd(uint64_t address) { return *(volatile uint32_t *)(uintptr_t)address; }
+static void pon_wr(uint64_t address, uint32_t v) { *(volatile uint32_t *)(uintptr_t)address = v; }
+static void pon_wait_us(void) { BS->stall(1); }
+#endif
+#include "src/ram_pon.h"          /* optional reboot reason for a board with a Gen2 PON */
 #include "src/platform.h"         /* struct platform: what the loader needs to know of a machine; includes the generated platforms.h */
 #include "src/return.c"           /* the reset, the way back from the kernel, the jump into it */
 #include "src/othercore.c"        /* the kernel on another core: the stub it starts in, its log read while it runs */

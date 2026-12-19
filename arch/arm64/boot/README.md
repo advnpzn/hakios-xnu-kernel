@@ -59,6 +59,7 @@ as when it was one file.
 | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
 | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |
 | `src/pac.c` | Pointer authentication of the kernel image: keys, and the image's pointers signed. |
+| `src/ram_pon.h` | Optional Gen2 PON bootloader restart for a RAM diagnostic. Verify peripheral and SPMI ownership before changing the reboot reason. |
 | `src/ram_only.h` | Optional USB diagnostic command policy and selected display check. |
 | `src/run.c` | The kernel loaded, given its device tree and boot arguments, and run. |
 | `src/usb.c` | The USB command channel: a small server of the fastboot protocol. |
