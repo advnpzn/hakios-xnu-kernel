@@ -43,7 +43,7 @@ def select(model, panel, stage='first'):
             bootargs.append('backlight=1')
     return dict(**row, board_id=board['board_id'], revision=board['revision'], stage=stage,
                 wled=route, restart_reason=board.get('restart_reason'), bootargs=bootargs,
-                family=DATA['family'], soc=DATA['soc'],
+                pon_channel=board.get('pon_channel'), family=DATA['family'], soc=DATA['soc'],
                 msm_id=DATA['msm_id'], panel=panel, active=display['active'], node=display['node'],
                 features=features, description=f"{row['name']} ({row['product']}, {display['label']})")
 
@@ -81,6 +81,8 @@ def render(profile):
     values['framebuffer'] = PRODUCT['framebuffer']
     address = profile['restart_reason']
     values['restart'] = f'\n\t\tqcom-restart-reason = <{address}>;' if address else ''
+    if profile['pon_channel'] is not None:
+        values['restart'] += f'\n\t\tqcom-pon-gen2-channel = <{profile["pon_channel"]}>;'
     values['header_version'] = PRODUCT['boot']['header_version']
     values['bootargs'] = ', '.join(json.dumps(a) for a in profile['bootargs'])
     values['backlight'] = 'type = "soft";'
