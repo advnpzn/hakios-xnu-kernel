@@ -854,6 +854,9 @@ static void
 service_clock(void)
 {
 	struct loader_watch watch = { .magic = WATCH_MAGIC };
+	CHECK(ufs_sleep_us(0) == 0 && ufs_sleep_us(1999) == 0, "quick replies");
+	CHECK(ufs_sleep_us(2000) == 125 && ufs_sleep_us(11999) == 125, "large replies");
+	CHECK(ufs_sleep_us(12000) == 1000 && ufs_sleep_us(19000000) == 1000, "long stalls");
 	ufs_watch = &watch;
 	watch.freq = 19200000;
 	CHECK(ufs_loader_ns(19200) == 1000000, "one millisecond at 19.2 MHz");

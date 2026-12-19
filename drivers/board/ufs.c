@@ -369,13 +369,27 @@ ufs_page_wrong(void)
 }
 
 /*
+ * On Gram a 1 MiB transfer often completes just after the initial 2 ms
+ * poll. A whole millisecond asleep costs almost half that transfer again.
+ * Use short timed waits through the normal 4 MiB window, then back off.
+ * Enforce the timeout by elapsed time, independent of wakeup granularity.
+ */
+static uint32_t
+ufs_sleep_us(uint64_t elapsed_us)
+{
+	if (elapsed_us < 2000) return 0;
+	if (elapsed_us < 12000) return 125;
+	return 1000;
+}
+
+/*
  * Native blocks [lba, lba + count) of partition part, one request of at most the buffer's size:
  * read into dst, or, with src, written from there. Called with ufs_lock held.
  */
 static int
 ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *dst, const uint8_t *src)
 {
-	uint64_t bytes = count * ufs_page->part[part].block_size, started, waited_ms = 0;
+	uint64_t bytes = count * ufs_page->part[part].block_size, started;
 	uint32_t seq = ++ufs_seq;
 	int64_t status;
 
@@ -425,18 +439,11 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 
 	started = mach_absolute_time();
 	while (ufs_page->answer.answered != seq) {
-		/* spin briefly for a quick answer, then sleep a millisecond at a time */
 		uint64_t us;
 
 		absolutetime_to_nanoseconds(mach_absolute_time() - started, &us);
 		us /= 1000;
-		if (us < 2000) {
-			/* the answer to a small request comes in tens of microseconds: look often */
-			__builtin_arm_yield();
-			continue;
-		}
-		IOSleep(1);
-		if (++waited_ms > UFS_TIMEOUT_MS) {
+		if (us >= UFS_TIMEOUT_MS * 1000ull) {
 			/* no answer: the loader is gone or stuck; nothing more is asked of it */
 			printf("ufs: no answer from the loader to request %u in %u s: the storage is off from now on\n",
 			    seq, UFS_TIMEOUT_MS / 1000);
@@ -445,6 +452,9 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 			ufs_asking = false;     /* (what is not answered is still waited for: request != answered) */
 			return EIO;
 		}
+		uint32_t pause = ufs_sleep_us(us);
+		if (pause) delay_for_interval(pause, NSEC_PER_USEC);
+		else __builtin_arm_yield();
 	}
 	ufs_asking = false;
 	ufs_barrier();
