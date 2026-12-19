@@ -56,6 +56,7 @@ static int starts_with(const char *s, const char *prefix);
 #ifdef RAM_STORAGE_DATA
 #include "src/storage_layout.h"   /* the private UFS Data window and APFS superblocks */
 #endif
+#include "src/ufs_clocks.c"       /* opt-in firmware readings before the kernel runs */
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
 #include "src/charger_start.c"    /* the firmware's charger protocols found, the first reading (charger.c reads) */
 #include "src/othercore_start.c"  /* the kernel on another core: started through the firmware's power interface, watched */

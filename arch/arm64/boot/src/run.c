@@ -273,6 +273,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (ufs_requested >= 2) {
 		block_start();
+#ifdef RAM_STORAGE_CLOCKS
+		if (block_enabled) ufs_clock_survey();
+#endif
 #ifdef RAM_STORAGE_PARTITION
 		if (!block_enabled) {
 			print("storage: selected partition unavailable, kernel left stopped\n");
@@ -882,6 +885,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		    block_write_bytes, block_writes_refused);
 #ifdef RAM_STORAGE_DATA
 		block_report();
+#ifdef RAM_STORAGE_CLOCKS
+		print("ufs-clock: ddr samples %d min_raw %d max_raw %d\n",
+		    ufs_ddr.count, ufs_ddr.low, ufs_ddr.high);
+#endif
 #endif
 	}
 	/* ... and its other cores should all be off again: the next kernel cannot start one that is not -- the core it ran on as

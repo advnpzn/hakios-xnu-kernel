@@ -244,6 +244,7 @@ class Gram(unittest.TestCase):
                             GRAM_IO_CHECK='1'):
                 line = build.boot_line(self.board, 'darwin_metal')
                 self.assertIn('ufs_bench=2', line.split())
+                self.assertIn('-DRAM_STORAGE_CLOCKS=1', build.loader_flags(profile).split())
                 self.assertIn(f'loader_return_after={seconds}', line.split())
                 self.assertIn('ustacks_count=14' if seconds == 900 else 'ustacks_count=10', line.split())
                 flags = [v for v in build.loader_flags(profile).split() if v.startswith('-DRAM_STORAGE_FIRST_BOOT=')]

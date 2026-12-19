@@ -167,6 +167,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			/* (not while the kernel's own transfer list is in: Qualcomm's DXEs are not to touch the storage) */
 			watch_stage(WATCH_CHARGER, 0);
 			charger_poll();
+#ifdef RAM_STORAGE_CLOCKS
+			ufs_ddr_sample();
+#endif
 			last_battery = READ_SYSREG(CNTVCT_EL0);
 		}
 		if (arrived && live != NULL) {

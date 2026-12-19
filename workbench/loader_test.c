@@ -1041,6 +1041,82 @@ print_formats(void)
 	CHECK(strcmp(text, "1234567") == 0, "cut to its room: \"%s\"", text);
 }
 
+#define RAM_STORAGE_CLOCKS 1
+#include "src/ufs_clocks.c"
+
+static struct ufs_clock_proto mock_clock;
+static struct ufs_ddr_proto mock_ddr;
+static uint32_t ddr_reading, clocks_measured;
+
+static efi_status
+clock_locate(const efi_guid *guid, void *registration, void **p)
+{
+	(void)registration;
+	if (guid->a == 0x241afae6) *p = &mock_clock;
+	else if (guid->a == 0x1a7c0eb8) *p = &mock_ddr;
+	else return EFI_ERROR_BIT;
+	return 0;
+}
+
+static efi_status
+clock_read_ddr(struct ufs_ddr_proto *p, uint32_t *freq)
+{
+	*freq = ddr_reading;
+	return p == &mock_ddr && ddr_reading != UINT32_MAX ? 0 : EFI_ERROR_BIT;
+}
+
+static efi_status
+clock_id(struct ufs_clock_proto *p, const char *name, uintptr_t *id)
+{
+	*id = strstr(name, "axi") ? 1 : 2;
+	return p == &mock_clock && !strstr(name, "symbol") ? 0 : EFI_ERROR_BIT;
+}
+
+static efi_status
+clock_on(struct ufs_clock_proto *p, uintptr_t id, uint8_t *on)
+{
+	*on = id == 1;
+	return p == &mock_clock ? 0 : EFI_ERROR_BIT;
+}
+
+static efi_status
+clock_configured(struct ufs_clock_proto *p, uintptr_t id, uint32_t *freq)
+{
+	*freq = 200000000;
+	return p && id ? 0 : EFI_ERROR_BIT;
+}
+
+static efi_status
+clock_measured(struct ufs_clock_proto *p, uintptr_t id, uint32_t *freq)
+{
+	clocks_measured++;
+	CHECK(id == 1, "counter only on a running clock");
+	return clock_configured(p, id, freq);
+}
+
+static void
+storage_clocks(void)
+{
+	static efi_boot_services bs = { .locate_protocol = clock_locate };
+	BS = &bs;
+	mock_clock = (struct ufs_clock_proto){ .version = 0x10007, .get_id = clock_id,
+	    .is_on = clock_on, .get_freq = clock_configured, .calc_freq = clock_measured };
+	mock_ddr = (struct ufs_ddr_proto){ .revision = 0x30000,
+	    .current = clock_read_ddr, .maximum = clock_read_ddr };
+	ddr_reading = 800;
+	ufs_clock_survey();
+	CHECK(ufs_ddr.count == 1 && clocks_measured == 1, "initial survey");
+	ddr_reading = 1800;
+	ufs_ddr_sample();
+	ddr_reading = UINT32_MAX;
+	ufs_ddr_sample();
+	CHECK(ufs_ddr.count == 2 && ufs_ddr.low == 800 && ufs_ddr.high == 1800, "skip failed reads");
+	mock_ddr.revision--;
+	mock_clock.version--;
+	ufs_clock_survey();
+	CHECK(!ufs_ddr_sample() && ufs_ddr.count == 0 && clocks_measured == 1, "unknown revisions");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1050,6 +1126,7 @@ main(int argc, char **argv)
 		{ "unit", unit }, { "clock_as_seconds", clock_as_seconds }, { "nvram", nvram }, { "payload", payload }, { "packed_payload", packed_payload },
 		{ "payload_damaged_ones", payload_damaged_ones }, { "kernel_checked", kernel_checked }, { "device_tree_full", device_tree_full },
 		{ "command_numbers", command_numbers }, { "print_formats", print_formats },
+		{ "storage_clocks", storage_clocks },
 	};
 
 	if (argc < 2) {

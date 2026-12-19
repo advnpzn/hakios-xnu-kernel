@@ -51,6 +51,7 @@ as when it was one file.
 | `src/dsu_extents.c` | Where the DSU image lies in userdata: Android's `lp_metadata`, read. |
 | `src/dsu_place.c` | The DSU image found on the phone, and read through its extents. |
 | `src/storage_layout.h` | Checks the enrolled APFS recovery and Data containers against the private layout record before offering writes. |
+| `src/ufs_clocks.c` | Optional Qualcomm clock readings for the Gram storage check. Zero Hz means no reading. |
 | `src/ufs_service.c` | `ufs=2`, the service itself: the storage's units and partitions listed, the kernel's requests answered. |
 | `src/charger_start.c` | The firmware's charger protocols found, the first reading (`charger.c` reads). |
 | `src/othercore_start.c` | The kernel on another core: started through the firmware's power interface, watched. |

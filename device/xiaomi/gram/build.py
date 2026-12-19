@@ -201,6 +201,8 @@ def loader_flags(profile):
             extra += (f'-DRAM_STORAGE_DATA={storage.DATA_FIRST}',)
         if profile['stage'] == METAL_STAGE:
             extra += ('-DRAM_STORAGE_METAL=1',)
+            if os.environ.get('GRAM_IO_CHECK') == '1':
+                extra += ('-DRAM_STORAGE_CLOCKS=1',)
             if first_boot(profile['stage']):
                 extra += ('-DRAM_STORAGE_FIRST_BOOT=1',)
     if profile['stage'] in RADIO_STAGES:
