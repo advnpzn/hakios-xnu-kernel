@@ -32,6 +32,8 @@ class IOWatchdog : public IOService
 	thread_call_t        fTimer;
 	struct hk_watchdog   fState;
 	uint32_t             fRejected;
+	bool                 fTrace;
+	bool                 fReportedPolicy;
 	static void fire(thread_call_param_t context, thread_call_param_t arg);
 
 public:
@@ -47,6 +49,18 @@ OSDefineMetaClassAndStructors(IOWatchdog, IOService);
 bool
 IOWatchdog::publish(IOService *resources, uint32_t seconds)
 {
+	uint32_t trace = 0, observe = 0, manual = 1, board = 0, cell = 0;
+	/* hakios_watchdog_trace=1 records real check-ins and a fatal report in the private loader log. */
+	fTrace = PE_parse_boot_argn("hakios_watchdog_trace", &trace, sizeof(trace)) && trace == 1;
+	/* hakios_watchdog_observe=1 requests service observation through selector 5 while keeping the timer active.
+	 * loader_return_after=0 selects manual return under host supervision.
+	 * th_board=1 requires board cooling during service observation.
+	 * battery=2 requires PM6150 monitoring during service observation. */
+	fState.observe_services = fTrace && seconds == 120 &&
+	    PE_parse_boot_argn("hakios_watchdog_observe", &observe, sizeof(observe)) && observe == 1 &&
+	    PE_parse_boot_argn("loader_return_after", &manual, sizeof(manual)) && !manual &&
+	    PE_parse_boot_argn("th_board", &board, sizeof(board)) && board == 1 &&
+	    PE_parse_boot_argn("battery", &cell, sizeof(cell)) && cell == 2;
 	nanoseconds_to_absolutetime((uint64_t)seconds * NSEC_PER_SEC, &fState.period);
 	fLock = IOLockAlloc();
 	fTimer = thread_call_allocate_with_options(fire, this, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
@@ -131,13 +145,22 @@ IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArgu
 	if (selector == HK_WD_PANIC && !args->asyncWakePort && !args->scalarInputCount &&
 	    args->structureInput && !args->structureInputDescriptor &&
 	    !args->structureOutputDescriptor && !args->structureVariableOutputData) {
-		/* watchdogd traps if this method returns. Never log the private
-		 * report, acknowledge it as a ping, or hold the timer lock at sync. */
+		/* watchdogd traps if this method returns. Preserve the real fatal
+		 * transition, including in a diagnostic session. */
 		IOLockLock(fLock);
 		bool stop = hk_watchdog_escalate(&fState, client, args->structureInputSize,
 		    args->scalarOutputCount, args->structureOutputSize);
 		IOLockUnlock(fLock);
 		if (stop) {
+			if (fTrace) {
+				const uint8_t *data = static_cast<const uint8_t *>(args->structureInput);
+				for (unsigned i = 0; i < HK_WD_REPORT_BYTES; i += HK_WD_REPORT_PART) {
+					char text[2 * HK_WD_REPORT_PART + 1], line[192];
+					hk_watchdog_part(text, data + i);
+					snprintf(line, sizeof(line), "wd-report: %u %s\n", i, text);
+					loader_log_line(line);
+				}
+			}
 			loader_request_return("\n--- watchdogd requested panic, returning to loader ---\n");
 			return kIOReturnAborted;
 		}
@@ -175,6 +198,8 @@ IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArgu
 		thread_call_enter_delayed(fTimer, fState.deadline);
 	}
 	uint64_t count = fState.checkins;
+	bool reportPolicy = fTrace && !fReportedPolicy && selector == HK_WD_DEFANGED && result == HK_WD_OK;
+	if (reportPolicy) fReportedPolicy = true;
 	bool logReject = result != HK_WD_OK && fRejected < 8;
 	if (logReject) {
 		fRejected++;
@@ -183,10 +208,19 @@ IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArgu
 	if (logReject) {
 		IOLog("IOWatchdog: rejected selector %u (result %d)\n", selector, (int)result);
 	}
+	if (reportPolicy) {
+		loader_log_line(fState.observe_services ? "wd-policy: selector 5 observe services\n" :
+		    "wd-policy: selector 5 enforce services\n");
+	}
 	switch (result) {
 	case HK_WD_OK:
 		if (selector == HK_WD_CHECKIN && (count <= 3 || count % 12 == 0)) {
 			IOLog("IOWatchdog: watchdogd check-in %llu\n", count);
+			if (fTrace) {
+				char line[80];
+				snprintf(line, sizeof(line), "wd-policy: watchdogd check-in %llu\n", count);
+				loader_log_line(line);
+			}
 		}
 		return kIOReturnSuccess;
 	case HK_WD_BAD_ARGUMENT:

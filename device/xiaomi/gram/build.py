@@ -168,6 +168,11 @@ def boot_line(board, stage='first'):
             'GRAM_WATCHDOG_TRACE=1 requires supervised darwin_metal')
     if trace == '1':
         args['hakios_watchdog_trace'] = 'hakios_watchdog_trace=1'
+    observe = os.environ.get('GRAM_WATCHDOG_OBSERVE', '0')
+    require(observe in ('0', '1') and (observe == '0' or trace == '1'),
+            'GRAM_WATCHDOG_OBSERVE=1 requires supervised watchdog tracing')
+    if observe == '1':
+        args['hakios_watchdog_observe'] = 'hakios_watchdog_observe=1'
     target = os.environ.get('GRAM_SYSTRACE', '')
     if target:
         require(trace == '1' and target in ('SpringBoard', 'backboardd', 'chronod'),

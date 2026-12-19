@@ -122,6 +122,12 @@ class Gram(unittest.TestCase):
                              'ustacks=SpringBoard,chronod,backboardd'} <= args)
 
     def test_systrace_requires_supervision_and_one_ui_service(self):
+        with patch.dict(os.environ, GRAM_WATCHDOG_OBSERVE='1', GRAM_MANUAL_BOOT='1'):
+            with self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
+            with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1'):
+                self.assertTrue({'hakios_watchdog=120', 'hakios_watchdog_observe=1', 'th_board=1',
+                                 'battery=2'} <= set(build.boot_line(self.board, 'darwin_metal').split()))
         with patch.dict(os.environ, GRAM_SYSTRACE='SpringBoard', GRAM_MANUAL_BOOT='1'):
             with self.assertRaises(ValueError):
                 build.boot_line(self.board, 'darwin_metal')
@@ -419,6 +425,11 @@ class Gram(unittest.TestCase):
                 self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, test == seconds)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' loader_return_after=900']).returncode, 0)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' sm7125_radio=9']).returncode, 0)
+            observer = line + ' hakios_watchdog_trace=1 hakios_watchdog_observe=1'
+            self.assertEqual(subprocess.run([parser, 'cmdline', observer]).returncode == 0, seconds == 0)
+            for bad in (observer + ' hakios_watchdog_observe=1', line + ' hakios_watchdog_observe=1',
+                        observer.replace('hakios_watchdog=120', 'hakios_watchdog=0')):
+                self.assertNotEqual(subprocess.run([parser, 'cmdline', bad]).returncode, 0)
             scoped = line.replace('systrace=0', 'systrace=1') + ' hakios_watchdog_trace=1 systrace_live=1'
             for name in ('SpringBoard', 'chronod', 'backboardd'):
                 trial = scoped + ' systrace_name=' + name

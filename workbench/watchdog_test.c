@@ -12,7 +12,7 @@ main(int argc, char **argv)
 	uint8_t status[4] = {1, 1, 1, 1};
 	uint64_t scalar = 4;
 	if (argc == 1) {
-		puts("bounds open selectors panic malformed deadline restart pause stale overflow");
+		puts("bounds open selectors observe report panic malformed deadline restart pause stale overflow");
 		return 0;
 	}
 	assert(argc == 2 && !hk_watchdog_fire(&wd, 500));
@@ -40,6 +40,26 @@ main(int argc, char **argv)
 		assert(!hk_watchdog_escalate(&wd, &a, 2048, 0, 0));
 		assert(INVOKE(&a, 40, HK_WD_CHECKIN) == HK_WD_TOO_LATE);
 		assert(!hk_watchdog_fire(&wd, 131));
+	} else if (!strcmp(argv[1], "observe")) {
+		wd.observe_services = true;
+		assert(hk_watchdog_method(&wd, &a, 31, 5, 1, 0, &scalar, NULL) == HK_WD_OK && scalar == 1);
+		assert(!wd.checkins && wd.deadline == 130 && !wd.paused);
+		assert(hk_watchdog_method(&wd, &b, 32, 5, 1, 0, &scalar, NULL) == HK_WD_NOT_OPEN);
+		assert(INVOKE(&a, 40, HK_WD_CHECKIN) == HK_WD_OK && wd.deadline == 160);
+		assert(wd.checkins == 1 && hk_watchdog_fire(&wd, 160));
+	} else if (!strcmp(argv[1], "report")) {
+		uint8_t data[HK_WD_REPORT_BYTES];
+		char part[2 * HK_WD_REPORT_PART + 2];
+		for (unsigned i = 0; i < sizeof(data); i++) data[i] = (uint8_t)i;
+		for (unsigned i = 0; i < sizeof(data); i += HK_WD_REPORT_PART) {
+			memset(part, '!', sizeof(part));
+			hk_watchdog_part(part, data + i);
+			assert(strlen(part) == 2 * HK_WD_REPORT_PART && part[sizeof(part) - 1] == '!');
+			for (unsigned j = 0; j < HK_WD_REPORT_PART; j++) {
+				unsigned byte;
+				assert(sscanf(part + 2 * j, "%2x", &byte) == 1 && byte == data[i + j]);
+			}
+		}
 	} else if (!strcmp(argv[1], "selectors")) {
 		assert(hk_watchdog_method(&wd, &a, 30, 0, 1, 0, &scalar, NULL) == HK_WD_OK && scalar == 1);
 		assert(hk_watchdog_method(&wd, &a, 31, 5, 1, 0, &scalar, NULL) == HK_WD_OK && !scalar);

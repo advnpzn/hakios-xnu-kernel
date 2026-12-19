@@ -296,6 +296,19 @@ trace. This takes a snapshot of all three processes every ten seconds.
 Gram adds the CoreDuet and Knowledge directories from the Darwin builder
 to the Data template. The bootstrap reports whether they already existed.
 
+An optional diagnostic build can also set `GRAM_WATCHDOG_OBSERVE=1`
+with both manual mode and watchdog tracing. IOWatchdog then reports
+userspace observation mode through selector 5. This policy applies
+to **all** monitored services. It does not provide any service replies,
+change the kernel check-in deadline or acknowledge a fatal request.
+Keep host telemetry active. Leave this option unset when measuring
+normal watchdog enforcement.
+
+In a watchdog trace, selector 2 records an accepted 2,048-byte fatal
+report as 32 offset-tagged hexadecimal lines in the private loader log
+before returning to the loader. The report can contain personal data.
+Never include it in published logs or product archives.
+
 For a manual session, `GRAM_WATCHDOG_TRACE=1` records the reason string
 when watchdogd terminates SpringBoard or thermalmonitord. It also logs
 the receiving PID and queue depth for up to 64 full queues encountered

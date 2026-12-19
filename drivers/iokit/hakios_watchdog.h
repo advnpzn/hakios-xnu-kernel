@@ -15,7 +15,23 @@ struct hk_watchdog {
 	uint64_t checkins;
 	bool paused;
 	bool expired;
+	bool observe_services;          /* selector 5 only, independent of the timer */
 };
+
+/* The private panic record can contain binary data and line breaks. Keep
+ * it out of the system log. Encode each bounded part for the RAM trace. */
+#define HK_WD_REPORT_BYTES 2048u
+#define HK_WD_REPORT_PART 64u
+static inline void
+hk_watchdog_part(char *out, const uint8_t *data)
+{
+	static const char hex[] = "0123456789abcdef";
+	for (unsigned i = 0; i < HK_WD_REPORT_PART; i++) {
+		out[2 * i] = hex[data[i] >> 4];
+		out[2 * i + 1] = hex[data[i] & 15];
+	}
+	out[2 * HK_WD_REPORT_PART] = 0;
+}
 
 enum hk_watchdog_method {
 	HK_WD_ENABLED = 0,
@@ -41,7 +57,7 @@ hk_watchdog_escalate(struct hk_watchdog *wd, const void *owner, uint32_t input_b
 {
 	/* 24B119 sends one fixed-sized diagnostic. It expects the machine
 	 * to stop, even if the last check-in deadline has just passed. */
-	if (!owner || owner != wd->owner || wd->expired || input_bytes != 2048 ||
+	if (!owner || owner != wd->owner || wd->expired || input_bytes != HK_WD_REPORT_BYTES ||
 	    output_scalars || output_bytes) {
 		return false;
 	}
@@ -107,7 +123,7 @@ hk_watchdog_method(struct hk_watchdog *wd, const void *owner, uint64_t now,
 		if (scalars != 1 || !scalar || bytes) {
 			return HK_WD_BAD_ARGUMENT;
 		}
-		*scalar = selector == HK_WD_ENABLED && !wd->paused;
+		*scalar = selector == HK_WD_ENABLED ? !wd->paused : wd->observe_services;
 		break;
 	case HK_WD_IOKIT:
 		if (scalars || bytes != 2 || !data) {
