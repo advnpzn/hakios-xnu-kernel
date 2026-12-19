@@ -89,6 +89,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("no kernel in payload\n");
 		return 0;
 	}
+#ifdef LOADER_RAM_ONLY
+	if (!pi.ramdisk_size || pi.resident_rd || pi.resident_size || pi.forced_base || pi.checkpoint) {
+		print("RAM diagnostics need an inline root and automatic memory placement\n");
+		return 0;
+	}
+#endif
 	if (!have_checkpoint) {
 		checkpoint = pi.checkpoint;
 	}
@@ -231,6 +237,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
 	}
+#ifdef LOADER_RAM_ONLY
+	if (ufs_requested || block_write_requested || block_probe_requested || hc_requested) {
+		print("RAM diagnostics have no storage service\n");
+		return 0;
+	}
+#endif
 	if (battery_requested) {
 		charger_start();
 	}

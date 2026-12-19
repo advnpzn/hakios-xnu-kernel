@@ -6,6 +6,22 @@ fb_command(char *cmd)
 
 	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
 
+#ifdef LOADER_RAM_ONLY
+	if (!ram_command(cmd, busy)) {
+		fb_reply("FAIL", "RAM diagnostics only");
+		return;
+	}
+	if (str_eq(cmd, "getvar:selection")) {
+		fb_reply("OKAY", RAM_NAME(RAM_SELECTION));
+		return;
+	}
+	if (str_eq(cmd, "oem run") &&
+	    !ram_display_matches(PLAT, SCREEN.base, SCREEN.width, SCREEN.height, SCREEN.stride)) {
+		fb_reply("FAIL", "wrong board or display");
+		return;
+	}
+#endif
+
 	{
 		if (busy && (starts_with(cmd, "oem ramdisk") || starts_with(cmd, "download:") || starts_with(cmd, "oem run") ||
 		    starts_with(cmd, "oem selftest") || starts_with(cmd, "oem hang") || starts_with(cmd, "oem recording") ||

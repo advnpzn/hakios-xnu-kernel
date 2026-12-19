@@ -9,6 +9,9 @@ static uint8_t dsu_check[8u << 20] __attribute__((aligned(4096)));
 static int
 dsu_write(efi_block_io *data, uint64_t offset, const uint8_t *src, uint64_t n)
 {
+#ifdef LOADER_RAM_ONLY
+	return 0;
+#endif
 	uint64_t bs = data->media->block_size, image_at = 0;
 
 	if (bs == 0 || offset % bs || n % bs || offset > dsu_bytes || n > dsu_bytes - offset) {

@@ -52,6 +52,10 @@
 #include "src/unit.c"             /* this unit's identity: serial numbers, ECID, addresses, from one seed */
 #include "src/window.c"           /* the kernel's memory: the firmware's map and the block chosen from it */
 #include "src/pac.c"              /* pointer authentication of the kernel image: keys, and the image's pointers signed */
+#ifdef LOADER_RAM_ONLY
+static int starts_with(const char *s, const char *prefix);
+#endif
+#include "src/ram_only.h"         /* restrictions for a USB diagnostic build */
 #include "src/run.c"              /* the kernel loaded, given its device tree and boot arguments, and run */
 #include "src/usb.c"              /* the USB command channel: a small server of the fastboot protocol */
 #include "src/dsu_write.c"        /* the system image written through its extents, and nowhere else */
@@ -98,6 +102,9 @@ efi_main(efi_handle image, efi_system_table *st)
 		print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	}
 	print("platform %s\n", PLAT->name);
+#ifdef LOADER_RAM_ONLY
+	print("RAM diagnostics %s, storage services disabled\n", RAM_NAME(RAM_SELECTION));
+#endif
 
 	install_exception_hook();
 	wdt_arm();
@@ -123,6 +130,11 @@ efi_main(efi_handle image, efi_system_table *st)
 		}
 	}
 
+#ifdef LOADER_RAM_ONLY
+	/* Only a host can start this build. Never fall through to a bundled kernel. */
+	ST->rt->reset_system(2 /* EfiResetShutdown */, 0, 0, NULL);
+	return 0;
+#endif
 	/* One-shot mode: run the kernel that came with the image, then reset. */
 	if (have_payload) {
 		run_kernel(0, 0);

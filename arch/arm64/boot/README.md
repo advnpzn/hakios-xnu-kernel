@@ -59,6 +59,7 @@ as when it was one file.
 | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
 | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |
 | `src/pac.c` | Pointer authentication of the kernel image: keys, and the image's pointers signed. |
+| `src/ram_only.h` | Optional USB diagnostic command policy and selected display check. |
 | `src/run.c` | The kernel loaded, given its device tree and boot arguments, and run. |
 | `src/usb.c` | The USB command channel: a small server of the fastboot protocol. |
 | `src/dsu_write.c` | The system image written through its extents, and nowhere else. |
@@ -125,3 +126,17 @@ flashes anything.
 
 Renoir is currently started by a resident USB loader from the team's working tree, which is not in this
 repository; it passes the same board name.
+
+## USB diagnostics in RAM
+
+A bring-up build can define `LOADER_RAM_ONLY` in `LOADER_CFLAGS`. Supply
+`RAM_PLATFORM` (the generated platform symbol), `RAM_WIDTH`, `RAM_HEIGHT`,
+`RAM_STRIDE` (bytes per row) and `RAM_SELECTION` (a single identifier for
+`fastboot getvar selection`). The loader checks the board and geometry before
+`oem run`. A shared framebuffer cannot verify a retail model or a panel.
+
+In this mode a host stages the kernel and its inline root over USB. The
+loader keeps logs in memory, declines storage service requests and skips
+one-shot boot. The host can fetch a log or screenshot, stop a run and
+request the bootloader after the kernel returns. The loader cannot contain
+an arbitrary kernel. Use a trusted build with a RAM root and storage off.

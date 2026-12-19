@@ -391,6 +391,11 @@ block_poll(void)
 				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
+#ifdef LOADER_RAM_ONLY
+			s = EFI_ERROR_BIT | 8; /* EFI_WRITE_PROTECTED */
+			bytes = 0;
+			block_writes_refused++;
+#else
 			if ((block_part_kept[part].flags & BLOCK_PART_RAW_GPT) || block_write_part < 0 ||
 			    part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
 				/* not darwin, or not past what the build writes from the computer: never */
@@ -434,6 +439,7 @@ block_poll(void)
 					block_write_bytes += bytes;
 				}
 			}
+#endif
 		} else if (op == BLOCK_OP_READ) {
 			uint64_t io_lba = lba;
 

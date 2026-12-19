@@ -106,6 +106,11 @@ static void hc_take_back(const char *when);
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
+#ifdef LOADER_RAM_ONLY
+	/* Keep even early failures in RAM. The host fetches them with oem log. */
+	compose_logs(klog, klog_len);
+	return;
+#endif
 	efi_block_io *bio = find_log_partition();
 
 

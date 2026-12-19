@@ -122,6 +122,12 @@ usb_wait(uint8_t endpoint)
 			usb_connected = (data.device_state == UsbDeviceStateConnected);
 			return -1;
 		}
+#ifdef LOADER_RAM_ONLY
+		/* Do not leave a disconnected phone busy waiting after its timed run. */
+		if (!usb_connected && !running_live && READ_SYSREG(CNTVCT_EL0) - began > 20 * freq) {
+			ST->rt->reset_system(2 /* EfiResetShutdown */, 0, 0, NULL);
+		}
+#endif
 		/* with a kernel running, a host that went away must not keep this core from watching it */
 		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
 			return -1;
