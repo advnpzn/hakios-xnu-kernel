@@ -3110,7 +3110,9 @@ adreno_thread(void *arg, wait_result_t result)
 
 /* a618_draw=1 runs a fixed tile, 2 adds 120 full offscreen fills,
  * 3 adds a flat triangle, 4 draws two interpolated triangles after the fills.
- * loader_return_after=35..60 bounds the stage.
+ * loader_return_after=35..60 bounds offscreen tests, while system Metal takes 360 or 900 seconds or 0 for supervised manual return.
+ * hakios_watchdog=120 requires the software watchdog in manual mode.
+ * th_board=1 requires board cooling in manual mode.
  * thermal=1 enables temperature monitoring. ufs=0 for drawing tests, ufs=2 for a bounded storage boot.
  * battery=2 requires the PM6150 fuel gauge on a system boot.
  * gpu=1 keeps a verified queue for system use with the private Metal profile.

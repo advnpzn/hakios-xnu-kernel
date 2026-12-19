@@ -679,7 +679,7 @@ loader_checkpoint(uint64_t n)
 }
 
 /*
- * boot-arg loader_return_after=<seconds>: hand control back to the loader
+ * boot-arg loader_return_after=<seconds>: 0 omits the timer. Positive values hand control back to the loader
  * after that long, whatever the kernel is doing. This is how the log gets out
  * when the kernel does not panic but simply waits (e.g. for a root device).
  */
