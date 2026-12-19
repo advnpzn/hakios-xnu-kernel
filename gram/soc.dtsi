@@ -1,0 +1,59 @@
+/dts-v1/;
+
+// Qualcomm SM7125 (Snapdragon 720G, Atoll).
+// Block addresses, CPU topology and PSCI from the live Atoll FDT.
+// Clock offsets from LineageOS/android_kernel_xiaomi_sm6250 at 803b5586.
+/ {
+	name = "sm7125";
+	description = "Qualcomm Snapdragon 720G";
+
+	// Branch offsets from gcc-atoll.c and dispcc-atoll.c. The GDSC is at 0xaf03000.
+	clocks {
+		gcc = <0x00100000>;
+		gcc-disp-ahb-cbcr = <0xb00c>;
+		dispcc = <0x0af00000>;
+		dispcc-mdss-gdscr = <0x3000>;
+		dispcc-mdss-ahb-cbcr = <0x2080>;
+		dispcc-mdss-pclk0-cbcr = <0x2004>;
+		dispcc-mdss-mdp-cbcr = <0x200c>;
+	};
+
+	display {
+		dsi0 = <0x0ae94000>;
+		intf1 = <0x0ae6b800>;
+	};
+
+	// No linear pins block. Atoll uses three TLMM tiles.
+	spmi {
+		core = <0x0c440000>;
+		cnfg = <0x0c40a000>;
+		observer = <0x0e600000>;
+		channels = <0x0c600000>;
+		ee = <0>;
+	};
+
+	thermal {
+		tsens = <0x0c263000 0x0c265000>;
+	};
+
+	// The range at 0x18321000 is L3. Only the second and third ranges clock CPUs.
+	cpufreq {
+		block = "osm";
+		epss = <0x18323000>;
+		epss-domain-size = <0x1400>;
+		domains = <0x18323000 0x18325800>;
+		domain-cores = <6 2>;
+	};
+
+	platform {
+		io-base = <0x00100000>;
+		io-size = <0x3ff00000>;
+		gic-dist = <0x17a00000>;
+		gic-redist = <0x17a60000>;
+		ufs = <0x01d84000>;
+		psci = "smc";
+		cores = <8>;
+		core-shift = <8>;
+		small-cores = <0x3f>;
+	};
+};

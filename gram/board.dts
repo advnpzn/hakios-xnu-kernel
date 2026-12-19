@@ -1,0 +1,44 @@
+/dts-v1/;
+
+// POCO M2 Pro, model M2003J6CI, Huaxing FT8756.
+// Sources and validation status are recorded in the package README.
+/ {
+	name = "gram";
+	description = "POCO M2 Pro (gram, Huaxing FT8756)";
+	soc = "sm7125";
+	features = <>;
+
+	// Select the SoC's two TSENS blocks. The build requires both OSM
+	// frequency floors even in read-only mode. Do not change clock votes.
+	thermal {
+		floor-mhz = <300 652>;
+	};
+
+	backlight {
+		type = "soft";
+	};
+
+	// PM6150 RTC peripheral, left off.
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM6150's RTC";
+	};
+
+	// Display reservation for this board.
+	loader {
+		fb-base = <0x9c000000>;
+	};
+
+	uefi {
+		fd-base = <0x9fd00000>;
+		fd-size = <0x200000>;
+		header-version = <1>;
+	};
+
+	// Atoll uses PPI 19. The CPU recorded here is the one Mu releases for XNU.
+	boot {
+		fastboot-product = "gram";
+		cpus = <1>;
+		bootargs = "rd=md0", "vtimer_intid=19", "fbwidth=0", "fbheight=0", "bootcpu=7", "ufs=0", "rtc=0", "cpufreq=0", "thermal=0", "loader_return_after=14";
+	};
+};

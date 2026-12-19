@@ -1,0 +1,28 @@
+# POCO M2 Pro (gram)
+
+This package describes Xiaomi M2003J6CI, revision 1, with the Huaxing FT8756
+display. The observed product was `gram`, the SoC ID was `<443 0>` and the
+board ID was `<0x60022 1>`. Confirm the active panel is
+`dsi_ft8756_huaxing_vid_display` on the phone before booting.
+
+## Sources
+
+* The stock live tree supplied the Atoll interrupt controller, PPI 19,
+  PSCI topology, TSENS, SPMI, display blocks and OSM domains. The first OSM
+  range controls L3. The following ranges serve the six small and two big cores.
+* The [Qualcomm clock drivers](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/tree/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/clk/qcom)
+  supplied the GCC and DISPCC offsets. The frequency floors are reference
+  values. The diagnostic leaves clock votes alone.
+* [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium/blob/36a4624648fcd13aff7ef1d50af835c12c75303a/Platforms/Xiaomi/miatollPkg/miatoll.dsc)
+  assigns model 5 to this SKU. The port uses a 2 MiB descriptor at
+  `0x9fd00000` and a 1080 × 2400 framebuffer at `0x9c000000` with a
+  4320-byte stride. The physical phone confirmed that geometry.
+
+## Validation on 2026-12-19
+
+This initial data-only revision passes the schema in `common` at `af2c2899`.
+Comparing the Huaxing panel against the live tree found 19 matching values,
+zero differences and 21 values the comparison could not check. It contains
+no storage mapping. Booting requires the timer and RAM loader changes in
+`gram-ios27` and a matching local UEFI build. Schema validation alone does
+not establish that a kernel can run on this phone.
