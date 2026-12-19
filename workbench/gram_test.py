@@ -225,6 +225,13 @@ class Gram(unittest.TestCase):
         with patch.dict(os.environ, GRAM_USTACKS='backboardd extra'):
             with self.assertRaises(ValueError):
                 build.boot_line(self.board, 'darwin_metal')
+        with patch.dict(os.environ, GRAM_USTACKS='lsd,backboardd,thermalmonitord'):
+            args = build.boot_line(self.board, 'darwin_metal').split()
+            self.assertIn('ustacks=lsd,backboardd,thermalmonitord', args)
+            self.assertIn('ustacks_count=10', args)
+        for invalid in ('lsd,lsd', 'lsd,', 'lsd,backboardd,thermalmonitord,SpringBoard', 'lsd,other'):
+            with patch.dict(os.environ, GRAM_USTACKS=invalid), self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
         client = struct.pack('<4I', 0xfeedfacf, 0x0100000c, 0x80000002, 2) + \
             b'_MTLCreateSystemDefaultDevice\0metal-hardware: '
         self.assertEqual(metal.hardware_check(client), hashlib.sha256(client).hexdigest())

@@ -140,10 +140,15 @@ def boot_line(board, stage='first'):
             args['cpufreq_table'] = 'cpufreq_table=1'
         sample = os.environ.get('GRAM_USTACKS', '')
         if sample:
-            require(sample in ('backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator'),
+            names = sample.split(',')
+            require(len(sample) < 32 and len(names) == len(set(names)) and
+                    set(names) <= {'backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator'},
                     'unsupported Gram stack sample target')
             args.update(ustacks='ustacks=' + sample, at='ustacks_at=124', interval='ustacks_ms=13000',
                         snapshots='ustacks_count=5', threads='ustacks_tname=*')
+            if len(names) > 1:
+                args.update(at='ustacks_at=75', interval='ustacks_ms=30000', snapshots='ustacks_count=10',
+                            cpu='cputop=20')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())

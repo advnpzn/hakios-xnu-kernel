@@ -189,7 +189,10 @@ launchd, measures a 4 MiB allocation and release, imports shared pages,
 copies and fills buffers, and reads back a 32 × 16 render target.
 Its alarm is 25 seconds. The normal boot omits this executable.
 `GRAM_USTACKS=backboardd` requests five stack samples starting at
-124 seconds. Stack samples and framebuffer captures stay private.
+124 seconds. With multiple process names, for example
+`GRAM_USTACKS=lsd,backboardd,thermalmonitord`, the loader collects ten
+samples at 30-second intervals starting at 75 seconds and enables periodic
+CPU summaries. Stack samples and framebuffer captures stay private.
 
 The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
 for the OSM CPU clocks. The hardware check also prints the available rows.

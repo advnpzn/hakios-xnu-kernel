@@ -738,10 +738,10 @@ beside the code, so the file named in each heading has the full explanation.
 | Argument | What the source says |
 | --- | --- |
 | `systrace` | Bring-up aid: with boot-arg systrace set, describe every fatal-looking exception a user thread takes, before it is delivered. |
-| `ustacks` | ustacks=NAME ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of every process called NAME is -- pc, lr and the return addresses up the stack. |
-| `ustacks_at` | ustacks=NAME ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of every process called NAME is -- pc, lr and the return addresses up the stack. |
+| `ustacks` | ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of the named processes is -- pc, lr and the return addresses up the stack. |
+| `ustacks_at` | ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of the named processes is -- pc, lr and the return addresses up the stack. |
 | `ustacks_count` | ustacks_count=N: so many times, then no more (0: for ever) |
-| `ustacks_ms` | ustacks=NAME ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of every process called NAME is -- pc, lr and the return addresses up the stack. |
+| `ustacks_ms` | ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of the named processes is -- pc, lr and the return addresses up the stack. |
 | `ustacks_threads` | ustacks_threads=N: only the first N (1: the main thread) |
 | `ustacks_tname` | ustacks_tname=TEXT: only the threads whose name has TEXT in it (ustacks_tname=coreanimation: the window server's render-server and its other threads), each line with the thread's name and, in the first, the time in microseconds of mach_absolute_time (as the "tl:" lines of tools/latency.py); the line… |
 

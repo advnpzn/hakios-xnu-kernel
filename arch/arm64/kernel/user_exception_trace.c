@@ -202,8 +202,8 @@ user_abort_trace(void)
 }
 
 /*
- * Boot-args ustacks=NAME ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot
- * (and then periodically) print where every thread of every process called NAME is -- pc, lr
+ * Boot-args ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot
+ * (and then periodically) print where every thread of the named processes is -- pc, lr
  * and the return addresses up the stack. Shows what a daemon that "does nothing" waits for.
  * ustacks_now(NAME) does it at once: under QEMU, "qemu/touch.py stacks NAME" on the host.
  * The addresses are symbolized on the host (qemu/symstack.py).
@@ -420,6 +420,23 @@ ustacks_top(void)
 	}
 }
 
+/* Exact matches only. Keep the existing bound on the total number of
+ * referenced tasks, including when services restart between samples. */
+static bool
+ustacks_selected(const char *name)
+{
+	if (name == NULL || name[0] == 0) return false;
+	const char *start = ustacks_name;
+	for (size_t i = 0; i < sizeof(ustacks_name); ++i) {
+		if (ustacks_name[i] != ',' && ustacks_name[i] != 0) continue;
+		size_t n = &ustacks_name[i] - start;
+		if (n && !strncmp(name, start, n) && name[n] == 0) return true;
+		if (ustacks_name[i] == 0) break;
+		start = &ustacks_name[i + 1];
+	}
+	return false;
+}
+
 static void
 ustacks_fire(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
@@ -435,7 +452,7 @@ ustacks_fire(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	queue_iterate(&tasks, task, task_t, tasks) {
 		struct proc *proc = get_bsdtask_info(task);
 
-		if (count < 8 && proc != NULL && strncmp(proc_name_address(proc), ustacks_name, sizeof(ustacks_name)) == 0) {
+		if (count < 8 && proc != NULL && ustacks_selected(proc_name_address(proc))) {
 			task_reference(task);
 			found[count++] = task;
 		}

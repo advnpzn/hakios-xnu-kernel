@@ -308,11 +308,24 @@ aborts_limited(void)
 	CHECK(strstr(console, "usertrap: 4991 more exceptions and aborts were not described") != NULL, "%s", console);
 }
 
+static void
+process_selection(void)
+{
+	strlcpy(ustacks_name, "lsd,backboardd,thermalmonitord", sizeof(ustacks_name));
+	CHECK(ustacks_selected("lsd") && ustacks_selected("backboardd") && ustacks_selected("thermalmonitord"),
+	    "the complete names");
+	CHECK(!ustacks_selected("ls") && !ustacks_selected("lsdaemon") && !ustacks_selected("") &&
+	    !ustacks_selected("boardd"), "only complete names");
+	strlcpy(ustacks_name, "SpringBoard", sizeof(ustacks_name));
+	CHECK(ustacks_selected("SpringBoard") && !ustacks_selected("springboard"), "single name");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
+		{ "process_selection", process_selection },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 
