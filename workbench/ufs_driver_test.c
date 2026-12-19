@@ -867,6 +867,41 @@ startup_reads(void)
 	    logged("ufs: bench:") && !n("ufs_errors"), "sequential benchmark: %s", log_text);
 	hakios_var_save_on_return();
 	CHECK(logged("ufs: shutdown: read") && !writes_asked, "read-only benchmark");
+	/* This loader leaves answer.reserved at zero, as an older phone image
+	 * does. Missing timestamps must not be reported as measured latency. */
+	CHECK(logged("ufs-mailbox: read matched 0 unmatched 896") &&
+	    logged("ufs-mailbox: read locks 896") && !ufs_mailbox[BLOCK_OP_WRITE].locks, "old loader: %s", log_text);
+}
+
+static void
+mailbox_timings(void)
+{
+	struct loader_watch watch = { .magic = WATCH_MAGIC, .freq = 19200000 };
+	struct ufs_mailbox_stats *s = &ufs_mailbox[BLOCK_OP_READ];
+	const uint64_t wrap = 1ULL << 32;
+
+	/* 20 us before pickup across the wrap, 30 us serving, 10 us
+	 * from the end of service to the client's observation. */
+	ufs_mailbox_record(s, wrap - 192, 192, 576, wrap + 960, 54);
+	ufs_mailbox_record(s, wrap + 960, 1152, 192, wrap + 1728, 6);
+	CHECK(s->matched == 2 && s->pickup == 576 && s->service == 768 && s->observe == 576,
+	    "each matched interval counted once");
+	CHECK(s->max_pickup == 384 && s->max_service == 576 && s->max_observe == 384,
+	    "maxima are per phase");
+	CHECK(s->usb_posts == 1 && s->usb_pickup == 384, "only requests posted in a USB stage");
+
+	ufs_mailbox_record(s, 11, 10, 2, 20, 5);           /* before publication */
+	ufs_mailbox_record(s, 11, 21, 2, 20, 5);           /* after completion */
+	ufs_mailbox_record(s, 11, 15, 6, 20, 5);           /* service too long */
+	ufs_mailbox_record(s, 11, 15, 1, wrap + 11, 5);    /* ambiguous epoch */
+	ufs_mailbox_record(s, 11, 0, 1, 20, 5);            /* no timestamp */
+	CHECK(s->unmatched == 5 && s->matched == 2 && s->usb_posts == 1, "discard inconsistent samples");
+	ufs_watch = &watch;
+	ufs_mailbox_report();
+	CHECK(logged("read matched 2 unmatched 5 pickup_us 30 service_us 40 observe_us 30") &&
+	    logged("max_pickup_us 20 max_service_us 30 max_observe_us 20 usb_posts 1 usb_pickup_us 20") &&
+	    logged("write matched 0 unmatched 0"), "clock and direction: %s", log_text);
+	ufs_watch = NULL;
 }
 
 static void
@@ -892,6 +927,8 @@ the_report(void)
 	hakios_ufs_init();
 	hakios_ufs_report("now");
 	CHECK(logged("ufs: now: 0 requests") && logged("ufs: now: 0 writes into darwin, 0 bytes"), "said: %s", log_text);
+	hakios_var_save_on_return();
+	CHECK(!logged("ufs-mailbox:"), "timing stays off on an ordinary boot");
 }
 
 static void
@@ -1146,6 +1183,7 @@ main(int argc, char **argv)
 		{ "the_report", the_report, 1 }, { "the_report_read_only", the_report_read_only, 1 }, { "one_past_the_last", one_past_the_last, 1 },
 		{ "startup_reads", startup_reads, 1 },
 		{ "service_clock", service_clock, 1 },
+		{ "mailbox_timings", mailbox_timings, 1 },
 	};
 
 	if (argc < 2) {

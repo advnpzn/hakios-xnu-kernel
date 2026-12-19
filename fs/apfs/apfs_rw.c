@@ -122,6 +122,12 @@ struct apfs_rwmount {
 	 * pageouts, while transaction writes go directly via rw_dev_write. */
 	uint64_t             rm_write_payload, rm_strategy_bytes, rm_transaction_bytes, rm_pressure;
 	uint32_t             rm_trace_writers, rm_writer_reports;
+	/* apfs_writers=1. Accumulate mach_absolute_time ticks under rm_cmtx.
+	 * Requests can overlap while pushing pages and waiting for the mutex. */
+	struct rw_commit_times {
+		uint64_t attempts, pushes, push, mutex, lock;
+		uint64_t prepare, io, relock, finish;
+	}                    rm_phases;
 	/* where the time goes (microseconds, counts): kern.apfs_rw */
 	uint64_t             rm_t_dread, rm_n_dread, rm_t_dwrite, rm_n_dwrite, rm_t_flush, rm_n_flush;
 	uint64_t             rm_t_make, rm_n_make, rm_t_vcreate, rm_n_vcreate, rm_t_remove, rm_n_remove;
@@ -176,12 +182,18 @@ static struct apfs_rwmount *apfs_rw_mounts;
 extern bool hakios_vm_privileged(void);
 
 static uint64_t
-rw_us(uint64_t t0)
+rw_elapsed_us(uint64_t ticks)
 {
 	uint64_t ns;
 
-	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+	absolutetime_to_nanoseconds(ticks, &ns);
 	return ns / 1000;
+}
+
+static uint64_t
+rw_us(uint64_t t0)
+{
+	return rw_elapsed_us(mach_absolute_time() - t0);
 }
 
 /* ---- the device ---- */
@@ -461,12 +473,24 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 	struct apfs_wiolist *l;
 	uint64_t t0, ns;
 	int error;
+	bool timing = rm->rm_trace_writers != 0;
+	uint64_t entered = timing ? mach_absolute_time() : 0;
 
 	if (push) {
 		(void)vnode_iterate(rm->rm_mp, 0, rw_push_cb, NULL);
 	}
+	uint64_t pushed = timing && push ? mach_absolute_time() : entered;
 	lck_mtx_lock(&rm->rm_cmtx);
+	uint64_t serialized = timing ? mach_absolute_time() : 0;
 	rw_lock(rm);
+	if (timing) {
+		/* Even an already clean mount may have had to wait for writes. */
+		rm->rm_phases.attempts++;
+		rm->rm_phases.pushes += push;
+		rm->rm_phases.push += pushed - entered;
+		rm->rm_phases.mutex += serialized - pushed;
+		rm->rm_phases.lock += mach_absolute_time() - serialized;
+	}
 	if (rm->rm_broken || !rm->rm_dirty) {
 		error = rm->rm_broken ? EIO : 0;
 		rw_unlock(rm);
@@ -499,8 +523,11 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 	l = apfs_w_take_io(&rm->rm_w);
 	rw_unlock(rm);
 	/* the writes, without the lock */
+	uint64_t prepared = timing ? mach_absolute_time() : 0;
 	error = l != NULL ? apfs_w_io_write(&rm->rm_dev, rm->rm_w.bs, l) : 0;
+	uint64_t written = timing ? mach_absolute_time() : 0;
 	rw_lock_at(rm, "rw_commit (after the writes)");
+	uint64_t locked = timing ? mach_absolute_time() : 0;
 	apfs_w_io_done(&rm->rm_w, l, error);
 	if (error != 0) {
 		rm->rm_broken = true;
@@ -509,7 +536,16 @@ rw_commit(struct apfs_rwmount *rm, bool push)
 		    "commit whose writes went out\n", error);
 	} else {
 		apfs_w_trim(&rm->rm_w, APFS_RW_KEEP_BLOCKS);
-		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		uint64_t finished = mach_absolute_time();
+		absolutetime_to_nanoseconds(finished - t0, &ns);
+		/* These four intervals partition the existing successful commit
+		 * timer. They exclude the initial push and lock acquisition. */
+		if (timing) {
+			rm->rm_phases.prepare += prepared - t0;
+			rm->rm_phases.io += written - prepared;
+			rm->rm_phases.relock += locked - written;
+			rm->rm_phases.finish += finished - locked;
+		}
 		rm->rm_commits++;
 		rm->rm_commit_us += ns / 1000;
 		if (ns / 1000 > rm->rm_commit_us_max) {
@@ -2609,6 +2645,7 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 	bool again;
 	uint64_t commits, usec, longest, ops, fsyncs, start = mach_absolute_time(), ns;
 	uint64_t payload, pressure;
+	struct rw_commit_times phases = {0};
 
 	do {
 		error = rw_commit(rm, true);
@@ -2622,10 +2659,21 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 		fsyncs = rm->rm_fsyncs;
 		payload = rm->rm_write_payload;
 		pressure = rm->rm_pressure;
+		if (rm->rm_trace_writers) phases = rm->rm_phases;
 		rw_unlock_shared(rm);
 		lck_mtx_unlock(&rm->rm_cmtx);
 	} while (again);
 	absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
+	if (rm->rm_trace_writers) {
+		printf("apfs-rw: attempts %llu pushes %llu push_us %llu mutex_wait_us %llu lock_wait_us %llu\n",
+		    (unsigned long long)phases.attempts, (unsigned long long)phases.pushes,
+		    (unsigned long long)rw_elapsed_us(phases.push), (unsigned long long)rw_elapsed_us(phases.mutex),
+		    (unsigned long long)rw_elapsed_us(phases.lock));
+		printf("apfs-rw: commits %llu prepare_us %llu io_us %llu relock_us %llu finish_us %llu\n",
+		    (unsigned long long)commits, (unsigned long long)rw_elapsed_us(phases.prepare),
+		    (unsigned long long)rw_elapsed_us(phases.io), (unsigned long long)rw_elapsed_us(phases.relock),
+		    (unsigned long long)rw_elapsed_us(phases.finish));
+	}
 	printf("apfs-rw: payload %llu bytes, strategy %llu bytes, transaction %llu bytes, pressure %llu\n",
 	    (unsigned long long)payload, (unsigned long long)os_atomic_load(&rm->rm_strategy_bytes, relaxed),
 	    (unsigned long long)os_atomic_load(&rm->rm_transaction_bytes, relaxed), (unsigned long long)pressure);

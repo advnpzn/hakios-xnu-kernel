@@ -555,6 +555,12 @@ block_poll(void)
 	}
 	block_shared.answer.status = (int64_t)s;
 	uint64_t elapsed = READ_SYSREG(CNTVCT_EL0) - started;
+#ifdef RAM_STORAGE_CLOCKS
+	/* The timing build uses an existing reserved word. The matching
+	 * request in ufs.c bounds the interval, so only the low half of the
+	 * pickup timestamp is needed. Keep the shared page and version intact. */
+	block_shared.answer.reserved = (uint32_t)started;
+#endif
 	block_shared.answer.ticks += elapsed;
 	if (EFI_ERROR(s)) {
 		block_shared.answer.failed++;

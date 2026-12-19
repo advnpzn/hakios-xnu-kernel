@@ -382,6 +382,69 @@ ufs_sleep_us(uint64_t elapsed_us)
 	return 1000;
 }
 
+/* For the boot benchmark, match each request to its own answer on the shared
+ * CNTVCT timebase, independent of Darwin's mach_absolute_time scaling.
+ * Only the mailbox owner changes these counters. The lock wait precedes
+ * the request and one acquisition can cover more than one transfer. */
+static bool ufs_timing;
+static struct ufs_mailbox_stats {
+	uint64_t locks, lock_ticks, max_lock;
+	uint64_t matched, unmatched, pickup, service, observe;
+	uint64_t max_pickup, max_service, max_observe;
+	uint64_t usb_posts, usb_pickup;
+} ufs_mailbox[2];
+
+static inline uint64_t
+ufs_counter(void)
+{
+#if defined(__arm64__) || defined(__aarch64__)
+	__asm__ volatile ("isb" ::: "memory");
+#endif
+	return __builtin_arm_rsr64("CNTVCT_EL0");
+}
+
+static void
+ufs_mailbox_lock(uint32_t op)
+{
+	uint64_t start = ufs_timing ? ufs_counter() : 0;
+	lck_mtx_lock(&ufs_lock);
+	if (ufs_timing) {
+		struct ufs_mailbox_stats *s = &ufs_mailbox[op];
+		uint64_t ticks = ufs_counter() - start;
+		s->locks++;
+		s->lock_ticks += ticks;
+		if (ticks > s->max_lock) s->max_lock = ticks;
+	}
+}
+
+static void
+ufs_mailbox_record(struct ufs_mailbox_stats *s, uint64_t posted, uint32_t picked_up,
+    uint64_t service, uint64_t observed, uint32_t stage)
+{
+	/* A single request can straddle a 32-bit rollover. Reject ambiguous
+	 * intervals, missing timestamps (older loader) and mismatched clocks. */
+	uint64_t elapsed = observed - posted;
+	uint32_t pickup = picked_up - (uint32_t)posted;
+	if (!picked_up || elapsed > UINT32_MAX || pickup > elapsed || service > elapsed - pickup) {
+		s->unmatched++;
+		return;
+	}
+	uint64_t observe = elapsed - pickup - service;
+	s->matched++;
+	s->pickup += pickup;
+	s->service += service;
+	s->observe += observe;
+	if (pickup > s->max_pickup) s->max_pickup = pickup;
+	if (service > s->max_service) s->max_service = service;
+	if (observe > s->max_observe) s->max_observe = observe;
+	/* WATCH_USB and its sub-stages, sampled before publishing. This
+	 * measures correlation with a USB operation, not time spent on USB. */
+	if (stage == 5 || (stage >= 51 && stage <= 55)) {
+		s->usb_posts++;
+		s->usb_pickup += pickup;
+	}
+}
+
 /*
  * Native blocks [lba, lba + count) of partition part, one request of at most the buffer's size:
  * read into dst, or, with src, written from there. Called with ufs_lock held.
@@ -434,6 +497,13 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		ufs_asking = false;
 		return EIO;
 	}
+	uint64_t prior = 0, posted = 0;
+	uint32_t stage = 0;
+	if (ufs_timing) {
+		prior = ufs_page->answer.ticks;
+		if (ufs_watch) stage = ufs_watch->stage;
+		posted = ufs_counter();
+	}
 	ufs_page->ask.request = seq;
 	ufs_barrier();
 
@@ -458,6 +528,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	}
 	ufs_asking = false;
 	ufs_barrier();
+	uint64_t observed = ufs_timing ? ufs_counter() : 0;
 	{
 		uint64_t ns;
 
@@ -472,6 +543,10 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		    op == BLOCK_OP_WRITE ? "write" : "read", (uint64_t)status);
 		ufs_errors++;
 		return EIO;
+	}
+	if (ufs_timing) {
+		ufs_mailbox_record(&ufs_mailbox[op], posted, ufs_page->answer.reserved,
+		    ufs_page->answer.ticks - prior, observed, stage);
 	}
 	if (op == BLOCK_OP_WRITE) {
 		/* the loader has read the blocks back and found them the same */
@@ -577,7 +652,7 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 			return ENOMEM;
 		}
 	}
-	lck_mtx_lock(&ufs_lock);
+	ufs_mailbox_lock(BLOCK_OP_READ);
 	if (ufshc_list_in()) {
 		/* this kernel's own transfer list is in the controller: UEFI's driver must not be asked to ring */
 		if (ufs_mailbox_refused++ < 4) {
@@ -739,7 +814,7 @@ ufs_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
 		if (count > per) {
 			count = per;
 		}
-		lck_mtx_lock(&ufs_lock);
+		ufs_mailbox_lock(BLOCK_OP_WRITE);
 		if (ufshc_list_in()) {
 			/* it did not go out after all: UEFI's driver must not be asked to ring */
 			error = EIO;
@@ -1373,6 +1448,32 @@ static const struct cdevsw ufs_cdevsw = {
  */
 extern void apfs_rw_sync_all(void);    /* fs/apfs/apfs_rw.c */
 
+static void
+ufs_mailbox_report(void)
+{
+	struct ufs_mailbox_stats snapshot[2];
+	/* Diagnostics must never hold up a return waiting for storage. */
+	if (!lck_mtx_try_lock(&ufs_lock)) {
+		hakios_say("ufs-mailbox: busy at return, no snapshot\n");
+		return;
+	}
+	memcpy(snapshot, ufs_mailbox, sizeof(snapshot));
+	lck_mtx_unlock(&ufs_lock);
+	for (unsigned i = 0; i < 2; ++i) {
+		const char *op = i == BLOCK_OP_WRITE ? "write" : "read";
+		const struct ufs_mailbox_stats *s = &snapshot[i];
+		hakios_say("ufs-mailbox: %s matched %llu unmatched %llu pickup_us %llu service_us %llu observe_us %llu\n",
+		    op, s->matched, s->unmatched, ufs_loader_ns(s->pickup) / 1000,
+		    ufs_loader_ns(s->service) / 1000, ufs_loader_ns(s->observe) / 1000);
+		hakios_say("ufs-mailbox: %s max_pickup_us %llu max_service_us %llu max_observe_us %llu "
+		    "usb_posts %llu usb_pickup_us %llu\n", op, ufs_loader_ns(s->max_pickup) / 1000,
+		    ufs_loader_ns(s->max_service) / 1000, ufs_loader_ns(s->max_observe) / 1000,
+		    s->usb_posts, ufs_loader_ns(s->usb_pickup) / 1000);
+		hakios_say("ufs-mailbox: %s locks %llu lock_wait_us %llu max_lock_wait_us %llu\n",
+		    op, s->locks, ufs_loader_ns(s->lock_ticks) / 1000, ufs_loader_ns(s->max_lock) / 1000);
+	}
+}
+
 void
 hakios_var_save_on_return(void)
 {
@@ -1383,6 +1484,7 @@ hakios_var_save_on_return(void)
 		    "wait %llu us copy %llu us, errors %llu\n", ufs_bytes, ufs_requests, ufs_wait_us - ufs_write_wait_us,
 		    ufs_copy_us, ufs_write_bytes, ufs_writes, ufs_write_wait_us, ufs_write_copy_us, ufs_errors);
 	}
+	if (ufs_ready && ufs_timing) ufs_mailbox_report();
 	uint32_t ms = VAR_SAVE_MS;
 	uint64_t waited = 0;
 
@@ -2249,6 +2351,7 @@ hakios_ufs_init(void)
 
 	/* ufs_bench=1 measures reads then returns to the loader. ufs_bench=2 samples up to 68 MiB before normal startup. */
 	if (PE_parse_boot_argn("ufs_bench", &check, sizeof(check)) && check != 0) {
+		ufs_timing = check == 2;
 		ufs_bench(check == 2);
 		if (check != 2) loader_return();
 	}
