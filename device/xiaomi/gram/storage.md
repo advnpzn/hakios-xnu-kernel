@@ -169,6 +169,7 @@ MAC policy for executables.
 ```sh
 export DARWIN_FW=/path/to/ios27
 python3 "$GRAM/volumes.py" --out "$PRIVATE/firmware" pack --source "$DARWIN_FW"
+python3 "$GRAM/volumes.py" --out "$PRIVATE/firmware" verify --source "$DARWIN_FW"
 make bootimage DEVICE=gram GRAM_STAGE=darwin
 DARWIN=out/target/product/gram/darwin/boot
 (cd "$DARWIN" && sha256sum -c SHA256SUMS)
@@ -178,6 +179,21 @@ The `pack` command reads the restore tree without changing its contents.
 It uses the repository's APFS writer with bounded compression workers
 and runs `apfsck` on each result. Keep enough disk space for the images,
 temporary compression data and the final sparse stream.
+
+Some 24B119 extractors prepend the host path to `rootfs` to absolute
+links, including the wallpaper extension under `/System/Library/LocationBundles`.
+Like `darwin/tools/mkimage26.py`, the Gram builder removes that prefix
+in memory. If links still name a previous extraction directory, use the
+original location or extract again. The System link `/usr/share/zoneinfo`
+must lead to `/var/db/timezone/zoneinfo`. Data must in turn point to the
+shipped `/usr/share/zoneinfo.default` or an installed time zone database.
+Repacking System leaves existing Data links unchanged.
+
+The `verify` command uses `apfs-tool` to check the packed wallpaper and
+time zone links along with the volume role, libraries and restore files.
+Older System images with host paths or a broken relative time zone link
+need a new System image to pass this check. A boot image rebuild alone
+does not change the contents of the System container.
 
 Use three distinct APFS filenames and the same enrolled `disk` product
 used for initialization. The first container must remain identical and

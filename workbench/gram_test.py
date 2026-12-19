@@ -739,6 +739,52 @@ class Storage(unittest.TestCase):
         struct.pack_into('<II', block, 0, c, 0xffffffff - (a + c) % 0xffffffff)
         return block
 
+    def test_restore_system_links_in_memory(self):
+        path = self.out / 'rootfs'
+        alias = self.out / 'restore'
+        alias.symlink_to(self.out)
+        share = path / 'usr/share'
+        (share / 'zoneinfo.default').mkdir(parents=True)
+        (share / 'zoneinfo').symlink_to('var/db/timezone/zoneinfo')
+        links = path / 'System/Library/LocationBundles'
+        links.mkdir(parents=True)
+        targets = {'unpacked': (str(path) + '/System/Cryptexes/App/Example', b'/System/Cryptexes/App/Example'),
+                   'alias': (str(alias / 'rootfs/System/Example'), b'/System/Example'),
+                   'root': (str(path), b'/'),
+                   'absolute': ('/System/Example', b'/System/Example'),
+                   'relative': ('../../Example', b'../../Example'),
+                   'similar': (str(path) + '-old/Example', os.fsencode(str(path) + '-old/Example'))}
+        for name, (target, _) in targets.items():
+            (links / name).symlink_to(target)
+        root = mkapfs.read_tree(str(path))
+        for _ in range(2):
+            volumes.restore_system_links(alias, root)
+            bundle = root.children['System'].children['Library'].children['LocationBundles']
+            for name, (original, device) in targets.items():
+                self.assertEqual(bundle.children[name].target, device)
+                self.assertEqual(os.readlink(links / name), original)
+            zone = root.children['usr'].children['share'].children['zoneinfo']
+            self.assertEqual(zone.target, b'/var/db/timezone/zoneinfo')
+            self.assertEqual(os.readlink(share / 'zoneinfo'), 'var/db/timezone/zoneinfo')
+
+    def test_refuse_ambiguous_system_links(self):
+        path = self.out / 'rootfs'
+        share = path / 'usr/share'
+        (share / 'zoneinfo.default').mkdir(parents=True)
+        zone = share / 'zoneinfo'
+        zone.symlink_to('/var/db/timezone/zoneinfo')
+        bad = path / 'link'
+        for target in (path / '../outside', '/previous/rootfs/System/Example'):
+            bad.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, 'restore root'):
+                volumes.restore_system_links(self.out, mkapfs.read_tree(str(path)))
+            bad.unlink()
+        zone.unlink()
+        zone.symlink_to('/unrelated')
+        with self.assertRaisesRegex(ValueError, 'zoneinfo'):
+            volumes.restore_system_links(self.out, mkapfs.read_tree(str(path)))
+        self.assertEqual(os.readlink(zone), '/unrelated')
+
     def test_system_libraries_are_staged_without_modifying_restore(self):
         lib = self.out / 'cryptex/os/usr/lib'
         dest = self.out / 'rootfs/usr/lib'

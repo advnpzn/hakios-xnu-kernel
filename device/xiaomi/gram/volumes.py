@@ -37,6 +37,7 @@ SYSTEM_ROLE = 1
 OS_CRYPTEX = '/System/Cryptexes/OS'
 VOLUME_LINKS = {'Preboot': b'../../private/preboot', 'Data': b'../../private/var'}
 CRYPTEX_LINKS = {'OS': b'../../private/preboot/Cryptexes/OS', 'App': b'../../private/preboot/Cryptexes/App'}
+ZONEINFO = b'/var/db/timezone/zoneinfo'
 
 
 def child_dir(parent, name):
@@ -51,6 +52,37 @@ def system_link(parent, name, target, mkapfs):
         require(stat.S_ISLNK(old.mode) and old.target == target, 'conflicting System link ' + name)
     else:
         parent.children[name] = mkapfs.Node(name, stat.S_IFLNK | 0o755, target=target)
+
+
+def restore_system_links(source, root):
+    """Undo the unpacker's rootfs prefix without following any link on the host."""
+    # As in darwin/tools/mkimage26.py:device_target. Targets may live on a
+    # cryptex mounted later, so the host's realpath is not a device path.
+    path = source / 'rootfs'
+    prefixes = {os.fsencode(path.absolute()), os.fsencode(path.resolve())}
+
+    def visit(directory):
+        for node in directory.children.values():
+            if stat.S_ISDIR(node.mode):
+                visit(node)
+            elif stat.S_ISLNK(node.mode) and node.target.startswith(b'/'):
+                for prefix in prefixes:
+                    if node.target == prefix or node.target.startswith(prefix + b'/'):
+                        target = node.target[len(prefix):] or b'/'
+                        require(b'..' not in target.split(b'/'), 'System link escapes restore root')
+                        node.target = target
+                        break
+                else:
+                    require(b'/rootfs/' not in node.target, 'System link names a different restore root')
+
+    visit(root)
+    # A missing leading slash otherwise resolves below /usr/share/var.
+    share = child_dir(child_dir(root, 'usr'), 'share')
+    child_dir(share, 'zoneinfo.default')
+    zone = share.children.get('zoneinfo')
+    require(zone and stat.S_ISLNK(zone.mode) and zone.target in (ZONEINFO, ZONEINFO[1:], b'../..' + ZONEINFO),
+            'unexpected System zoneinfo link')
+    zone.target = ZONEINFO
 
 
 def system_libraries(source, root, mkapfs):
@@ -98,6 +130,9 @@ def verify_files(source, images, reader):
         match('System', '/System/Cryptexes/' + name, target, True)
     for name, target in VOLUME_LINKS.items():
         match('System', '/System/Volumes/' + name, target, True)
+    match('System', '/usr/share/zoneinfo', ZONEINFO, True)
+    match('System', '/System/Library/LocationBundles/MercuryPosterExtension.appex',
+          b'/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex', True)
     for rel in (*STOCK_FILES, *('cryptex/os/usr/lib/' + name for name in OS_LIBRARIES if name not in TRAMPOLINES)):
         cryptex = rel.startswith('cryptex/os/')
         path = '/' + rel.removeprefix('rootfs/').removeprefix('cryptex/os/')
@@ -125,6 +160,7 @@ def pack(source, out, checker):
         root = mkapfs.read_tree(str(path))
         root.children.pop('.done', None)  # marker made on the host during unpack
         if name == 'System':
+            restore_system_links(source, root)
             system_libraries(source, root, mkapfs)
         with tempfile.TemporaryDirectory(dir=out) as tmp, tempfile.TemporaryFile(dir=out) as spool:
             file = Path(tmp) / (name + '.apfs')
