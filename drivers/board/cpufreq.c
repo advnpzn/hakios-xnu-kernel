@@ -751,7 +751,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 		}
 		if (now - said >= ten) {
-			char rows[96] = "";
+			char rows[192] = "";
 			size_t at = 0;
 
 			/* (and how many looks each governed group spent at each row, its top last: "g1 0:12 7:30 ...") */

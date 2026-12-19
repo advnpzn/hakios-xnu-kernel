@@ -83,6 +83,20 @@ inject(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 
 /* ---- scenarios ------------------------------------------------------------------------------------ */
 
+static void
+telemetry_lines(void)
+{
+	char rows[513];
+	memset(rows, 'x', sizeof(rows) - 1);
+	rows[sizeof(rows) - 1] = 0;
+	hakios_tl("tl: k %.220s end\n", rows);
+	hakios_tl("qg: first\n");
+	CHECK(logged(" end\nqg: first\n"), "a full histogram leaves the next reading intact");
+	hakios_tl("tl: k %s end\n", rows);
+	hakios_tl("qg: second\n");
+	CHECK(logged("xxx\nqg: second\n"), "a truncated histogram also leaves the next reading intact");
+}
+
 /* A rendering loop can consume any queued samples without sleeping for the next one. */
 static void
 nonblocking(void)
@@ -356,6 +370,7 @@ main(int argc, char **argv)
 		{ "six_and_one_lifted", six_and_one_lifted }, { "finger_32_is_none", finger_32_is_none },
 		{ "fingers_before_the_start", fingers_before_the_start }, { "latency_lines_not_asked", latency_lines_not_asked },
 		{ "latency_lines_zero", latency_lines_zero }, { "only_root_writes", only_root_writes }, { "one_reader", one_reader },
+		{ "telemetry_lines", telemetry_lines },
 	};
 
 	if (argc < 2) {

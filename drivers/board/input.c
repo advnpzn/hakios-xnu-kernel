@@ -59,12 +59,16 @@ static uint32_t tl_console = 2;         /* 2: not yet looked up */
 void
 hakios_tl(const char *format, ...)
 {
-	char line[192];
+	/* CPU histograms can exceed 192 bytes. A missing newline also hides
+	 * the next sensor reading from the loader's line-oriented monitor. */
+	char line[384];
 	va_list list;
 
 	va_start(list, format);
-	vsnprintf(line, sizeof(line), format, list);
+	int n = vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
+	if (n < 0) return;
+	if ((size_t)n >= sizeof(line) - 1) line[sizeof(line) - 2] = '\n';
 	loader_log_line(line);
 	if (tl_console == 2) {
 		uint32_t on = 0;
