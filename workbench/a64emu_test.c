@@ -60,6 +60,8 @@ static uint64_t other_value;
 static unsigned other_size, other_after;
 static uint64_t seen[16];
 static unsigned nseen, atomic_accesses;
+static int test_cpu;
+static int cpu_number(void) { return test_cpu; }
 
 static void
 other_thread(user_addr_t from, size_t done, bool writing)
@@ -250,7 +252,14 @@ unaligned_and_bad(void)
 {
 	thread_at(0xd9401001);                  /* LDAPUR X1, [X0, #1] */
 	poke64(DATA + 1, 0x0123456789abcdefull);
-	CHECK(trap() && X(1) == 0x0123456789abcdefull && atomic_accesses == 0, "x1 0x%llx", (unsigned long long)X(1));
+	/* The instruction has one aligned fetch. The unaligned data has none. */
+	CHECK(trap() && X(1) == 0x0123456789abcdefull && atomic_accesses == 1, "x1 0x%llx", (unsigned long long)X(1));
+
+	thread_at(0xd50330ff);
+	PC = CODE + 1;
+	CHECK(!trap() && PC == CODE + 1 && atomic_accesses == 0, "unaligned instruction address");
+	PC = USER_BASE + sizeof(user_mem);
+	CHECK(!trap() && PC == USER_BASE + sizeof(user_mem), "unmapped instruction address");
 
 	thread_at(0xd9000001);                  /* STLUR X1, [X0] */
 	X(0) = 0x1000;
@@ -349,6 +358,11 @@ each_instruction(void)
 		trap();
 	}
 	CHECK(emu_lines == 4, "%u lines for 2000 SB", emu_lines);
+	CHECK(hakios_emulated_total() == 2000, "single core total");
+	test_cpu = MAX_CPUS - 1;
+	thread_at(0xd50330ff);
+	CHECK(trap() && emu_lines == 5 && hakios_emulated_total() == 2001, "independent counter and aggregate");
+	test_cpu = 0;
 }
 
 #if defined(__aarch64__)

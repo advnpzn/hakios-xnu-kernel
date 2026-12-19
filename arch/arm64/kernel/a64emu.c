@@ -44,7 +44,12 @@ enum {
 static const char *const emu_names[EMU_KINDS] = {
 	"RETAA/RETAB", "BRAA*", "BLRAA*", "PAC/AUT", "PACGA", "LDRAA/LDRAB", "LDAPUR/STLUR", "FJCVTZS", "SB"
 };
-static uint64_t emu_count[EMU_KINDS];
+/* Avoid bouncing a shared counter cache line between clusters on every
+ * emulated instruction. CPU migration is harmless here. Each count is
+ * still atomic and the profiler reads the sum of all buckets. */
+static struct __attribute__((aligned(128))) {
+	uint64_t n[EMU_KINDS];
+} emu_count[MAX_CPUS];
 
 /* Read the existing counters at the profiler's cadence without adding
  * another operation to each exception. No process addresses are exposed. */
@@ -53,8 +58,10 @@ uint64_t
 hakios_emulated_total(void)
 {
 	uint64_t n = 0;
-	for (unsigned i = 0; i < EMU_KINDS; ++i) {
-		n += __atomic_load_n(&emu_count[i], __ATOMIC_RELAXED);
+	for (unsigned cpu = 0; cpu < MAX_CPUS; ++cpu) {
+		for (unsigned i = 0; i < EMU_KINDS; ++i) {
+			n += __atomic_load_n(&emu_count[cpu].n[i], __ATOMIC_RELAXED);
+		}
 	}
 	return n;
 }
@@ -274,14 +281,17 @@ hakios_a64emu(arm_context_t *context)
 		return false;
 	}
 	pc = get_saved_state_pc(ss);
-	if (copyin((user_addr_t)pc, &instr, sizeof(instr)) != 0 || !emulate(context, instr, &kind)) {
+	/* A64 instructions are aligned words. Fetch a single coherent word
+	 * with XNU's checked userspace primitive, also for a concurrent JIT. */
+	if ((pc & 3) != 0 || copyin_atomic32((user_addr_t)pc, &instr) != 0 || !emulate(context, instr, &kind)) {
 		return false;
 	}
 	if (kind < EMU_KINDS) {
-		uint64_t n = os_atomic_inc_orig(&emu_count[kind], relaxed);
+		unsigned cpu = (unsigned)cpu_number();
+		uint64_t n = os_atomic_inc_orig(&emu_count[cpu].n[kind], relaxed);
 
 		if (n < 3 || n == 1000 || n == 1000000) {
-			printf("a64emu: pid %d: %s (%#x) at %#llx, %llu so far\n", task_pid(current_task()), emu_names[kind], instr,
+			printf("a64emu: cpu %u pid %d: %s (%#x) at %#llx, %llu here\n", cpu, task_pid(current_task()), emu_names[kind], instr,
 			    (unsigned long long)pc, (unsigned long long)n + 1);
 		}
 	}
