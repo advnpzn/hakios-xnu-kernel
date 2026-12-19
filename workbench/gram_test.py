@@ -24,9 +24,27 @@ import qemu_gram  # noqa: E402
 import radio  # noqa: E402
 import storage  # noqa: E402
 import volumes  # noqa: E402
+import xpc_trust  # noqa: E402
 
 sys.path.insert(0, str(ROOT / 'tools/apfs'))
 import mkapfs  # noqa: E402
+
+
+class Trust(unittest.TestCase):
+    def test_detached(self):
+        data = b'x' * 4096 + b'y'
+        cd = bytearray(168 + 64)
+        struct.pack_into('>9I4B', cd, 0, 0xfade0c02, len(cd), 0x20500, 0x10002, 168,
+                         96, 2, 2, len(data), 32, 2, 0, 12)
+        cd[168:] = hashlib.sha256(data[:4096]).digest() + hashlib.sha256(data[4096:]).digest()
+        digest = hashlib.sha256(cd).digest()[:20]
+        sig = struct.pack('>5I24x', 0xfade0cc0, 44 + len(cd), 4, 0, 44) + cd
+        self.assertEqual(xpc_trust.verified_hash(data, sig, {digest}), digest)
+        for payload, blob, entries in ((data[:-1], sig, {digest}), (data[:-1] + b'x', sig, {digest}),
+                                       (data, sig, set()), (data, sig[1:], {digest}),
+                                       (data, sig[:-1], {digest}), (data, sig[:32], {digest})):
+            with self.assertRaises(ValueError):
+                xpc_trust.verified_hash(payload, blob, entries)
 
 
 class Gram(unittest.TestCase):

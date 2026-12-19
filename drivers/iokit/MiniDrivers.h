@@ -9,6 +9,7 @@
  *   MiniIONetworkStack.cpp         IONetworkStack: what configd's interface namer waits for
  *   MiniIOReport.cpp               IOReportHub: what libIOReport reads the drivers' reports through
  *   MiniIOWatchdog.cpp             IOWatchdog: watchdogd check-ins and a software deadline
+ *   MiniXPCTrust.cpp               AppleMobileFileIntegrity: static XPC cache membership
  */
 #ifndef _IOKIT_MINIDRIVERS_H
 #define _IOKIT_MINIDRIVERS_H
@@ -23,5 +24,6 @@ void MiniFairPlayStart(void);
 void MiniIOHIDResourceStart(void);
 void MiniIOReportStart(void);
 void MiniIOWatchdogStart(void);
+void MiniXPCTrustStart(void);
 
 #endif /* _IOKIT_MINIDRIVERS_H */

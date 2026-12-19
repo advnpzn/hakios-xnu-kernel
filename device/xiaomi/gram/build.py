@@ -24,6 +24,7 @@ import image  # noqa: E402
 import mkboot  # noqa: E402
 import metal  # noqa: E402
 import storage  # noqa: E402
+import xpc_trust  # noqa: E402
 from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL_STAGES, METAL_STAGE,  # noqa: E402
                        NAME, PRODUCT, RADIO_STAGES, STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
 
@@ -41,7 +42,8 @@ def environment(profile, packages):
     # The selected package, identity and memory layout are a unit. Never pick
     # up an earlier loader, a phone identity or an unrelated board directory.
     for key in ('LOADER_IDENTITY', 'LOADER_BUILD_CONFIG', 'LOADER_CFLAGS', 'LOADER_OUT',
-                'LOADER_HEADERS', 'BUILD_CONFIG', 'IDENTITY', 'IOS', 'KERNEL', 'MAKEFLAGS', 'MFLAGS'):
+                'LOADER_HEADERS', 'BUILD_CONFIG', 'IDENTITY', 'IOS', 'KERNEL', 'MAKEFLAGS', 'MFLAGS',
+                'HAKIOS_XPC_RESTORE'):
         env.pop(key, None)
     tree = Path(env.get('XNU_SRC', ROOT.parent / 'xnu-gram')).resolve()
     deps = Path(env.get('XNUDEPS', str(tree) + '-deps')).resolve()
@@ -298,6 +300,12 @@ def console_root(env, dest, profile, board):
     with tempfile.TemporaryDirectory() as tmp:
         if profile['stage'] in DARWIN_STAGES:
             source = Path(env['DARWIN_FW'])
+            caches, hashes = xpc_trust.restore(source)
+            (Path(tmp) / 'xpc').mkdir()
+            for name, data in caches.items():
+                (Path(tmp) / 'xpc' / name).write_bytes(data)
+            kernel = (dest / 'kernel').read_bytes()
+            require(all(digest in kernel for digest in hashes), 'missing restore trust hashes in kernel')
             for name, data in storage.darwin_inputs(source).items():
                 (Path(tmp) / name).write_bytes(data)
             if profile['stage'] == METAL_STAGE:
@@ -335,6 +343,7 @@ def build(profile, options):
     board = read_package(profile, pkg)
     if profile['stage'] in DARWIN_STAGES and not options.headers_only:
         require(env.get('DARWIN_FW'), 'set DARWIN_FW to the unpacked local 27.2 directory')
+        env['HAKIOS_XPC_RESTORE'] = str(Path(env['DARWIN_FW']).resolve())
     run(env, 'tools/boards.py', 'check')
     cmdline = boot_line(board, profile['stage'])
     kind = 'headers' if options.headers_only else 'efi' if options.loader_only else 'boot' if options.uefi else 'ram'

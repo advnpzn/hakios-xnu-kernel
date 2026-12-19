@@ -40,6 +40,7 @@ while [ "$#" -gt 0 ]; do
 		shift
 		metadata=$1
 		flags+=(-DCONSOLE_DISK_DARWIN)
+		if [ -d "$metadata/xpc" ]; then flags+=(-DCONSOLE_DISK_XPC); fi
 		if [ "$disk" = --disk-metal-probe ]; then
 			flags+=(-DCONSOLE_METAL_PROBE)
 			metal_probe=1
@@ -103,6 +104,11 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 	# permission to follow System's cryptex links through its directories.
 	chmod 755 "$W/root" "$W/root/flash" "$W/root/Cryptexes" "$W/root/Cryptexes"/{App,OS,Supplemental}
 	cp "$metadata"/{var.skel,stock-files,stock-apps} "$W/root/etc/"
+	if [ -d "$metadata/xpc" ]; then
+		install -d -m 755 "$W/root/xpc"
+		install -m 644 "$metadata"/xpc/{launchd.plist,extensions.plist}{,.sig} \
+			"$metadata/xpc/foreground_user_endpoints.plist" "$W/root/xpc/"
+	fi
 	if [ "$disk" = --disk-metal ]; then
 		bundle="$W/root/lib/ArcturusEngine.bundle"
 		mkdir -p "$W/root/fw" "$bundle"

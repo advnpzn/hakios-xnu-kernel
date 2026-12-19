@@ -410,6 +410,7 @@ GenericARMPE::start(IOService * provider)
 	MiniIOHIDResourceStart();
 	MiniIOReportStart();
 	MiniIOWatchdogStart();
+	MiniXPCTrustStart();
 	registerWakeSettings();
 	return true;
 }

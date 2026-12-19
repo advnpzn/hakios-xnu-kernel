@@ -438,6 +438,10 @@ storage_boot(void)
 	    !ok("chdir", syscall6(SYS_chdir, (long)"/", 0, 0, 0, 0, 0)) ||
 	    !mount_volume(PREBOOT "/Cryptexes/OS", virt ? VIRT_DISK ",c=1" : DEVICE ",c=2", MNT_RDONLY) ||
 	    !mount_volume(PREBOOT "/Cryptexes/App", virt ? VIRT_DISK ",c=2" : DEVICE ",c=3", MNT_RDONLY) ||
+#ifdef CONSOLE_DISK_XPC
+	    !ok("bind signed job caches", syscall6(SYS_mount, (long)"bindfs", (long)"/System/Library/xpc",
+	        MNT_RDONLY, (long)PREBOOT "/xpc", 0, 0)) ||
+#endif
 #ifdef CONSOLE_DISK_METAL
 	    !mount_metal() ||
 #endif

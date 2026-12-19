@@ -70,6 +70,14 @@ mkdir -p "$XNUDEPS/boards"
 update "$XNU_SRC/bsd/dev/board/board_table.h" < "$XNUDEPS/boards/board_table.h"
 # ... and the kernel's configuration, of KCONFIG_FRAGMENTS (build.config.arm64): which drivers are started
 update "$XNU_SRC/bsd/dev/board/kconfig.h" < "$XNUDEPS/boards/kconfig.h"
+# A local restore may supply a small, verified subset of its static trust
+# cache. Always clear the generated input when returning to a normal build.
+if [ -n "${HAKIOS_XPC_RESTORE:-}" ]; then
+	python3 "$HAKIOS/tools/xpc_trust.py" "$HAKIOS_XPC_RESTORE" > "$XNUDEPS/boards/xpc_trust.h"
+else
+	printf '/* No restore trust cache selected. */\n' > "$XNUDEPS/boards/xpc_trust.h"
+fi
+update "$XNU_SRC/iokit/Kernel/xpc_trust.h" < "$XNUDEPS/boards/xpc_trust.h"
 
 # --- 2. the dependency directory --------------------------------------------------------------
 # Apple's open sources and the host tools (mig, tcsh, unifdef): a darwin-renoir checkout has them
