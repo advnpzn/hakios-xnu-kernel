@@ -220,6 +220,9 @@ def boot_line(board, stage='first'):
                 # A single UI process can restart between minute samples.
                 args.update(at='ustacks_at=40', interval='ustacks_ms=5000', snapshots='ustacks_count=0',
                             cpu='cputop=20')
+                if trace == '1' and sample == 'SpringBoard':
+                    args.update(at='ustacks_at=25', interval='ustacks_ms=2000',
+                                limit='ustacks_threads=1')
     cpus = 7 if stage in (*GPU_STAGES, *RADIO_STAGES, *DISK_STAGES, 'storage') else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())

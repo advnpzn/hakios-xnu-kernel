@@ -210,6 +210,7 @@ user_abort_trace(void)
  * The name "top" asks for something else: who has had the processor (see ustacks_top()).
  */
 #include <kern/recount.h>
+#include <kern/processor.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
 #include <kern/queue.h>
@@ -263,6 +264,9 @@ ustacks_task(task_t task, struct proc *proc)
 	thread_t thread;
 	uint32_t slide = 0;
 	unsigned count = 0;
+	struct recount_times_mach first_times = { 0 };
+	int first_cpu = -1, first_base = 0, first_priority = 0;
+	unsigned first_switches = 0;
 
 	task_lock(task);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
@@ -281,6 +285,16 @@ ustacks_task(task_t task, struct proc *proc)
 			continue;
 		}
 		snap[count].tid = thread_tid(thread);
+		/* With a single-thread sample, distinguish CPU time from waiting.
+		 * The processor is only the last placement, not residency. */
+		if (ustacks_threads == 1) {
+			processor_t last = thread->last_processor;
+			first_cpu = last ? (int)last->cpu_id : -1;
+			first_base = thread->base_pri;
+			first_priority = thread->sched_pri;
+			first_switches = thread->c_switch;
+			first_times = recount_thread_times(thread);
+		}
 		snap[count].state = thread->state;
 		snap[count].pc = get_saved_state_pc(state);
 		snap[count].lr = get_saved_state_lr(state);
@@ -336,6 +350,16 @@ ustacks_task(task_t task, struct proc *proc)
 	}
 	vm_map_switch_back(old_map);
 	vm_map_deallocate(map);
+	if (ustacks_threads == 1 && count == 1) {
+		uint64_t user, sys;
+		absolutetime_to_nanoseconds(first_times.rtm_user, &user);
+		absolutetime_to_nanoseconds(first_times.rtm_system, &sys);
+		snprintf(line, sizeof(line), "ustacks-cpu: %s[%d] tid 0x%llx at %llu last %d priority %d/%d "
+		    "switches %u user_us %llu system_us %llu\n", proc_name_address(proc), proc_pid(proc),
+		    (unsigned long long)snap[0].tid, nanos / 1000, first_cpu, first_base, first_priority,
+		    first_switches, user / 1000, sys / 1000);
+		ustacks_say(line);
+	}
 }
 
 /*

@@ -371,6 +371,10 @@ class Gram(unittest.TestCase):
         with patch.dict(os.environ, GRAM_USTACKS='SpringBoard', GRAM_MANUAL_BOOT='1'):
             args = build.boot_line(self.board, 'darwin_metal').split()
             self.assertTrue({'ustacks_count=0', 'ustacks_at=40', 'ustacks_ms=5000'} <= set(args))
+            with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1'):
+                args = build.boot_line(self.board, 'darwin_metal').split()
+                self.assertTrue({'ustacks_threads=1', 'ustacks_at=25', 'ustacks_ms=2000',
+                                 'ustacks_count=0', 'hakios_watchdog=120'} <= set(args))
         with patch.dict(os.environ, GRAM_USTACKS='backboardd'):
             self.assertIn('ustacks=backboardd', build.boot_line(self.board, 'darwin_metal').split())
             self.assertNotIn('ustacks=', build.boot_line(self.board, 'first'))
