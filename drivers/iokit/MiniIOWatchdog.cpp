@@ -5,6 +5,7 @@
  * cannot recover a stopped kernel. No hardware reset is performed.
  */
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
@@ -20,6 +21,7 @@
 #include "hakios_watchdog.h"
 
 extern "C" void hakios_watchdog_expired(void);
+extern "C" void loader_log_line(const char *line);
 
 class IOWatchdog : public IOService
 {
@@ -122,8 +124,30 @@ IOWatchdog::fire(thread_call_param_t context, __unused thread_call_param_t arg)
 IOReturn
 IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArguments *args)
 {
-	if (!args || args->asyncWakePort || args->scalarInputCount || args->structureInputSize ||
+	if (!args) {
+		return kIOReturnBadArgument;
+	}
+	if (args->asyncWakePort || args->scalarInputCount || args->structureInputSize ||
 	    args->structureInputDescriptor || args->structureOutputDescriptor || args->structureVariableOutputData) {
+		/* A failure report can use a different method shape than a check-in.
+		 * Share the rejection budget. Never map or log the report itself. */
+		IOLockLock(fLock);
+		bool trace = fRejected < 8;
+		if (trace) {
+			fRejected++;
+		}
+		IOLockUnlock(fLock);
+		if (trace) {
+			char line[192];
+			snprintf(line, sizeof(line),
+			    "IOWatchdog: rejected selector %u scalars %u/%u bytes %u/%u descriptors %llu/%llu async %d variable %d\n",
+			    selector, args->scalarInputCount, args->scalarOutputCount,
+			    args->structureInputSize, args->structureOutputSize,
+			    args->structureInputDescriptor ? (unsigned long long)args->structureInputDescriptor->getLength() : 0ull,
+			    args->structureOutputDescriptor ? (unsigned long long)args->structureOutputDescriptor->getLength() : 0ull,
+			    !!args->asyncWakePort, !!args->structureVariableOutputData);
+			loader_log_line(line);
+		}
 		return kIOReturnBadArgument;
 	}
 	IOLockLock(fLock);
