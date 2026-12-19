@@ -8,9 +8,10 @@ import subprocess
 
 
 SAMPLE = re.compile(r'apfs: lsd device (\d+) opens (\d+) distinct_min (\d+) parent (\d+)')
+STAGED = '/private/var/staged_system_apps'
 DIRECTORIES = {
     '/Applications': ('system app', '.app'),
-    '/private/var/staged_system_apps': ('staged app', '.app'),
+    STAGED: ('staged app', '.app'),
     '/System/Library/AppPlaceholders': ('placeholder', '.app'),
     '/System/Library/ExtensionKit/Extensions': ('ExtensionKit', '.appex'),
     '/System/Library/CoreServices': ('core app', '.app'),
@@ -46,6 +47,11 @@ def describe(entries, oid):
         if group:
             label, suffix = group
             names = [n for _, kind, n in rows if kind == 'd' and n.endswith(suffix)]
+            if path == STAGED:
+                # storage.py writes stock-apps in sorted order, excluding
+                # existing names. The bootstrap appends aliases in that order.
+                existing = {n for _, _, n in entries('/Applications')}
+                names = sorted(n for n in names if n not in existing)
             if name in names:
                 parts.append(f'{label} {names.index(name) + 1}/{len(names)}')
         path += '/' + name

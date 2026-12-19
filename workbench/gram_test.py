@@ -498,6 +498,17 @@ class Gram(unittest.TestCase):
 
 
 class Catalog(unittest.TestCase):
+    def test_staged_alias_order_and_duplicates(self):
+        tree = {
+            '': [(16, 'd', 'Applications'), (55, 'd', 'private')],
+            '/Applications': [(20, 'd', 'BuiltIn.app')],
+            '/private': [(56, 'd', 'var')],
+            '/private/var': [(60, 'd', 'staged_system_apps')],
+            catalog.STAGED: [(95, 'd', 'Zoo.app'), (70, 'd', 'BuiltIn.app'), (61, 'd', 'A.app')],
+            catalog.STAGED + '/Zoo.app': [(96, '-', 'Info.plist')],
+        }
+        self.assertEqual(catalog.describe(tree.__getitem__, 95), 'staged app 2/2')
+
     def test_directory_order_and_private_names(self):
         tree = {
             '': [(16, 'd', 'Applications')],

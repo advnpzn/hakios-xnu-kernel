@@ -267,7 +267,8 @@ python3 device/xiaomi/gram/catalog.py "$PRIVATE/run.log" "$PRIVATE/System.apfs" 
     --apfs-tool "$PRIVATE/apfs-tool"
 ```
 
-Each position is the directory order of a sampled bundle in that image.
+Positions use directory order for installed bundles and the bootstrap's
+sorted alias order for staged apps.
 Concurrent workers and repeated passes can move backwards. A completed
 scan requires separate evidence of a usable catalog.
 
