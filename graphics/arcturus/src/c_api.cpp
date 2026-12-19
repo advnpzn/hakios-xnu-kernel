@@ -23,7 +23,9 @@
 
 #include "arcturus-engine/command.hpp"
 #include "arcturus-engine/compiler.hpp"
+#ifndef ARCTURUS_ENGINE_IOKIT_ONLY
 #include "arcturus-engine/fake_gpu.hpp"
+#endif
 #include "arcturus-engine/arcturus_engine.h"
 #include "arcturus-engine/a6xx.hpp"
 #include "arcturus-engine/metallib.hpp"
@@ -270,9 +272,9 @@ void arcturus_engine_draw_group_stats(uint64_t built[8], uint64_t words[8], uint
     }
 }
 
-// Tiles, GMEM offsets and the shader compiler are built for one chip (a6xx.hpp). A kernel that does not say (0) is taken at its
-// word that it is that one: only a chip it names as another is refused, so that the window server stays on OpenGL ES there.
-bool arcturus_engine_chip_known(uint32_t chip) { return chip == 0 || chip == a6xx::kChipId; }
+// Tiles, GMEM offsets and the shader compiler are built for one chip (a6xx.hpp).
+// Older A635 kernels sometimes omit the ID. The A618 path requires a positive match.
+bool arcturus_engine_chip_known(uint32_t chip) { return (!a6xx::kA618 && chip == 0) || chip == a6xx::kChipId; }
 [[maybe_unused]] static bool chipKnown(uint32_t chip) { return arcturus_engine_chip_known(chip); }
 
 static arcturus_engine_device* deviceOn(std::unique_ptr<Transport> t) {
@@ -349,6 +351,11 @@ arcturus_engine_device* arcturus_engine_open(void) {
         delete d;
         return nullptr;
     }
+    if (a6xx::kA618 && !d->gpu->matchesLayout()) {
+        failed("the kernel did not confirm the A618 GMEM and texture layout");
+        delete d;
+        return nullptr;
+    }
     bootProgressFrom(d->gpu->transport());
     d->gpu->setPoolEnabled(true);
     return d;
@@ -358,9 +365,24 @@ arcturus_engine_device* arcturus_engine_open(void) {
     return nullptr;
 }
 
+#ifndef ARCTURUS_ENGINE_IOKIT_ONLY
 arcturus_engine_device* arcturus_engine_open_fake(void) { return deviceOn(std::make_unique<FakeGpu>(true)); }
 
+bool arcturus_engine_fake_counts(arcturus_engine_device* d, uint32_t* draws, uint32_t* dispatches, uint32_t* faults) {
+    auto* model = d ? dynamic_cast<FakeGpu*>(&d->gpu->transport()) : nullptr;
+    if (!model || !draws || !dispatches || !faults) return false;
+    const auto stats = model->stats();
+    *draws = stats.draws;
+    *dispatches = stats.dispatches;
+    *faults = stats.faults;
+    return true;
+}
+#endif
+
 void arcturus_engine_close(arcturus_engine_device* d) { delete d; }
+
+void arcturus_engine_device_memory_pressure(arcturus_engine_device* d, bool low) { d->gpu->setMemoryPressure(low); }
+bool arcturus_engine_device_low_memory(arcturus_engine_device* d) { return d->gpu->lowMemory(); }
 
 uint64_t arcturus_engine_gpu_id(arcturus_engine_device* d) { return d->gpu->chipId(); }
 
@@ -513,6 +535,17 @@ arcturus_engine_buffer* arcturus_engine_buffer_new(arcturus_engine_device* d, ui
 
 arcturus_engine_buffer* arcturus_engine_buffer_new_unzeroed(arcturus_engine_device* d, uint64_t length) {
     return bufferNewImpl(d, length, false);
+}
+
+arcturus_engine_buffer* arcturus_engine_buffer_no_copy(arcturus_engine_device* d, void* bytes, uint64_t length,
+                                                     void (*release)(void*, void*, uint64_t), void* context) {
+    std::string why;
+    auto b = borrowBuffer(*d->gpu, bytes, length, release, context, &why);
+    if (!b) {
+        failed(why);
+        return nullptr;
+    }
+    return new arcturus_engine_buffer{std::move(b)};
 }
 
 void arcturus_engine_buffer_free(arcturus_engine_buffer* b) { delete b; }

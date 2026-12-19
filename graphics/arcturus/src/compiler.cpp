@@ -120,7 +120,10 @@ unsigned stageCachePrune() { return 0; }   // (no compiler, no stages of its own
 
 namespace {
 
-// A compiler for the chip, as the kernel names it (Mesa's table resolves 0x06030500 to the Adreno 7c+ Gen 3 row), one for
+constexpr const char* kNoCompiler = a6xx::kA618 ? "ir3 has no compiler for chip 0x06010800" :
+                                                "ir3 has no compiler for chip 0x06030500";
+
+// A compiler for the chip selected at build time and checked against the kernel's chip ID, one for
 // each thread that compiles: ir3 keeps state in the compiler object (compileStage turns its preamble off and on again),
 // and with one for the process and a lock around every compilation the window server's thread waited for whatever the
 // specialising thread had begun -- 1 to 2.5 s an uber shader variant on the phone, 140 of them behind Settings, and a
@@ -1500,7 +1503,7 @@ bool hasCompiler() { return theCompiler() != nullptr; }
 
 std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
     if (theCompiler() == nullptr) {
-        refuse(why, "ir3 has no compiler for chip 0x06030500");
+        refuse(why, kNoCompiler);
         return nullptr;
     }
     Translation t;
@@ -1728,12 +1731,16 @@ bool stageWithinLimits(const CompiledStage& c) {
 
 // TRUSTED: a read-only seed of the system image's. A file of the writable cache is taken only when it is this user's or
 // root's and no one else may write it: the directory is the process's own, but one made by an older build was open to all.
+bool privateCacheFile(const struct stat& st) {
+    return S_ISREG(st.st_mode) && (st.st_uid == geteuid() || st.st_uid == 0) &&
+           (st.st_mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+
 std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, bool trusted) {
     FILE* f = fopen(path.c_str(), "rb");
     if (f == nullptr) return nullptr;
     struct stat st;
-    if (!trusted && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0) ||
-                     (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+    if (!trusted && (fstat(fileno(f), &st) != 0 || !privateCacheFile(st))) {
         fclose(f);
         return nullptr;
     }
@@ -1791,7 +1798,7 @@ std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionC
 
 bool knownBufferControlBytes(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                              std::vector<uint8_t>* mask, std::string* why) {
-    if (theCompiler() == nullptr) return refuse(why, "ir3 has no compiler for chip 0x06030500");
+    if (theCompiler() == nullptr) return refuse(why, kNoCompiler);
     // the function's NIR as a specialisation starts from (the kept translation of the module), nothing folded
     KnownBuffer none;
     none.binding = binding;
@@ -1916,7 +1923,9 @@ StageMemCache& stageMemCache() {
 
 bool statStageFile(const std::string& path, off_t* size, time_t* mtimeSec, long* mtimeNsec) {
     struct stat st;
-    if (path.empty() || stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    // chmod and chown do not change mtime. Recheck the on-disk policy
+    // before serving even a cached stage from the process's memory.
+    if (path.empty() || stat(path.c_str(), &st) != 0 || !privateCacheFile(st)) return false;
     *size = st.st_size;
     *mtimeSec = st.st_mtime;
 #if defined(__APPLE__)
@@ -2005,7 +2014,7 @@ std::unique_ptr<CompiledStage> compileStageCached(const void* bitcode, size_t si
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
                                            const KnownBuffer* known, uint32_t fbSamples) {
     if (theCompiler() == nullptr) {
-        refuse(why, "ir3 has no compiler for chip 0x06030500");
+        refuse(why, kNoCompiler);
         return nullptr;
     }
     // (said as it returns, found or compiled: the boot screen's bar)
@@ -2171,8 +2180,7 @@ std::unique_ptr<CompiledKernel> kernelCacheLoad(const std::string& path, bool tr
     FILE* f = fopen(path.c_str(), "rb");
     if (f == nullptr) return nullptr;
     struct stat st;
-    if (!trusted && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0) ||
-                     (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+    if (!trusted && (fstat(fileno(f), &st) != 0 || !privateCacheFile(st))) {
         fclose(f);
         return nullptr;
     }
@@ -2274,7 +2282,7 @@ std::unique_ptr<CompiledKernel> lookupKernelCached(const std::string& name) {
 
 std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
     if (theCompiler() == nullptr) {
-        refuse(why, "ir3 has no compiler for chip 0x06030500");
+        refuse(why, kNoCompiler);
         return nullptr;
     }
     const std::string name = kernelCacheName(bitcode, size, constants, tStageIn);

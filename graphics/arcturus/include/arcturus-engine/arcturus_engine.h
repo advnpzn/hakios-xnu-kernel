@@ -13,6 +13,7 @@
 #ifndef ARCTURUS_ENGINE_H
 #define ARCTURUS_ENGINE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -87,16 +88,27 @@ void arcturus_engine_cb_set_statics_exclude(arcturus_engine_cb *cb, uint32_t blo
 arcturus_engine_device *arcturus_engine_open(void);
 /* whether this driver's tables are for a GPU of that chip ID (arcturus_engine_open() refuses any other, with arcturus_engine_error()) */
 bool arcturus_engine_chip_known(uint32_t chip);
+#ifndef ARCTURUS_ENGINE_IOKIT_ONLY
 /* (for the tests: a device on the fake GPU, which runs the packets in this process) */
 arcturus_engine_device *arcturus_engine_open_fake(void);
+/* Packet validation counts. These do not measure rasterization or shader execution. */
+bool arcturus_engine_fake_counts(arcturus_engine_device *device, uint32_t *draws, uint32_t *dispatches, uint32_t *faults);
+#endif
 void arcturus_engine_close(arcturus_engine_device *device);
-/* the chip id (0x06030500 on the phone: the kernel's GPU_ID is 0, the chip id is what names the GPU) */
+/* A pressure warning drains idle allocations and suppresses pooling until a normal event. */
+void arcturus_engine_device_memory_pressure(arcturus_engine_device *device, bool low);
+bool arcturus_engine_device_low_memory(arcturus_engine_device *device);
+/* The chip ID from the kernel, without the speed bin. */
 uint64_t arcturus_engine_gpu_id(arcturus_engine_device *device);
 /* whether kernels can be compiled in this build (MESA=1); without it arcturus_engine_kernel_compile* refuse by name */
 int arcturus_engine_has_compiler(void);
 
 arcturus_engine_buffer *arcturus_engine_buffer_new(arcturus_engine_device *device, uint64_t length);
 arcturus_engine_buffer *arcturus_engine_buffer_new_unzeroed(arcturus_engine_device *device, uint64_t length);
+/* A shared allocation consisting of whole 16 KiB Darwin pages. RELEASE, if non-NULL, is called once
+ * after the final GPU reference drops. On failure ownership remains with the caller. */
+arcturus_engine_buffer *arcturus_engine_buffer_no_copy(arcturus_engine_device *device, void *bytes, uint64_t length,
+    void (*release)(void *context, void *bytes, uint64_t length), void *context);
 void arcturus_engine_buffer_free(arcturus_engine_buffer *buffer);
 void *arcturus_engine_buffer_contents(arcturus_engine_buffer *buffer);
 uint64_t arcturus_engine_buffer_length(arcturus_engine_buffer *buffer);

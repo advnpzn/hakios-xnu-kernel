@@ -1,4 +1,5 @@
 #include "arcturus-engine/gpu.hpp"
+#include "arcturus-engine/a6xx.hpp"
 #include "arcturus-engine/pm4.hpp"
 
 #include <cerrno>
@@ -36,6 +37,15 @@ uint32_t Gpu::chipId() {
     return param(kParamChipId, &v) == 0 ? uint32_t(v) : 0;
 }
 
+bool Gpu::matchesLayout() {
+    uint64_t value;
+    return param(kParamGmemBase, &value) == 0 && value == a6xx::kGmemBase &&
+           param(kParamGmemSize, &value) == 0 && value == a6xx::kGmemBytes &&
+           param(kParamHighestBankBit, &value) == 0 && value == 14 &&
+           param(kParamUbwcSwizzle, &value) == 0 && value == 6 &&
+           param(kParamMacrotileMode, &value) == 0 && value == (a6xx::kA618 ? 0u : 1u);
+}
+
 uint64_t Gpu::faults() {
     uint64_t v = 0;
     return param(kParamFaults, &v) == 0 ? v : 0;
@@ -44,7 +54,7 @@ uint64_t Gpu::faults() {
 std::unique_ptr<Bo> Gpu::newBo(uint64_t size, uint32_t flags, int* error, bool zero, bool* reused) {
     *error = 0;
     if (reused != nullptr) *reused = false;
-    if (size == 0) {
+    if (size == 0 || size > UINT64_MAX - (kPage - 1)) {
         *error = EINVAL;
         return nullptr;
     }
@@ -89,9 +99,16 @@ std::unique_ptr<Bo> Gpu::newBo(uint64_t size, uint32_t flags, int* error, bool z
     MsmGemNew n{};
     n.size = want;
     n.flags = flags;
-    if ((*error = t_->call(kGemNew, &n, sizeof(n))) != 0) {
-        return nullptr;
+    *error = t_->call(kGemNew, &n, sizeof(n));
+    if (*error == ENOMEM && drainPool() != 0) {
+        // Cached handles also occupy space in the GPU page table. Retry exactly once, and only
+        // if idle buffers were actually released. The failed call may have modified its arguments.
+        n = {};
+        n.size = want;
+        n.flags = flags;
+        *error = t_->call(kGemNew, &n, sizeof(n));
     }
+    if (*error != 0) return nullptr;
     MsmGemInfo info{};
     info.handle = n.handle;
     info.info = kInfoGetIova;
@@ -114,6 +131,28 @@ std::unique_ptr<Bo> Gpu::newBo(uint64_t size, uint32_t flags, int* error, bool z
     return bo;
 }
 
+std::unique_ptr<Bo> Gpu::hostBo(void* bytes, uint64_t length, int* error) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(bytes);
+    if (!base || !length || ((base | length) & (kPage - 1)) || length > UINTPTR_MAX - base) {
+        *error = EINVAL;
+        return nullptr;
+    }
+    HakiosHost h{base, length, 0, 0};
+    if ((*error = t_->call(kHakiosHost, &h, sizeof(h))) != 0) return nullptr;
+    MsmGemInfo info{h.handle, kInfoGetIova, 0, 0, 0};
+    if ((*error = t_->call(kGemInfo, &info, sizeof(info))) != 0 || !info.value) {
+        DrmGemClose c{h.handle, 0};
+        t_->call(kGemClose, &c, sizeof(c));
+        if (!*error) *error = EIO;
+        return nullptr;
+    }
+    std::unique_ptr<Bo> bo(new Bo(*this, h.handle, length, info.value, bytes));
+    bo->borrowed_ = true;
+    bo->counted_ = true;
+    allocated_ += length;
+    return bo;
+}
+
 std::unique_ptr<Bo> Gpu::surfaceBo(uint32_t surfaceId, SurfaceInfo* out, int* error) {
     HakiosSurface s{};
     s.surface = surfaceId;
@@ -133,7 +172,7 @@ std::unique_ptr<Bo> Gpu::surfaceBo(uint32_t surfaceId, SurfaceInfo* out, int* er
 }
 
 void Gpu::disown(Bo& bo) {
-    if (bo.cpu_ != nullptr) {
+    if (bo.cpu_ != nullptr && !bo.borrowed_) {
         t_->unmap(bo.handle_, bo.cpu_);
         bo.cpu_ = nullptr;
     }
@@ -165,7 +204,7 @@ void Gpu::release(Bo& bo) {
         std::vector<PooledBo> evict;
         {
             std::lock_guard<std::mutex> g(poolLock_);
-            if (!closing_) {
+            if (!closing_ && !lowMemory()) {
                 pool_.push_back(PooledBo{bo.handle_, bo.flags_, bo.size_, bo.iova_, bo.cpu_});
                 poolBytes_ += bo.size_;
                 bo.owned_ = false;
@@ -183,7 +222,7 @@ void Gpu::release(Bo& bo) {
         }
         if (!bo.owned_) return;
     }
-    if (bo.cpu_ != nullptr) {
+    if (bo.cpu_ != nullptr && !bo.borrowed_) {
         t_->unmap(bo.handle_, bo.cpu_);
     }
     DrmGemClose c{bo.handle_, 0};
@@ -196,10 +235,21 @@ Gpu::~Gpu() {
         queuesGone_.wait(g, [this] { return queues_ == 0; });
     }
     forgetSurfaceBuffers(this);
+    drainPool(true);
+}
+
+void Gpu::setMemoryPressure(bool low) {
+    lowMemory_.store(low, std::memory_order_relaxed);
+    if (low) drainPool();
+}
+
+uint64_t Gpu::drainPool(bool closing) {
     std::vector<PooledBo> drain;
+    uint64_t bytes;
     {
         std::lock_guard<std::mutex> g(poolLock_);
-        closing_ = true;
+        if (closing) closing_ = true;
+        bytes = poolBytes_;
         drain.swap(pool_);
         poolBytes_ = 0;
     }
@@ -208,6 +258,7 @@ Gpu::~Gpu() {
         DrmGemClose c{e.handle, 0};
         t_->call(kGemClose, &c, sizeof(c));
     }
+    return bytes;
 }
 
 Gpu::QueueHold::QueueHold(Gpu& gpu) : gpu_(gpu) {

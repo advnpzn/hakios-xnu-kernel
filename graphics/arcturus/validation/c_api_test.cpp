@@ -20,6 +20,57 @@ void counted(arcturus_engine_cb* cb, void* context) {
 }
 }  // namespace
 
+TEST(c_api_imports_the_original_pages_and_keeps_them_until_the_last_command) {
+    constexpr size_t page = 16384;
+    alignas(page) uint8_t pages[page * 2] = {};
+    struct Owner {
+        void* bytes;
+        std::atomic<int> calls{0};
+    } owner{pages};
+    auto done = [](void* context, void* bytes, uint64_t length) {
+        auto* o = static_cast<Owner*>(context);
+        o->calls.fetch_add(bytes == o->bytes && length == page * 2 ? 1 : -100);
+    };
+    auto* d = arcturus_engine_open_fake();
+    CHECK(d);
+    CHECK(!arcturus_engine_buffer_no_copy(d, nullptr, page, done, &owner));
+    CHECK(!arcturus_engine_buffer_no_copy(d, pages, 0, done, &owner));
+    CHECK(!arcturus_engine_buffer_no_copy(d, pages + 4096, page, done, &owner));
+    CHECK(!arcturus_engine_buffer_no_copy(d, pages, page - 1, done, &owner));
+    CHECK(!arcturus_engine_buffer_no_copy(d, pages, UINT64_MAX - page + 1, done, &owner));
+    CHECK_EQ(arcturus_engine_device_allocated_bytes(d), 0ull);
+    CHECK_EQ(owner.calls.load(), 0);
+    auto* b = arcturus_engine_buffer_no_copy(d, pages, sizeof(pages), done, &owner);
+    CHECK(b && arcturus_engine_buffer_contents(b) == pages);
+    CHECK_EQ(arcturus_engine_buffer_length(b), sizeof(pages));
+    CHECK_EQ(arcturus_engine_device_allocated_bytes(d), sizeof(pages));
+    auto* q = arcturus_engine_queue_new(d);
+    auto* cb = arcturus_engine_cb_new(q);
+    auto* out = arcturus_engine_buffer_new(d, page);
+    CHECK_EQ(arcturus_engine_cb_copy(cb, b, 0, out, 0, page), 0);
+    CHECK_EQ(arcturus_engine_cb_fill(cb, b, page, page, 0xa7), 0);
+    memset(pages, 0x5a, page);   // after import and encoding, before commit
+    arcturus_engine_buffer_free(b);
+    CHECK_EQ(owner.calls.load(), 0);
+    arcturus_engine_cb_commit(cb, nullptr, nullptr);
+    arcturus_engine_cb_wait(cb);
+    CHECK(arcturus_engine_cb_status(cb) == ARCTURUS_ENGINE_COMPLETED);
+    CHECK_EQ(memcmp(arcturus_engine_buffer_contents(out), pages, page), 0);
+    CHECK_EQ(pages[page - 1], 0x5a);
+    CHECK_EQ(pages[page], 0xa7);
+    CHECK_EQ(pages[page * 2 - 1], 0xa7);
+    arcturus_engine_cb_free(cb);
+    arcturus_engine_buffer_free(out);
+    arcturus_engine_queue_free(q);
+    CHECK_EQ(owner.calls.load(), 1);
+    CHECK_EQ(arcturus_engine_device_allocated_bytes(d), 0ull);
+    auto* again = arcturus_engine_buffer_no_copy(d, pages, page, nullptr, nullptr);
+    CHECK(again && arcturus_engine_buffer_contents(again) == pages);
+    arcturus_engine_buffer_free(again);
+    arcturus_engine_close(d);
+    CHECK_EQ(owner.calls.load(), 1);
+}
+
 TEST(c_api_copy_and_callbacks) {
     arcturus_engine_device* d = arcturus_engine_open_fake();
     CHECK(d != nullptr);
@@ -63,7 +114,8 @@ TEST(c_api_copy_and_callbacks) {
     arcturus_engine_close(d);
     CHECK(arcturus_engine_open() == nullptr);      // no kernel GPU on this machine
     CHECK(arcturus_engine_chip_known(arcturus::engine::a6xx::kChipId));
-    CHECK(arcturus_engine_chip_known(0));           // a kernel that does not say
+    CHECK(arcturus_engine_chip_known(0) == !arcturus::engine::a6xx::kA618);
+    CHECK(!arcturus_engine_chip_known(arcturus::engine::a6xx::kA618 ? 0x06030500 : 0x06010800));
     CHECK(!arcturus_engine_chip_known(0x06060000)); // another Adreno: the tables here would hang it
     CHECK(strlen(arcturus_engine_error()) > 0);
 }

@@ -6317,7 +6317,10 @@ TEST(an_attachment_written_for_nothing_has_no_bin) {
     auto [c2, tiles2] = frame(CommandBuffer::kGmemKeepDead);
     auto [c3, tiles3] = frame(0);
     auto [c4, tiles4] = frame(0);
-    CHECK_EQ(tiles1, 102u);
+    // Two 576-pixel columns. The first frame shares GMEM among all three attachments.
+    // Its 48 rows fit the A635 alignment, while the A618 needs a multiple of 32.
+    const uint32_t firstHeight = a6xx::kA618 ? 32u : 48u;
+    CHECK_EQ(tiles1, 2u * ((2436u + firstHeight - 1) / firstHeight));
     CHECK_EQ(tiles2, 78u);
     CHECK(c3.gmemPasses == 1 && c3.passes == 1 && c4.passes == 1);
     CHECK(tiles3 < tiles2 && tiles3 * 2 < tiles2 + 8);

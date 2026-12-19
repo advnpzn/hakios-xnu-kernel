@@ -60,8 +60,7 @@
 // RB_RENDER_CNTL.FLAG_MRTS (or a linear one with it), a UBWC texture sampled before anything wrote it, and a UBWC image
 // through an IBO. A load or a copy out of an image nothing wrote reads zeros.
 //
-// What it answers is what hakios's kernel driver answers (bsd/dev/hakios.adreno.c, hakios_gpu_parameter): GPU_ID 0,
-// the chip id 0x06030500 with a speed bin above it, 512 KiB of GMEM, 550 MHz. And it fails as that kernel fails. A
+// Match hakios_gpu_parameter in drivers/board/adreno.c for the selected chip, GMEM layout and clock. A
 // submission the GPU never finishes is a hang there, found by the wait's timeout alone (the GPU raises no fault for
 // it, and none of the measured hangs set a fault register); then either the kernel resets the GPU and gives up what it
 // had (boot-arg gpu_recover=1: the fence word is set to the last submission's number, so every wait ends, and FAULTS
@@ -221,10 +220,9 @@ public:
 
     // what the kernel says about this GPU, for the fake to say the same and for a test to check it does
     static constexpr uint64_t kChipId = a6xx::kChipId;   // (0x06030500, or the A618 with CHIP=618) dt qcom,chipid: an A635-family part, "Adreno 7c+ Gen 3" to Mesa
-    static constexpr uint64_t kSpeedBin = 0x75;          // the phone's fuse value above the chip id, as the probe read it
-                                                         // (0x7506030500 on 28 October); Mesa's named row for this part
+    static constexpr uint64_t kSpeedBin = a6xx::kA618 ? 159 : 0x75;
     static constexpr uint64_t kGmemBytes = 512 * 1024;
-    static constexpr uint64_t kMaxFrequencyHz = 550000000;
+    static constexpr uint64_t kMaxFrequencyHz = a6xx::kA618 ? 267000000 : 550000000;
 
 private:
     struct UboDescriptor {
@@ -234,6 +232,10 @@ private:
     struct Buffer {
         uint64_t iova;
         std::vector<uint8_t> bytes;
+        uint8_t* imported = nullptr;
+        uint64_t length = 0;
+        uint64_t size() const { return imported ? length : bytes.size(); }
+        uint8_t* data() { return imported ? imported : bytes.data(); }
     };
     struct Job {
         uint32_t fence;

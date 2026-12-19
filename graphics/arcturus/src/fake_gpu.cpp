@@ -245,7 +245,7 @@ void FakeGpu::writeSurface(uint32_t id, uint64_t at, const void* bytes, uint64_t
 void* FakeGpu::map(uint32_t handle, uint64_t size) {
     std::lock_guard<std::mutex> g(lock_);
     auto b = buffers_.find(handle);
-    if (b == buffers_.end() || size > b->second.bytes.size()) {
+    if (b == buffers_.end() || b->second.imported || size > b->second.size()) {
         return nullptr;
     }
     return b->second.bytes.data();
@@ -261,8 +261,8 @@ std::vector<uint8_t> FakeGpu::memory(uint64_t iova, uint64_t length) {
 
 uint8_t* FakeGpu::at(uint64_t iova, uint64_t length) {
     for (auto& [handle, b] : buffers_) {
-        if (iova >= b.iova && length <= b.bytes.size() && iova - b.iova <= b.bytes.size() - length) {
-            return b.bytes.data() + (iova - b.iova);
+        if (iova >= b.iova && length <= b.size() && iova - b.iova <= b.size() - length) {
+            return b.data() + (iova - b.iova);
         }
     }
     return nullptr;
@@ -323,9 +323,9 @@ FakeGpu::Ubwc* FakeGpu::ubwcImage(uint64_t base, uint64_t flags, uint32_t flagPi
 
 bool FakeGpu::linearOverUbwc(uint64_t base, const std::string& who) {
     for (const auto& [handle, b] : buffers_) {
-        if (base < b.iova || base - b.iova >= b.bytes.size()) continue;
+        if (base < b.iova || base - b.iova >= b.size()) continue;
         auto it = ubwc_.lower_bound(b.iova);
-        if (it != ubwc_.end() && it->first - b.iova < b.bytes.size()) {
+        if (it != ubwc_.end() && it->first - b.iova < b.size()) {
             fault(who + text(": linear rows at %#llx, in the buffer of the UBWC image at %#llx -- its memory read or written as "
                              "what it is not",
                              base, it->first));
@@ -2861,7 +2861,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         case kParamChipId: p->value = kChipId | kSpeedBin << 32; return 0;
         case kParamMaxFreq: p->value = kMaxFrequencyHz; return 0;
         case kParamTimestamp: p->value = uint64_t(nowNs()); return 0;
-        case kParamGmemBase: p->value = 0; return 0;
+        case kParamGmemBase: p->value = a6xx::kGmemBase; return 0;
         case kParamPriorities: p->value = 1; return 0;
         case kParamPpPgtable: p->value = 0; return 0;
         case kParamFaults: p->value = stats_.recoveries; return 0;
@@ -2872,6 +2872,18 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         case kParamMacrotileMode: p->value = a6xx::kA618 ? 0 : 1; return 0;
         default: return EINVAL;                                      // (kIOReturnBadArgument there: VA_START, VA_SIZE among them)
         }
+    }
+    case kHakiosHost: {
+        if (size != sizeof(HakiosHost)) return EINVAL;
+        auto* h = static_cast<HakiosHost*>(data);
+        if (!h->address || !h->bytes || ((h->address | h->bytes) & 4095) || h->bytes > (4ull << 30) ||
+            h->bytes > UINTPTR_MAX - h->address || h->flags) return EINVAL;
+        // Use the caller's storage for every packet, including a write after the client drops the buffer.
+        Buffer b{nextIova_, {}, reinterpret_cast<uint8_t*>(uintptr_t(h->address)), h->bytes};
+        nextIova_ += (h->bytes + 0xffff) & ~0xffffull;
+        h->handle = nextHandle_++;
+        buffers_.emplace(h->handle, std::move(b));
+        return 0;
     }
     case kGemNew: {
         if (size != sizeof(MsmGemNew)) return EINVAL;
@@ -2907,7 +2919,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         // (and the UBWC images it held: the next buffer at those addresses is new memory)
         auto gone = buffers_.find(handle);
         if (gone != buffers_.end()) {
-            const uint64_t lo = gone->second.iova, hi = lo + gone->second.bytes.size();
+            const uint64_t lo = gone->second.iova, hi = lo + gone->second.size();
             for (auto u = ubwc_.lower_bound(lo); u != ubwc_.end() && u->first < hi;) u = ubwc_.erase(u);
         }
         return buffers_.erase(handle) ? 0 : ENOENT;
@@ -2967,7 +2979,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
             const MsmSubmitCmd* cmd = &cmds[i];
             if (cmd->submit_idx >= s->nr_bos || cmd->type != kSubmitCmdBuf || cmd->size % 4 != 0) return EINVAL;
             Buffer& c = buffers_.at(bos[cmd->submit_idx].handle);
-            if (uint64_t(cmd->submit_offset) + cmd->size > c.bytes.size()) return EINVAL;
+            if (uint64_t(cmd->submit_offset) + cmd->size > c.size()) return EINVAL;
             job.ibs.emplace_back(c.iova + cmd->submit_offset, cmd->size / 4);
         }
         job.fence = ++submitted_;

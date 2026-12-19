@@ -78,7 +78,7 @@ out/host/ir3-kernel: tools/ir3-kernel.cc include/arcturus-engine/kernel.hpp tool
 # The fixtures are in the repository. They are made again from their sources only where the Mesa host build is, which
 # `make fixtures` and `make air-fixtures` need; without it a source that merely looks newer (a fresh clone writes the
 # files in no particular order) leaves its fixture as it was committed, instead of stopping `make test` on a missing Mesa.
-ifneq ($(wildcard $(MESA_BUILD)/build.ninja),)
+ifneq ($(and $(filter fixtures validation/fixtures/%,$(MAKECMDGOALS)),$(wildcard $(MESA_BUILD)/build.ninja)),)
 validation/fixtures/%.hpp: tools/kernels/%.asm out/host/ir3-kernel
 	out/host/ir3-kernel --chip-id $(CHIP_ID) -o $@ $<
 endif
@@ -112,7 +112,7 @@ out/host/ir3-dump/ir3_cmdline.c: tools/mesa/ir3-dump.patch $(IR3_CMDLINE_C)
 
 # The compile runs in MESA_BUILD because the -I paths of its ninja line are relative to it; the object and the program
 # land here. $(CC) and $(CXX) stand in for the build's `ccache cc` and `c++`.
-out/host/ir3_compiler: out/host/ir3-dump/ir3_cmdline.c tools/kernels.mk
+out/host/ir3_compiler: out/host/ir3-dump/ir3_cmdline.c tools/kernels.mk $(MESA_BUILD)/src/compiler/air/libair.a
 	@test -n "$(IR3_CMDLINE_ARGS)" || { echo "tools/kernels.mk: no compile line for ir3_cmdline.c in $(MESA_BUILD)/build.ninja"; exit 1; }
 	cd $(MESA_BUILD) && $(CC) $(IR3_CMDLINE_ARGS) -c $(abspath $<) -o $(abspath out/host/ir3-dump/ir3_cmdline.o)
 	cd $(MESA_BUILD) && $(CXX) -o $(abspath $@) $(abspath out/host/ir3-dump/ir3_cmdline.o) $(IR3_COMPILER_LINK_ARGS)
@@ -125,7 +125,7 @@ out/host/kernels/%.bc: tools/kernels/%.ll
 	@mkdir -p $(dir $@)
 	$(LLVM_AS) -o $@ $<
 
-ifneq ($(wildcard $(MESA_BUILD)/build.ninja),)
+ifneq ($(and $(filter air-fixtures validation/fixtures/%,$(MAKECMDGOALS)),$(wildcard $(MESA_BUILD)/build.ninja)),)
 validation/fixtures/%_air.hpp: out/host/kernels/%.bc tools/kernels/%.ll $(IR3_COMPILER)
 	$(IR3_COMPILER) --chip-id $(CHIP_ID) -o $@ -s tools/kernels/$*.ll -n $*_air $< > out/host/kernels/$*.listing
 endif
