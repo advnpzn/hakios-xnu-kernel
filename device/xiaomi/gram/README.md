@@ -235,6 +235,24 @@ target it samples every five seconds starting at 40 seconds, to follow
 short-lived processes across restarts. With
 `GRAM_IO_CHECK=1`, the live log includes sampled bundle counts.
 
+For 24B119 on the Huaxing Gram, set `GRAM_THERMAL_BRIDGE=1` with
+`darwin_metal`. The builder validates the local N104AP thermal profile
+and mounts a private RAM copy read-only. The six required readings are the
+CPU and GPU TSENS zone maxima, battery thermistor, NVM, quiet and LCD.
+The adapter reads `hw.thermal.board` for individual queries and for the
+periodic HID dictionary. Unavailable measurements stay unavailable.
+The daemon checks the readings, and the kernel still enforces the board's
+independent cooling policy. Keep the generated profile and library local.
+
+For the first UI commit, combine `GRAM_MANUAL_BOOT=1`,
+`GRAM_WATCHDOG_TRACE=1` and `GRAM_USTACKS=SpringBoard`. This samples just
+the first thread every two seconds starting at 25 seconds.
+`ustacks-cpu` reports its last processor, priority, switches and cumulative
+accounted time. RELEASE can charge kernel time to the user counter. Add
+`GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
+`dprof` records, image addresses and symbols belong in the private log.
+The `cputop-arch` count is cumulative across the whole system.
+
 Give a phone with persistent Data a stable unit identity. Run
 `python3 tools/identity.py gram >/dev/null` once, then export
 `GRAM_UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hakios/identity/gram"`
@@ -270,6 +288,13 @@ counter frequency for seconds of service. Write service includes cache
 flushes, readback and both checksums. These are measurements of the
 installed storage stack. The flash's theoretical bandwidth needs a separate
 link and device measurement.
+
+At shutdown `ufs-mailbox` divides each matched request into pickup,
+firmware service and completion observation. `ufs-observe` splits the
+last interval by polling mode and whether a context switch occurred
+during the request. The scopes overlap. The first 100 seconds exclude
+the benchmark, and SpringBoard covers only direct submissions. A switch
+can happen before completion, so these totals cannot measure time off CPU.
 
 The I/O check also runs the concurrent memory benchmark, samples
 per-core load every five seconds, requests UFS and DDR clock readings,
@@ -479,6 +504,20 @@ PID 1 (launchd) holding the receive right. The active launch cache lists
 `com.apple.springboard.oswatchdog` in SpringBoard's MachServices. Check
 when the shell takes over its endpoint during startup. The queue trace
 does not identify the service name or explain why takeover is late.
+
+At `028c62e2` the real A618 Metal client verified 1,024 compute results,
+both indirect draw paths, and all 32,256 pixels of each system-memory
+and tiled color pass. The GMEM runs each used two tiles with depth
+writes alternately enabled and disabled. This covers the test workload.
+Full SpringBoard composition and frame pacing require separate checks.
+
+At `46dd77f4` the polling adapter supplied all six temperatures. The
+same thermalmonitord process received pings for the whole run. At
+`fb584bf2` all 45 first-launch main-thread samples last ran on either
+Gold core. The SpringBoard watchdog receive right still belonged to
+launchd when the first check-in window expired. A request from watchdogd
+to panic triggers an ordered return. Record this as a failed startup
+even if the Data sync and GPU shutdown succeed.
 
 ### Console and input
 
