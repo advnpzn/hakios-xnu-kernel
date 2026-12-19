@@ -236,6 +236,20 @@ class Gram(unittest.TestCase):
                     subprocess.run([parser, 'cmdline', line], check=True)
                     self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' ufs_write=0']).returncode, 0)
 
+    def test_stable_darwin_unit(self):
+        file = self.out / 'unit'
+        with patch.dict(os.environ, GRAM_UNIT_FILE=str(file), GRAM_LS_TRACE='1'):
+            file.write_text('00123456789abcDE\n')
+            for stage in ('darwin', 'darwin_metal'):
+                self.assertIn('identity=00123456789abcde', build.boot_line(self.board, stage).split())
+                self.assertIn('trace_open=lsd trace_open_path=LaunchServices', build.boot_line(self.board, stage))
+            self.assertNotIn('identity=', build.boot_line(self.board, 'touch'))
+            self.assertNotIn('trace_open', build.boot_line(self.board, 'touch'))
+            for bad in ('', '1', '0' * 15 + 'X', 'f' * 16 + ' gpu=0', '0' * 17):
+                file.write_text(bad)
+                with self.assertRaises(ValueError):
+                    build.boot_line(self.board, 'darwin_metal')
+
     def test_optional_darwin_wall_time(self):
         with patch.dict(os.environ, GRAM_EPOCH=''):
             self.assertNotIn('epoch=', build.boot_line(self.board, 'darwin_metal'))

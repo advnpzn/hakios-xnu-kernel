@@ -207,6 +207,18 @@ Its loader accepts only a 900-second timer. Keep the same battery and
 temperature monitoring throughout. Omit the variable and rebuild for
 subsequent boots. The normal loader rejects the longer interval.
 
+Give a phone with persistent Data a stable unit identity. Run
+`python3 tools/identity.py gram >/dev/null` once, then export
+`GRAM_UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hakios/identity/gram"`
+for each build and verification. Use a distinct name for a second handset.
+Keep the seed, generated images, manifests and boot logs private. The
+restore device tree supplies the model, while this seed keeps the same
+unit across boots. Without it the loader generates a new unit each run.
+Use `GRAM_LS_TRACE=1` to diagnose catalog reuse. This limits path tracing
+to LaunchServices lookups by `lsd`. The private log may include container paths.
+If an older storage overlay lacks thermistor settings, regenerate it from
+the matching `devices` branch with the original storage window.
+
 For a temporary Darwin boot, export `GRAM_EPOCH=$(date +%s)` when
 packaging and keep that value for verification. Refresh it for each
 new boot. XNU uses this time in seconds when the firmware clock is

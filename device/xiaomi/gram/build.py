@@ -115,6 +115,8 @@ def read_package(profile, directory):
     profile['features'] = board['features']
     if profile['stage'] == METAL_STAGE:
         cpu = socs[NAME].get('cpufreq', {})
+        require(board.get('thermal', {}).get('thermistors') and 'battery-pm6150' in board['features'],
+                'refresh the Gram package and private storage overlay with the board cooling profile')
         require('cpufreq-epss' in board['features'] and cpu.get('block') == 'osm' and
                 cpu.get('domain_cores') == [6, 2] and cpu.get('domains') == [0x18323000, 0x18325800],
                 'install the Gram OSM board package')
@@ -145,6 +147,14 @@ def boot_line(board, stage='first'):
         args['loader_return_after'] = 'loader_return_after=900'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
+        unit_file = os.environ.get('GRAM_UNIT_FILE')
+        if unit_file:
+            unit = Path(unit_file).read_text(encoding='ascii').strip()
+            require(len(unit) == 16 and all(c in '0123456789abcdefABCDEF' for c in unit),
+                    'expected a 16-digit hexadecimal seed from tools/identity.py')
+            args['identity'] = 'identity=' + unit.lower()
+        if os.environ.get('GRAM_LS_TRACE') == '1':
+            args.update(trace_open='trace_open=lsd', trace_open_path='trace_open_path=LaunchServices')
         epoch = os.environ.get('GRAM_EPOCH', '')
         if epoch:
             require(len(epoch) == 10 and epoch.isascii() and epoch.isdecimal() and epoch[0] != '0',
