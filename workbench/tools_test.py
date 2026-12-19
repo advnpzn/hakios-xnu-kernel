@@ -358,11 +358,15 @@ class Repository(unittest.TestCase):
 
     def test_every_defconfig_reads_and_names_arguments_that_are_read(self):
         # arch/arm64/configs: each defconfig gives a line of arguments, its includes found, and each argument is one
-        # the kernel reads (Documentation/boot-args.md) or Darwin's side of ours does (its sources say "NAME=")
+        # the kernel reads (Documentation/boot-args.md), or is named by the loader, OpenCore or user space.
         defconfig = tool('defconfig')
         documented = set(re.findall(r'(?m)^\| `([^`]+)` \|', (ROOT / 'Documentation/boot-args.md').read_text()))
-        darwin_side = '\n'.join(p.read_text(errors='replace') for d in ('components', 'userland/userland/src', 'darwin')
-                                for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.m', '.h') and p.is_file())
+        sources = ('components', 'userland/userland/src', 'darwin', 'graphics/arcturus/runtime', 'arch/arm64/boot/src')
+        other = '\n'.join(p.read_text(errors='replace') for d in sources
+                          for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.m', '.h') and p.is_file())
+        other += '\n' + (ROOT / 'boot/opencore/Library/OcConfigurationLib.py').read_text()
+        # Match the start of a quoted argument. A suffix of another name does not count.
+        named = set(re.findall(r"""["'](\w+)=""", other))
         configs = sorted((ROOT / 'arch/arm64/configs').glob('*_defconfig'))
         self.assertGreater(len(configs), 3)
         for path in configs:
@@ -372,8 +376,8 @@ class Repository(unittest.TestCase):
                 name = argument.split('=', 1)[0]
                 if name in ('-v', 'cpus'):      # (XNU's own: the console on the screen, how many cores it starts)
                     continue
-                self.assertTrue(name in documented or f'{name}=' in darwin_side,
-                                f'{path.name}: {name} is read by nothing here')
+                self.assertTrue(name in documented or name in named,
+                                f'{path.name}: {name} is unknown to the kernel, loader and user space')
 
     def test_this_repository_passes_both(self):
         for name, arguments in (('check-links', []), ('components', ['check']), ('translations', ['--check'])):
