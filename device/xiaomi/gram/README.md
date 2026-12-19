@@ -141,7 +141,13 @@ The `7fe627d4` gauge and thermistor trials read 4326–4342 mV and
 The gauge-only run reported the temperature as unavailable. These are
 short measurements with the phone plugged in.
 
+With the matching local firmware, the FT8756 run at `d92411da` registered
+26 presses, 347 moves and 26 releases. The operator confirmed the gestures
+and the console received input. One malformed report at startup failed
+the zero-error check. The subsequent change delays the first read and
+records peak contacts. It has not been retested on the phone.
+
 The CPU reported no address authentication feature. A successful console
 run establishes neither compatibility with the iOS 27.2 userland nor
-a working lock screen. Touch, accelerated system graphics, Wi-Fi, LTE and
-a satellite position still need separate validation on this branch.
+a working lock screen. Accelerated system graphics, Wi-Fi, LTE and a
+satellite position still need separate validation on this branch.

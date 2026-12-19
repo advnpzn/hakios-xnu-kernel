@@ -456,6 +456,7 @@ static struct {
 } contact[MAX_POINTS];
 
 static uint64_t reports_read, reports_bad, contacts_down, contacts_up, contacts_move;
+static unsigned peak_contacts;
 
 /* false: the chip has lost its firmware (reads ef ef ef) */
 static bool
@@ -473,6 +474,7 @@ report_decode(const uint8_t *r)
 		return true;
 	}
 	reports_read++;
+	unsigned active = 0;
 	for (unsigned i = 0; i < MAX_POINTS; i++) {
 		const uint8_t *p = r + 2 + 6 * i;
 		unsigned event = p[0] >> 6, id = p[2] >> 4;
@@ -490,6 +492,7 @@ report_decode(const uint8_t *r)
 		x = x * 65535 / (SCREEN_WIDTH - 1);
 		y = y * 65535 / (SCREEN_HEIGHT - 1);
 		seen[id] = true;
+		active++;
 		if (!contact[id].down) {
 			contact[id].down = true;
 			contacts_down++;
@@ -501,6 +504,7 @@ report_decode(const uint8_t *r)
 		contact[id].x = x;
 		contact[id].y = y;
 	}
+	if (active > peak_contacts) peak_contacts = active;
 	for (unsigned id = 0; id < MAX_POINTS; id++) {
 		if (contact[id].down && !seen[id]) {
 			contact[id].down = false;
@@ -566,10 +570,14 @@ touch_thread(__unused void *arg, __unused wait_result_t result)
 		printf("ft8756: no touch screen\n");
 		goto done;
 	}
-	printf("ft8756: touch screen ready (%u x %u)\n", SCREEN_WIDTH, SCREEN_HEIGHT);
+	/* After the boot ID changes the report buffer can still be uninitialized.
+	 * Let the first scans finish before arming the falling edge detector. */
+	sleep_ms(100);
+	if (exiting()) goto done;
 	interrupt_catch();
+	printf("ft8756: touch screen ready (%u x %u)\n", SCREEN_WIDTH, SCREEN_HEIGHT);
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
-	for (unsigned tick = 0; begin_transfer(); tick++) {
+	for (unsigned tick = 1; begin_transfer(); tick++) {
 		bool active = false;
 		for (unsigned id = 0; id < MAX_POINTS; id++) active |= contact[id].down;
 		/* A periodic idle poll also checks that the controller is still
@@ -629,6 +637,7 @@ hakios_ft8756_quiesce(void)
 		spin_ns(1000000);
 	}
 	restore_pins();
+	printf("ft8756: peak simultaneous contacts %u\n", peak_contacts);
 	printf("ft8756: %llu reports %llu bad, %llu down %llu move %llu up, pins released\n",
 	    reports_read, reports_bad, contacts_down, contacts_move, contacts_up);
 }

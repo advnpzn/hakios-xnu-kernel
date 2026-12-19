@@ -134,7 +134,7 @@ main(int argc, char **argv)
 					memcpy(packet + 8, packet + 2, 6);
 					packet[10] = 0x34;
 					packet[1] = 2;
-					EXPECT(report_decode(packet) && events == 2 && last_finger == 3);
+					EXPECT(report_decode(packet) && events == 2 && last_finger == 3 && peak_contacts == 2);
 					release_contacts();
 					EXPECT(events == 4 && contacts_up == 2);
 				} else if (TEST("lost")) {
