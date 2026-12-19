@@ -66,6 +66,8 @@ class Gram(unittest.TestCase):
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
                 self.assertIn('systrace=0', args)
                 self.assertEqual('-v' in args, stage != 'darwin')
+                services = {a for a in args if a.startswith(('hakios_watchdog=', 'hakios_driverkit='))}
+                self.assertEqual(services, {'hakios_watchdog=120', 'hakios_driverkit=1'} if stage == 'darwin' else set())
                 count = {'bench2': 2, 'bench7': 7, 'storage': 7}.get(stage, 1)
                 if stage in (*configure.GPU_STAGES, *configure.RADIO_STAGES, *configure.DISK_STAGES):
                     count = 7
@@ -78,7 +80,7 @@ class Gram(unittest.TestCase):
                 if stage == 'storage':
                     seconds = 30
                 if stage in configure.DISK_STAGES:
-                    seconds = 240 if stage == 'darwin' else 45
+                    seconds = 360 if stage == 'darwin' else 45
                     self.assertIn('-DRAM_STORAGE_DATA=3145728', flags)
                     self.assertTrue({'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1'} <= set(args))
                 else:
