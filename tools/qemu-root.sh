@@ -4,7 +4,9 @@
 # program with clang and ld64.lld (kernel/host/llvm/place-kernel.py --program makes it one a kernel runs
 # without dyld).
 #
-#   tools/qemu-root.sh OUT.img
+#   tools/qemu-root.sh OUT.img [--bench]
+#   --bench: run the built-in CPU and kernel benchmarks once at startup.
+#   Used on a phone when the serial console is output only. No emulator needed.
 #   tools/qemu-kernel.sh --ramdisk OUT.img --boot-args rd=md0 KERNEL
 #
 # XNU_CLANG_DIR: the directory of clang and ld64.lld (default: where clang is found).
@@ -12,6 +14,13 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(cd "$(dirname "${1:?usage: tools/qemu-root.sh OUT.img}")" && pwd -P)/$(basename "$1")   # (no GNU realpath on macOS)
 L=${XNU_CLANG_DIR:-$(dirname "$(command -v clang)")}
+flags=(-fno-stack-protector -Wall -Wextra)
+if [ "$#" -eq 2 ] && [ "$2" = --bench ]; then
+	flags+=(-DCONSOLE_START_BENCH)
+elif [ "$#" -ne 1 ]; then
+	echo "usage: tools/qemu-root.sh OUT.img [--bench]" >&2
+	exit 2
+fi
 [ -x "$L/ld64.lld" ] || { echo "qemu-root: no ld64.lld beside clang in $L (XNU_CLANG_DIR=DIR)" >&2; exit 1; }
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
@@ -19,7 +28,7 @@ trap 'rm -rf "$W"' EXIT
 objects=()
 for c in "$HERE"/tools/qemu-init/*.c; do
 	IPHONEOS_DEPLOYMENT_TARGET=16.5 "$L/clang" -target arm64-apple-darwin -O2 -ffreestanding -fno-builtin \
-		-fno-stack-protector -Wall -Wextra -c "$c" -o "$W/$(basename "$c" .c).o"
+		"${flags[@]}" -c "$c" -o "$W/$(basename "$c" .c).o"
 	objects+=("$W/$(basename "$c" .c).o")
 done
 "$L/ld64.lld" -arch arm64 -platform_version 2 16.5 16.5 -e _start -no_adhoc_codesign -no_fixup_chains \

@@ -489,6 +489,15 @@ start_with_stack(long *stack)
 			syscall6(SYS_sigsuspend, 0, 0, 0, 0, 0, 0);
 		}
 	}
+#ifdef CONSOLE_START_BENCH
+	/* An output-only console can still report the same tests as the interactive shell. */
+	char cpus[] = "sysctl hw.ncpu hw.activecpu";
+	char threads[] = "threads";
+	char bench[] = "bench";
+	run(cpus);
+	run(threads);
+	run(bench);
+#endif
 	say("a shell on the console: help lists what it can do\n");
 	for (;;) {
 		say("# ");
