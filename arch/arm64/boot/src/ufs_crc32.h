@@ -1,4 +1,4 @@
-/* IEEE CRC-32 for GPT and the storage service's write/readback check.
+/* Part of the loader (included by loader.c, not compiled alone): IEEE CRC-32 for GPT and the storage service's write/readback check.
  * The optional Arm instructions implement the same reflected polynomial.
  * CRC32C uses a different polynomial and does not apply to these blocks. */
 #pragma once

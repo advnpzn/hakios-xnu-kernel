@@ -98,8 +98,6 @@ ufs_hash_partition(efi_block_io *bio, const char *name, uint64_t bytes)
 	    (READ_SYSREG(CNTVCT_EL0) - started) * 1000 / READ_SYSREG(CNTFRQ_EL0));
 }
 
-#include "ufs_crc32.h"
-
 static int
 ufs_crc32_hw(void)
 {

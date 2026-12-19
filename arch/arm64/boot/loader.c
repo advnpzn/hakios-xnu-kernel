@@ -45,6 +45,7 @@ static int starts_with(const char *s, const char *prefix);
 #include "src/return.c"           /* the reset, the way back from the kernel, the jump into it */
 #include "src/othercore.c"        /* the kernel on another core: the stub it starts in, its log read while it runs */
 #include "src/charger.c"          /* the battery, read through the firmware's charger protocols */
+#include "src/ufs_crc32.h"        /* IEEE CRC-32 for storage metadata and verified writes */
 #include "src/ufs_survey.c"       /* ufs=1: what the phone's storage holds, read only */
 #include "src/block_page.h"       /* the page through which the kernel asks for the storage's blocks, as both sides lay it out */
 #include "src/ufs_block.c"        /* ufs=2: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables */
