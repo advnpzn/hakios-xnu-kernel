@@ -86,6 +86,18 @@ class Gram(unittest.TestCase):
             with patch.dict(os.environ, GRAM_KERNEL_CONFIG=invalid), self.assertRaises(ValueError):
                 build.environment(metal_profile, self.out)
 
+    def test_watchdog_diagnostics_preserve_startup_and_timer(self):
+        stage = 'darwin_metal'
+        self.assertNotIn('hakios_watchdog_trace', build.boot_line(self.board, stage))
+        for trace, manual in (('1', '0'), ('2', '1')):
+            with patch.dict(os.environ, GRAM_WATCHDOG_TRACE=trace, GRAM_MANUAL_BOOT=manual), self.assertRaises(ValueError):
+                build.boot_line(self.board, stage)
+        with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1', GRAM_MANUAL_BOOT='1',
+                        GRAM_USTACKS='SpringBoard,thermalmonitord'):
+            args = set(build.boot_line(self.board, stage).split())
+            self.assertTrue({'hakios_watchdog=120', 'hakios_watchdog_trace=1', 'th_board=1', 'systrace=0',
+                             'ustacks_at=30', 'ustacks_ms=10000', 'ustacks_count=0'} <= args)
+
     def test_kernel_copy_with_both_configurations_built(self):
         profile = configure.select('darwin_metal')
         obj = self.out / 'BUILD/obj'

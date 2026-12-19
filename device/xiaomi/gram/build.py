@@ -159,6 +159,11 @@ def boot_line(board, stage='first'):
     # phone_first includes debug. Keep the timed console on diagnostic boots,
     # but avoid tracing failed syscalls or scrolling the panel during iOS startup.
     args['systrace'] = 'systrace=0'
+    trace = os.environ.get('GRAM_WATCHDOG_TRACE', '0')
+    require(trace in ('0', '1') and (trace == '0' or manual_boot(stage)),
+            'GRAM_WATCHDOG_TRACE=1 requires supervised darwin_metal')
+    if trace == '1':
+        args['hakios_watchdog_trace'] = 'hakios_watchdog_trace=1'
     if manual_boot(stage):
         args['loader_return_after'] = 'loader_return_after=0'
         args['touch_exit'] = 'touch_exit=0'
@@ -203,6 +208,8 @@ def boot_line(board, stage='first'):
                             cpu='cputop=20')
                 if manual_boot(stage):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=0')
+                    if trace == '1' and set(names) == {'SpringBoard', 'thermalmonitord'}:
+                        args.update(at='ustacks_at=30', interval='ustacks_ms=10000')
                 elif first_boot(stage):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=14')
             elif manual_boot(stage):

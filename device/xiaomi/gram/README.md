@@ -242,6 +242,12 @@ for each build and verification. Use a distinct name for a second handset.
 Keep the seed, generated images, manifests and boot logs private. The
 restore device tree supplies the model, while this seed keeps the same
 unit across boots. Without it the loader generates a new unit each run.
+For a manual session, `GRAM_WATCHDOG_TRACE=1` records the reason string
+when watchdogd terminates SpringBoard or thermalmonitord. Keep the log
+private. With `GRAM_USTACKS=SpringBoard,thermalmonitord` this also samples
+both processes every ten seconds from second 30. The service start time,
+check-ins and 120-second XNU watchdog period are unchanged.
+
 Use `GRAM_LS_TRACE=1` to diagnose catalog reuse. This limits path tracing
 to LaunchServices lookups by `lsd`. The private log may include container paths.
 If an older storage overlay lacks thermistor settings, regenerate it from
