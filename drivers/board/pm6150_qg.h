@@ -13,7 +13,7 @@
 
 struct qg_bus {
 	vm_offset_t gauge, usb, charger, adc, writer;
-	bool adc_fault, board_adc;
+	bool adc_fault, board_adc, secondary;
 };
 
 struct qg_reading {
@@ -107,15 +107,26 @@ qg_board_ntc(uint16_t code)
 /* Locate the separate PM6150L ADC by PPID and identify the handoff
  * before considering any conversion. No charger register is writable. */
 static void
-qg_board_open(struct qg_bus *bus, const struct hakios_pmic_cooling *cfg)
+qg_board_open(struct qg_bus *bus, struct qg_bus *aux, const struct hakios_pmic_cooling *cfg)
 {
 	struct hakios_spmi arb;
 	bool ours = false;
 	uint8_t type[2], control[6], status;
+	*aux = (struct qg_bus){0};
 	if (!bus->writer || cfg->thermistors[0] != 0x52 || cfg->thermistors[1] != 0x431 ||
 	    cfg->thermistors[2] != 0x4d || cfg->thermistors[3] != 0x4f ||
 	    !hakios_spmi_map(&arb) || arb.version < ARB_VERSION_5 || arb.version >= ARB_VERSION_7) return;
 	bus->board_adc = true;
+	if (cfg->nvm_gpio == 0xc0) {
+		int idx = hakios_spmi_find(&arb, cfg->nvm_gpio, &ours);
+		if (idx >= 0) {
+			vm_offset_t gpio = hakios_spmi_observer(&arb, idx);
+			uint8_t pins[7];
+			if (qg_get(gpio, 4, type, 2) && qg_get(gpio, 0x40, pins, 7))
+				printf("qg: NVM GPIO channel %d owned %u type %x/%x control %x %x %x %x %x %x %x\n",
+				    idx, ours, type[0], type[1], pins[0], pins[1], pins[2], pins[3], pins[4], pins[5], pins[6]);
+		}
+	}
 	int n = hakios_spmi_find(&arb, cfg->thermistors[1], &ours);
 	if (n < 0) {
 		printf("qg: no secondary ADC5 route\n");
@@ -126,6 +137,10 @@ qg_board_open(struct qg_bus *bus, const struct hakios_pmic_cooling *cfg)
 	    !qg_get(channel, 8, &status, 1)) return;
 	printf("qg: ADC5 secondary channel %d owned %u type %x/%x status %x control %x %x %x %x %x %x\n",
 	    n, ours, type[0], type[1], status, control[0], control[1], control[2], control[3], control[4], control[5]);
+	if (!ours || n != cfg->aux_adc_channel || channel == bus->adc || type[0] != 8 || type[1] != 0x30) return;
+	aux->adc = channel;
+	aux->secondary = true;
+	aux->writer = hakios_spmi_map_write(&arb, n);
 }
 
 static bool
@@ -134,8 +149,11 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
 	uint8_t check;
 	const char *err;
 
-	if (!bus->writer || !((reg == 0x44 && (value == 0x4a || value == 0x4b || (bus->board_adc && value == 0x52))) ||
-	    (reg == 0x45 && (value == 1 || value == 2)) || (reg == 0x46 && (value == 0 || value == 0x80)) ||
+	bool input = bus->secondary ? (value == 0x4d || value == 0x4f || value == 0x55) :
+	    (value == 0x4a || value == 0x4b || (bus->board_adc && value == 0x52));
+	if (!bus->writer || !((reg == 0x44 && input) ||
+	    (reg == 0x45 && (value == (bus->secondary ? 0 : 1) || value == 2)) ||
+	    (reg == 0x46 && (value == 0 || value == 0x80)) ||
 	    (reg == 0x47 && value == 0x80))) {
 		return false;
 	}
@@ -145,19 +163,22 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
 	return !err && (reg == 0x47 || (qg_get(bus->adc, reg, &check, 1) && check == value));
 }
 
-/* Only use an idle ADC5 user peripheral left on battery ID with the expected
- * calibration and settle time. Restore all changed controls even on failure.
+/* Only use an idle ADC5 user peripheral in the recorded handoff state for
+ * that PMIC. Restore all changed controls even on failure.
  * A failed transfer or timeout during a conversion disables further writes. */
 static int
 qg_temperature(struct qg_bus *bus, uint8_t input)
 {
 	static const uint8_t idle[] = { 0x18, 0x80, 0x4b, 1, 0, 0 };
+	static const uint8_t aux_idle[] = { 0x18, 0x80, 0x55, 0, 0, 0 };
 	uint8_t type[2], control[6], status, data[2] = {0};
 	bool ok = false, restored;
 
-	if (input != 0x4a && (!bus->board_adc || input != 0x52)) return QG_NO_TEMP;
-	if (!bus->writer || bus->adc_fault || !qg_get(bus->adc, 4, type, 2) || type[0] != 8 || type[1] != 0x28 ||
-	    !qg_get(bus->adc, 0x42, control, 6) || memcmp(control, idle, 6) ||
+	if (bus->secondary ? (input != 0x4d && input != 0x4f) :
+	    (input != 0x4a && (!bus->board_adc || input != 0x52))) return QG_NO_TEMP;
+	if (!bus->writer || bus->adc_fault || !qg_get(bus->adc, 4, type, 2) ||
+	    type[0] != 8 || type[1] != (bus->secondary ? 0x30 : 0x28) ||
+	    !qg_get(bus->adc, 0x42, control, 6) || memcmp(control, bus->secondary ? aux_idle : idle, 6) ||
 	    !qg_get(bus->adc, 8, &status, 1) || (status & 2)) {
 		return QG_NO_TEMP;
 	}

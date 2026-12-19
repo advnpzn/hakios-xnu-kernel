@@ -25,7 +25,8 @@ write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 	if (!held || reg < 0x44 || reg > 0x47) bad++;
 	if (lost && reg == 0x45 && v == 1) return;
 	if (reg == 0x47) {
-		if ((p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52) ||
+		if ((p->id == 0x431 ? (p->reg[0x44] != 0x4d && p->reg[0x44] != 0x4f) :
+		    (p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52)) ||
 		    p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
 		p->reg[8] = stuck ? 2 : 1;
 		return;
@@ -90,12 +91,33 @@ main(int argc, char **argv)
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
 	if (TEST("nvm")) {
-		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f } };
+		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f }, .aux_adc_channel = 188 };
+		struct qg_bus aux;
+		static struct spmi_peripheral aux_adc = { .id = 0x431 };
+		spmi_channel(188, &aux_adc, 1);
+		memcpy(aux_adc.reg, adc.reg, sizeof(adc.reg));
+		aux_adc.reg[5] = 0x30;
+		aux_adc.reg[0x44] = 0x55;
+		aux_adc.reg[0x45] = 0;
+		aux_adc.written = write_adc;
 		EXPECT(opened && qg_temperature(&bus, 0x52) == QG_NO_TEMP && !spmi.writes);
-		qg_board_open(&bus, &cfg2);
+		qg_board_open(&bus, &aux, &cfg2);
+		EXPECT(!aux.writer);
+		spmi_channel(188, &aux_adc, 0);
+		cfg2.aux_adc_channel++;
+		qg_board_open(&bus, &aux, &cfg2);
+		EXPECT(!aux.writer);
+		cfg2.aux_adc_channel--;
+		qg_board_open(&bus, &aux, &cfg2);
+		EXPECT(aux.writer && qg_temperature(&aux, 0x4a) == QG_NO_TEMP && !spmi.writes);
 		EXPECT(qg_temperature(&bus, 0x4d) == QG_NO_TEMP && !spmi.writes);
 		EXPECT(qg_temperature(&bus, 0x52) == qg_board_ntc(0x2d00));
 		EXPECT(adc.reg[0x44] == 0x4b && adc.reg[0x45] == 1 && !adc.reg[0x46] && spmi.writes == 7);
+		EXPECT(qg_temperature(&aux, 0x4d) == qg_board_ntc(0x2d00));
+		EXPECT(qg_temperature(&aux, 0x4f) == qg_board_ntc(0x2d00));
+		EXPECT(aux_adc.reg[0x44] == 0x55 && !aux_adc.reg[0x45] && !aux_adc.reg[0x46] && spmi.writes == 21);
+		aux_adc.reg[0x45] = 1;
+		EXPECT(qg_temperature(&aux, 0x4d) == QG_NO_TEMP && spmi.writes == 21);
 		EXPECT(qg_board_ntc(937 * 0x70e4 / 1875) == 250 && qg_board_ntc(467 * 0x70e4 / 1875) == 500);
 		EXPECT(qg_board_ntc(0) == QG_NO_TEMP && qg_board_ntc(0xffff) == QG_NO_TEMP);
 		EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
