@@ -3063,23 +3063,23 @@ translate_kernel_stage_in(struct air_ctx *c, const struct air_md *node, unsigned
 
 static const struct air_global_plan *folded_global(struct air_ctx *c, int global);
 
-/* A colour argument can be conditional even when its slot is a literal.
- * Defer the actual fetch or output declaration: emitting one provisionally
- * at zero would leave both the NIR instruction and its attachment mask. */
+/* Defer only computed indices. As with numbered buffer bindings, keep
+ * literal slots in the interface even if their predicate does not fold.
+ * QuartzCore fixed_frag uses such slots with partial specializations. */
 static bool
 render_target_needs_init(const struct air_md *node)
 {
    int rt = md_key(node, "air.render_target");
    uint64_t n;
-   return rt >= 0 && (md_key(node, "air.function_constant") >= 0 ||
-                      !md_int(node, rt + 1, &n));
+   return rt >= 0 && !md_int(node, rt + 1, &n);
 }
 
 static bool
 resolve_render_target(struct air_ctx *c, const struct air_md *node, unsigned rt,
                       const char *kind, uint64_t *n, bool *enabled)
 {
-   if (md_key(node, "air.function_constant") >= 0) {
+   bool literal = md_int(node, rt + 1, n);
+   if (!literal && md_key(node, "air.function_constant") >= 0) {
       const struct air_md *fc = md_key_node(node, "air.function_constant");
       const struct air_global_plan *pred = folded_global(c, md_op_global(c->m, fc, 0));
       if (!pred)
@@ -3090,7 +3090,7 @@ resolve_render_target(struct air_ctx *c, const struct air_md *node, unsigned rt,
          return true;
       }
    }
-   if (!md_int(node, rt + 1, n)) {
+   if (!literal) {
       const struct air_global_plan *slot = folded_global(c, md_op_global(c->m, node, rt + 1));
       if (!slot)
          return air_error(c, "interface: air.render_target %s with unresolved target", kind);
