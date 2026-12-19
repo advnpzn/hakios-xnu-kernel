@@ -191,6 +191,33 @@ Its alarm is 25 seconds. The normal boot omits this executable.
 `GRAM_USTACKS=backboardd` requests five stack samples starting at
 124 seconds. Stack samples and framebuffer captures stay private.
 
+The Metal target uses [load and thermal feedback](../../../Documentation/thermal.md#adaptive-osm-control-on-gram)
+for the OSM CPU clocks. The hardware check also prints the available rows.
+
+#### Warm the Adreno shader cache
+
+Some QuartzCore specializations take longer than the window server's
+watchdog interval on first boot. Capture the loader log with
+`GRAM_METAL_CHECK=1`. Build the host and iOS Mesa libraries from the same
+sources using `graphics/arcturus/tools/mk-mesa-host.sh` and the arm64e
+Metal build. From the project root, with `PRIVATE` outside the checkout,
+run the following commands in the same build environment.
+
+```sh
+make -C graphics/arcturus CHIP=618 MESA=1 IOS_ARCH=arm64e a618-stage-seed
+python3 device/xiaomi/gram/shader_seed.py --restore "$DARWIN_FW" \
+    --output "$PRIVATE/seed" "$PRIVATE/boot.log"
+GRAM_METAL_SEED="$PRIVATE/seed" make bootimage DEVICE=gram GRAM_STAGE=darwin_metal
+```
+
+The host compiler uses the restore's QuartzCore AIR, the recorded
+specialization constants and the pipeline sample count. It prepares
+unlinked vertex and fragment stages. The phone links the programs and
+executes all draws on its Adreno. Missing stages still compile on the
+phone. Pass multiple logs or use `--previous "$PRIVATE/seed"` with a
+fresh output directory for later profiles. Rebuild from the logs if
+the compiler, ABI or restore changes. Keep all stages and manifests local.
+
 ### MPSS, QMI LOC and WCN3990
 
 The signed modem and calibration files exceed the ordinary payload

@@ -22,6 +22,7 @@ import configure  # noqa: E402
 import metal  # noqa: E402
 import qemu_gram  # noqa: E402
 import radio  # noqa: E402
+import shader_seed  # noqa: E402
 import storage  # noqa: E402
 import volumes  # noqa: E402
 import xpc_trust  # noqa: E402
@@ -285,6 +286,23 @@ class Gram(unittest.TestCase):
         self.assertEqual(records, bytes(56) + b''.join(struct.pack('<II', len(v), zlib.crc32(v))
                                                        for v in (binary, xml, b'shaders')))
         self.assertIn(b'd\t1777\t0\t0\t/private/var/db/arcturus-engine-cache\n', (self.out / 'var.skel').read_bytes())
+
+    def test_profile_pairs_only_complete_unlinked_scalar_stages(self):
+        first = 'ArcturusEngine[backboardd 4]: link 8 '
+        second = first.replace('d 4', 'd 5')
+        request = 'request target 80 samples 4 linked 0 bytes 12/24'
+        vs = 'vs first_vert (alias) 2 0=a 10=ff'
+        fs = 'fs first_frag (frag) 0'
+        log = [first + request, second + request.replace('4 linked', '2 linked'), first + vs,
+               second + fs, first + fs, second + 'vs other (b) 0']
+        self.assertEqual(list(shader_seed.jobs(log)), [
+            ('first_vert', '0=a,10=ff', 'first_frag', '-', '4'), ('other', '-', 'first_frag', '-', '2')])
+        for bad in (vs.replace('10=', '0='), vs.replace(' 2 ', ' 1 '), vs + '+1=ff', vs.replace('10=', '65536='),
+                    vs.replace('first_vert', '../a'), vs.replace('ff', 'f' * 17)):
+            self.assertFalse(list(shader_seed.jobs([first + request, first + bad, first + fs])))
+        for bad in (request.replace('linked 0', 'linked 1'), request.replace('4 linked', '8 linked'),
+                    request.replace('/24', '/0')):
+            self.assertFalse(list(shader_seed.jobs([first + bad, first + vs, first + fs])))
 
     def test_metal_seed_is_private_and_build_specific(self):
         compiler = 'a' * 24 + '-a618'
