@@ -343,11 +343,29 @@ distributor_too_small(void)
 	CHECK(gicd_base == 0, "nothing mapped");
 }
 
+static void
+atoll_timer(void)
+{
+	CHECK(GIC_INTID_VTIMER == 27, "default interrupt");
+	gic_vtimer_intid = 15;
+	CHECK(GIC_INTID_VTIMER == 27, "an SGI is not a PPI");
+	gic_vtimer_intid = 32;
+	CHECK(GIC_INTID_VTIMER == 27, "an SPI is not a PPI");
+	gic_vtimer_intid = 19;
+	controller(0);
+	CHECK(init(), "controller initialization: %s", panic_text);
+	uint32_t enabled = reg32(gicr_mem, 0x20000 + GICR_ISENABLER0);
+	CHECK((enabled & (1u << 19)) && !(enabled & (1u << 27)), "timer selection: 0x%x", enabled);
+	iar_queue[iar_count++] = 19;
+	take_interrupts();
+	CHECK(timer_ticks == 1 && written("ICC_EOIR1_EL1", 19), "virtual timer delivered and ended");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
+		{ "atoll_timer", atoll_timer }, { "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
 	};

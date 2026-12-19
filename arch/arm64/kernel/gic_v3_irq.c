@@ -26,6 +26,7 @@
  */
 #include <mach/mach_types.h>
 #include <kern/debug.h>
+#include <kern/startup.h>
 #include <kern/simple_lock.h>
 #include <os/atomic_private.h>
 #include <arm/cpu_data_internal.h>
@@ -75,7 +76,13 @@
 
 #define GIC_SGI_SIGNAL          0           /* cpu_signal(): another processor wants this one's attention */
 #define GIC_SGI_STOP            1           /* psci_smp_stop_here(): the system is going back to the boot loader */
-#define GIC_INTID_VTIMER        27          /* EL1 virtual timer PPI */
+/*
+ * Boot-arg vtimer_intid=N selects the EL1 virtual timer interrupt. The third
+ * arm,armv8-timer entry in the SoC tree gives its PPI index. Add 16 to that
+ * index. Atoll uses 19. QEMU and boards without this argument keep 27.
+ */
+static TUNABLE(uint32_t, gic_vtimer_intid, "vtimer_intid", 27);
+#define GIC_INTID_VTIMER        (gic_vtimer_intid >= 16 && gic_vtimer_intid < 32 ? gic_vtimer_intid : 27)
 #define GIC_INTID_SPI_MIN       32
 #define GIC_INTID_SPURIOUS_MIN  1020
 #define GIC_INTID_SPURIOUS_MOST 1023        /* 1020 to 1023 are no interrupt; above them there are others */
