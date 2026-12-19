@@ -22,8 +22,8 @@ board ID was `<0x60022 1>`. Confirm the active panel is
 
 This initial data-only revision passes the schema in `common` at `af2c2899`.
 Comparing the Huaxing panel against the live tree found 19 matching values,
-zero differences and 21 values the comparison could not check. It contains
-no storage mapping. Booting requires the timer and RAM loader changes in
+zero differences and 21 values the comparison could not check. Booting
+requires the timer and loader changes in
 `gram-ios27` and a matching local UEFI build. Schema validation alone does
 not establish that a kernel can run on this phone.
 
@@ -78,6 +78,16 @@ startup timing change has not been verified on hardware.
 handset. Standard Gram builds offer this one partition read-only through
 UEFI Block I/O. The label alone never grants write access. The public
 package contains no handset-specific GPT identifier or writable bounds.
+For a writable Data volume, generate a separate local package using both
+GPT copies from the intended handset. Follow the
+[Gram storage guide](https://github.com/advnpzn/hakios-xnu-kernel/blob/gram-ios27/device/xiaomi/gram/storage.md)
+and keep that package outside this branch.
+
+On the tested 6 GiB / 64 GB phone the standalone Gram build loaded from
+the boot partition, switched the root to UFS and preserved a 64 KiB file
+on APFS Data across reboots and an update. A temporary 27.2 boot started
+Apple's launchd from UFS and stopped before SpringBoard. The kernel
+branch records the full result and the memory window exposed to XNU.
 
 ## SM7125 GPU, Wi-Fi and GNSS
 
