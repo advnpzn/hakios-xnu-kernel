@@ -131,3 +131,12 @@ WPA2 connection through XNU and QMI LOC reception. There was no confirmed
 satellite fix. See the [product notes](https://github.com/advnpzn/hakios-xnu-kernel/tree/gram-ios27/device/xiaomi/gram)
 for the scope of those observations. No firmware or calibration images
 belong in this package.
+
+### Sensor transport preparation
+
+The captured Gram and MIUI V14 trees put the sensor domain on the ADSP.
+Its 40 MiB PAS reservation ends at the first byte of the WLAN MSA.
+The AP sends GLINK and SMP2P notifications through APCS bits 8 and 10.
+The FastRPC sensor context uses APPS SMMU stream 0x1003 with a zero mask.
+The board records those routes while leaving the `adsp` feature off.
+No sensor streams or calibration have been verified on hardware.

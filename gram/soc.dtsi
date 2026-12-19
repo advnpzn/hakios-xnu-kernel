@@ -59,6 +59,10 @@
 		aop = <0x0c300000>;
 		smem = <0x80900000>;
 		smem-size = <0x200000>;
+		// qcom,smem hwlocks = TCSR mutex 3, qcom,glink/adsp and qcom,smp2p-adsp mboxes.
+		smem-lock = <0x01f43000>;
+		adsp-glink-bit = <8>;
+		adsp-smp2p-bit = <10>;
 		wcn = <0x18800000>;
 		wcn-iova = <0xa0000000>;
 	};
@@ -66,6 +70,7 @@
 	smmu {
 		apps = <0x15000000>;
 		wifi-stream = <0xc0 1>;
+		fastrpc-stream = <0x1003 0>; // qcom,msm_fastrpc_compute_cb10, adsprpc-smd
 	};
 
 	// KGSL, legacy GMU and its separate sequencer. INTID includes the SPI offset.

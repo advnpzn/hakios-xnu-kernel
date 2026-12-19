@@ -24,6 +24,13 @@
 		rmtfs-size = <0x200000>;
 	};
 
+	// pil_adsp_region, PAS 1. Routing data only. Leave the adsp feature disabled.
+	adsp {
+		memory = <0x91100000>;
+		memory-size = <0x02800000>;
+		firmware = "fw-audio";
+	};
+
 	// ICNSS, in CX, XO, RFA, CH0, CH1 order. Both RF channels use their lower limit.
 	wcn3990 {
 		msa = <0x93900000>;
