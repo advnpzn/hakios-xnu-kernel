@@ -6,7 +6,7 @@
 	name = "gram";
 	description = "POCO M2 Pro (gram, Huaxing FT8756)";
 	soc = "sm7125";
-	features = <>;
+	features = "buttons-pmic", "backlight-wled5";
 
 	// Select the SoC's two TSENS blocks. The build requires both OSM
 	// frequency floors even in read-only mode. Do not change clock votes.
@@ -14,8 +14,21 @@
 		floor-mhz = <300 652>;
 	};
 
+	// WLED routing, when known, comes from the handoff on the selected panel.
 	backlight {
-		type = "soft";
+		type = "pm6150l-wled";
+		wled-control = <0x5d8>;
+		wled-sink = <0x5d9>;
+		wled-channel = <213>;
+		wled-strings = <0x70>;
+	};
+
+	// PM6150 PON and PM6150L GPIO2 from the Atoll overlay and the PMIC nodes.
+	buttons {
+		pon = <0x008>;
+		pon-name = "the PM6150's power-on block";
+		volume-up = <0x4c1>;
+		volume-up-name = "GPIO2 of the PM6150L";
 	};
 
 	// PM6150 RTC peripheral, left off.
@@ -24,9 +37,11 @@
 		name = "the PM6150's RTC";
 	};
 
-	// Display reservation for this board.
+	// Display reservation and reset routing for this board.
 	loader {
 		fb-base = <0x9c000000>;
+		qcom-restart-reason = <0x146aa65c>;
+		qcom-pon-gen2-channel = <154>;
 	};
 
 	uefi {
@@ -39,6 +54,6 @@
 	boot {
 		fastboot-product = "gram";
 		cpus = <1>;
-		bootargs = "rd=md0", "vtimer_intid=19", "fbwidth=0", "fbheight=0", "bootcpu=7", "ufs=0", "rtc=0", "cpufreq=0", "thermal=0", "loader_return_after=14";
+		bootargs = "rd=md0", "vtimer_intid=19", "fbwidth=0", "fbheight=0", "bootcpu=7", "ufs=0", "rtc=0", "cpufreq=0", "thermal=1", "loader_return_after=14";
 	};
 };

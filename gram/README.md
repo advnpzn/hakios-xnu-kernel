@@ -26,3 +26,19 @@ zero differences and 21 values the comparison could not check. It contains
 no storage mapping. Booting requires the timer and RAM loader changes in
 `gram-ios27` and a matching local UEFI build. Schema validation alone does
 not establish that a kernel can run on this phone.
+
+## PMIC and RAM diagnostic support
+
+This revision pairs with the [gram-ios27 kernel and product](https://github.com/advnpzn/hakios-xnu-kernel/tree/gram-ios27/device/xiaomi/gram).
+It requires the WLED5 and Gen2 reset keys from that branch. The package
+describes the wired devices. The product selects which drivers run.
+
+The PM6150 PON at peripheral 0x008 and the PM6150L GPIO2 were checked
+against the live tree and read back on channels 154 and 192. The
+[WLED driver](https://github.com/LineageOS/android_kernel_xiaomi_sm6250/blob/803b55865869df8558ef07f51bfb8182d95d08ed/drivers/video/backlight/qcom-spmi-wled.c)
+describes the register layout. On this panel the sink channel is 213
+and the string mask is 0x70. An earlier RAM test on the same hardware
+read levels 1702 → 1504 → 1702 during a temporary brightness change.
+The comparison now agrees on 31 values with no conflicts and 19 values
+outside the comparison. Reset routing was verified separately against
+the primary PON and IMEM and by returning to OEM fastboot.
