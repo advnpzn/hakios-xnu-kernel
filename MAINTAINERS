@@ -511,6 +511,7 @@ WI-FI AND THE NETWORK
 F:	drivers/board/wifi.c
 F:	drivers/board/wcn3990_station.c
 F:	drivers/board/wcn3990_station.h
+F:	drivers/board/wcn3990_scan.h
 F:	drivers/board/wlfw.c
 F:	drivers/board/lx.c
 F:	drivers/board/sta.c

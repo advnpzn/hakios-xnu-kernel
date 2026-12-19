@@ -2604,6 +2604,7 @@ wp_fault_check(const char *where)
 #define WP_POOL         0x1000000u
 #define WP_HOSTMEM      0x100000u
 #define WP_BUF          2048u
+#include "wcn3990_scan.h"
 #define WP_NR           10
 #define WP_HTT_FRAG     0x400000u
 #define WP_HTT_RXRING   0x420000u
@@ -2644,20 +2645,13 @@ static struct {
 	uint8_t conn_st, conn_eid;
 	uint16_t conn_svc, conn_max, credits, credit_size;
 	uint32_t wmi_credits, nchunks, svc[32], svc_bytes, msgs;
-	bool htt_conf, scan_started, scan_done, scan_setup;
+	bool htt_conf, scan_started, scan_done, scan_setup, scan_ok, collecting;
 	uint32_t rx_idx;                                /* the HTT RX ring: next slot to post */
 	uint32_t echo_sent, echo_ok;
 	uint8_t htt_major, htt_minor;
 	unsigned beacons, nbss, foreign;
-	struct {
-		uint8_t bssid[6];
-		uint16_t mhz;
-		int8_t rssi;
-		char ssid[33];
-		uint16_t cap, bint, ie_len;
-		uint8_t ie[512];
-		uint8_t seen, missed;                   /* heard during the scan in progress / scans in a row it was not heard in (see wp_bss_prune) */
-	} bss[48];
+	struct wcn3990_visits visits;
+	struct wcn3990_bss bss[WCN3990_BSS_MAX];
 	struct {
 		uint32_t req_id, len;
 		uint64_t pa;
@@ -3047,31 +3041,24 @@ wp_mac_take(void)
 	read_random(wp_mac, sizeof(wp_mac));
 	wp_mac[0] = (wp_mac[0] & 0xfc) | 2;
 }
-static const uint16_t wp_chans[] = {
-	2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
-	5180, 5200, 5220, 5240, 5260, 5280, 5300, 5320,
-	5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680, 5700, 5720,     /* channels 100-144: DFS, passive only (home routers use them) */
-	5745, 5765, 5785, 5805, 5825,
-};
-#define WP_NCHAN        ((unsigned)(sizeof(wp_chans) / sizeof(wp_chans[0])))
-
 static void
 wp_scan_event(const uint8_t *t, uint32_t len)
 {
 	uint16_t tl, tag;
 	uint32_t e[6];
 
-	if (len < 4 + 24) {
+	if (!wp.collecting || len < 4 + 24) {
 		return;
 	}
 	memcpy(&tl, t, 2);
 	memcpy(&tag, t + 2, 2);
-	if (tag != 36 || tl < 24) {
+	if (tag != 36 || tl < 24 || tl > len - 4) {
 		return;
 	}
 	memcpy(e, t + 4, 24);
 	if (e[0] & 0x8) {
 		wp.foreign++;
+		wcn3990_visit(&wp.visits, e[2]);
 	}
 	if (e[0] & 0x1) {
 		wp.scan_started = true;
@@ -3079,9 +3066,13 @@ wp_scan_event(const uint8_t *t, uint32_t len)
 	}
 	if (e[0] & 0x40) {
 		ev("WMI: scan START FAILED reason %u", e[1]);
+		wp.scan_ok = false;
 		wp.scan_done = true;
+		return;
 	}
 	if (e[0] & 0x2) {
+		wp.scan_ok = e[1] == 0;
+		ev("WMI: distinct visits 2.4GHz %u 5GHz %u", wp.visits.band24, wp.visits.band5);
 		ev("WMI: scan COMPLETED reason %u, %u channel visits, %u beacons, %u BSS", e[1], wp.foreign, wp.beacons, wp.nbss);
 		wp.scan_done = true;
 	}
@@ -3092,8 +3083,6 @@ wp_mgmt_rx(const uint8_t *t, uint32_t len)
 {
 	const uint8_t *h = NULL, *fr = NULL;
 	uint32_t frl = 0, hd[6];
-	unsigned k;
-	uint16_t rxmhz, bssmhz;
 
 	for (uint32_t o = 0; o + 4 <= len;) {
 		uint16_t l, tag;
@@ -3122,73 +3111,9 @@ wp_mgmt_rx(const uint8_t *t, uint32_t len)
 	if (jn.active && jn_mgmt(fr, frl)) {
 		return;
 	}
-	if (frl < 36 || (fr[0] != 0x80 && fr[0] != 0x50)) {
-		return;
-	}
+	if (!wp.collecting || jn.active || frl < 36 || (fr[0] != 0x80 && fr[0] != 0x50)) return;
 	wp.beacons++;
-	/* 2.4 GHz frames are heard on neighbouring channels too: the DS Parameter Set element has the real one */
-	rxmhz = hd[0] > 196 ? (uint16_t)hd[0] : (uint16_t)(hd[0] == 14 ? 2484 : hd[0] <= 13 ? 2407 + 5 * hd[0] : 5000 + 5 * hd[0]);
-	{
-		const uint8_t *ds = swu_ie_find(fr + 36, frl - 36, 3);
-
-		bssmhz = (ds && ds[1] == 1 && ds[2] >= 1 && ds[2] <= 13 && rxmhz < 2500) ? (uint16_t)(2407 + 5 * ds[2]) : rxmhz;
-	}
-	for (k = 0; k < wp.nbss; k++) {
-		if (memcmp(wp.bss[k].bssid, fr + 16, 6) == 0) {
-			wp.bss[k].seen = 1;
-			if (rxmhz == bssmhz) {
-				wp.bss[k].rssi = (int8_t)MAX(-128, MIN(127, (int)hd[1] - 95));
-			}
-			if (wp.bss[k].ssid[0] == 0) {
-				const uint8_t *ssid_ie = swu_ie_find(fr + 36, frl - 36, 0);
-				if (ssid_ie && ssid_ie[1] > 0) {
-					unsigned n = MIN((unsigned)ssid_ie[1], 32u);
-					for (unsigned i = 0; i < n; i++) {
-						uint8_t ch = ssid_ie[2 + i];
-						wp.bss[k].ssid[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
-					}
-					wp.bss[k].ssid[n] = 0;
-				}
-			}
-			return;
-		}
-	}
-	if (wp.nbss >= 48) {
-		return;
-	}
-	k = wp.nbss++;
-	wp.bss[k].seen = 1;
-	wp.bss[k].missed = 0;
-	memcpy(wp.bss[k].bssid, fr + 16, 6);
-	wp.bss[k].mhz = bssmhz;
-	wp.bss[k].rssi = (int8_t)MAX(-128, MIN(127, (int)hd[1] - 95));
-	wp.bss[k].ssid[0] = 0;
-	wp.bss[k].cap = (uint16_t)(fr[34] | (fr[35] << 8));
-	wp.bss[k].bint = (uint16_t)(fr[32] | (fr[33] << 8));
-	{
-		uint32_t max_ie = (uint32_t)sizeof(wp.bss[k].ie);
-		uint32_t valid_ie = 0;
-		for (uint32_t o = 36; o + 2u <= frl; ) {
-			uint8_t id = fr[o], l = fr[o + 1];
-			if (o + 2u + l > frl) {
-				break;
-			}
-			if ((o - 36u) + 2u + l <= max_ie) {
-				valid_ie = (o - 36u) + 2u + l;
-			}
-			if (id == 0 && wp.bss[k].ssid[0] == 0) {
-				unsigned n = MIN((unsigned)l, 32u);
-				for (unsigned i = 0; i < n; i++) {
-					uint8_t ch = fr[o + 2 + i];
-					wp.bss[k].ssid[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
-				}
-				wp.bss[k].ssid[n] = 0;
-			}
-			o += 2u + l;
-		}
-		wp.bss[k].ie_len = (uint16_t)valid_ie;
-		memcpy(wp.bss[k].ie, fr + 36, valid_ie);
-	}
+	(void)wcn3990_observe(wp.bss, &wp.nbss, fr, frl, hd[0], (int8_t)MAX(-128, MIN(127, (int)hd[1] - 95)));
 }
 
 static uint32_t
@@ -3389,14 +3314,16 @@ wp_scan(void)
 	uint8_t c[1024];
 	uint32_t n;
 
+	wp.scan_started = wp.scan_done = wp.scan_ok = false;
+	wp.foreign = wp.nbss = wp.beacons = 0;
+	sm7125_scanned = 0;
+	wp.visits = (struct wcn3990_visits){0};
 	if (!wp.scan_setup) {
 		if (!wp_scan_setup()) {
 			return;
 		}
 		wp.scan_setup = true;
 	}
-	wp.scan_started = wp.scan_done = false;
-	wp.foreign = 0;
 	{
 		uint32_t s[25];
 		uint32_t f[WP_NCHAN];
@@ -3429,13 +3356,15 @@ wp_scan(void)
 			return;
 		}
 	}
+	wp.collecting = true;
 	ev("WMI: scan started (passive)");
 	sm7125_link = 1;
 	for (unsigned t = 0; t < 25000 && !wp.scan_done; t += 10) {
 		wp_poll();
 		sleep_ms(10);
 	}
-	if (wp.scan_done) {
+	wp.collecting = false;
+	if (wp.scan_ok) {
 		sm7125_scanned = wp.nbss;
 		sm7125_link = 2;
 	}
@@ -3514,15 +3443,18 @@ static bool
 jn_pick(void)
 {
 	int best = -1, best_rssi = -1000;
+	unsigned exact24 = 0, exact5 = 0, incompatible = 0, missing = 0;
 
 	for (unsigned k = 0; k < wp.nbss; k++) {
 		const uint8_t *rsn;
 
-		if (strlen(wp.bss[k].ssid) != jn.ssid_len || memcmp(wp.bss[k].ssid, jn.ssid, jn.ssid_len) != 0) {
-			continue;
-		}
+		if (!wcn3990_matches(&wp.bss[k], jn.ssid, jn.ssid_len)) continue;
+		if (wp.bss[k].mhz < 2500) exact24++;
+		else exact5++;
 		rsn = swu_ie_find(wp.bss[k].ie, wp.bss[k].ie_len, 48);
 		if (!rsn || rsn[1] < 8 || (!sm7125_wpa2_personal(rsn))) {
+			if (rsn) incompatible++;
+			else missing++;
 			continue;
 		}
 		if (wp.bss[k].rssi > best_rssi) {
@@ -3530,8 +3462,10 @@ jn_pick(void)
 			best_rssi = wp.bss[k].rssi;
 		}
 	}
+	ev("WMI: configured network exact 2.4GHz %u 5GHz %u missing RSN %u incompatible %u eligible %u",
+	    exact24, exact5, missing, incompatible, exact24 + exact5 - missing - incompatible);
 	if (best < 0) {
-		ev("JOIN: no BSS with that SSID and an RSN element in the scan");
+		ev("JOIN: no compatible BSS for the configured network");
 		return false;
 	}
 	jn.bss = best;
@@ -5182,7 +5116,7 @@ wlan_station_loop(void)
 		if (mach_absolute_time() >= wcn_stop) break;
 		wp_scan();
 		wp_fault_check("scan");
-		if (wp.scan_done) found = jn_read_conf() && jn_pick();
+		if (wp.scan_ok) found = jn_read_conf() && jn_pick();
 	}
 	if (!found || g_wlan_halt || !jn_join()) {
 		sm7125_link = -1;
@@ -5275,7 +5209,7 @@ wlfw_wmi_bringup(volatile uint32_t *regs)
 			return;
 		}
 		wp_scan();
-		if (g_wlan_probe == 7 && wp.scan_done && jn_read_conf() && jn_pick() && jn_join()) {
+		if (g_wlan_probe == 7 && wp.scan_ok && jn_read_conf() && jn_pick() && jn_join()) {
 			jn_net_test();
 			if (!g_wlan_halt && !g_modem_crashed && !g_wlan_crashed) jn_cleanup();
 		}

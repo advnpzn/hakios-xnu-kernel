@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "board/sm7125_glink.h"
+#define WP_BUF 2048u
+#include "board/wcn3990_scan.h"
 #include "fakekernel.h"
 #include "board/loc.c"
 
@@ -159,6 +161,67 @@ snapshot(void)
 }
 
 static int
+scan(void)
+{
+	struct wcn3990_visits visits = {0};
+	for (unsigned i = 0; i < WP_NCHAN; ++i) wcn3990_visit(&visits, wp_chans[i]);
+	CHECK(visits.band24 == 13 && visits.band5 == 25);
+	CHECK(wcn3990_mhz(40) == 5200 && wcn3990_mhz(1) == 2412);
+	wcn3990_visit(&visits, 40);
+	wcn3990_visit(&visits, 0);
+	wcn3990_visit(&visits, 0xffffffffu);
+	CHECK(visits.band24 == 13 && visits.band5 == 25);
+
+	static struct wcn3990_bss table[WCN3990_BSS_MAX];
+	unsigned count = 0;
+	uint8_t fr[WP_BUF] = {0x80};
+	/* Hidden beacon followed by a named response with different capabilities. */
+	CHECK(wcn3990_observe(table, &count, fr, 38, 1, -68));
+	CHECK(count == 1 && !table[0].ssid_len);
+	fr[0] = 0x50;
+	fr[34] = 1;
+	fr[37] = 3;
+	fr[38] = 0xc2;
+	fr[39] = 0x80;
+	fr[40] = '?';
+	fr[41] = 3;
+	fr[42] = 1;
+	fr[43] = 6;
+	CHECK(wcn3990_observe(table, &count, fr, 44, 5, -54));
+	CHECK(count == 1 && table[0].mhz == 2437 && table[0].cap == 1 && table[0].ie_len == 8);
+	CHECK(wcn3990_matches(table, fr + 38, 3));
+	CHECK(!wcn3990_matches(table, (const uint8_t *)"???", 3));
+	CHECK(!wcn3990_matches(table, fr + 38, 2));
+	memset(fr + 38, 0, 3);
+	CHECK(!wcn3990_observe(table, &count, fr, 44, 6, -55));
+	CHECK(table[0].ssid_len == 3);
+	/* A full record beyond 512 bytes supplies new channel and name. */
+	fr[0] = 0x80;
+	fr[37] = 32;
+	memset(fr + 38, 'A', 32);
+	fr[70] = fr[327] = 221;
+	fr[71] = fr[328] = 255;
+	fr[584] = 48;
+	fr[585] = 2;
+	CHECK(wcn3990_observe(table, &count, fr, 588, 40, -50));
+	CHECK(count == 1 && table[0].mhz == 5200 && table[0].ie_len == 552 && table[0].ie[548] == 48);
+	CHECK(wcn3990_matches(table, fr + 38, 32));
+	CHECK(!wcn3990_observe(table, &count, fr, 587, 40, -52));
+	fr[37] = 33;
+	CHECK(!wcn3990_observe(table, &count, fr, 71, 40, -52));
+	CHECK(table[0].ie_len == 552 && wcn3990_matches(table, fr + 38, 32));
+	CHECK(!wcn3990_observe(table, &count, fr, 35, 40, -52));
+	CHECK(!wcn3990_observe(table, &count, fr, WP_BUF + 1, 40, -52));
+	fr[37] = 32;
+	for (unsigned k = 1; k <= WCN3990_BSS_MAX; k++) {
+		fr[16] = (uint8_t)k;
+		CHECK(wcn3990_observe(table, &count, fr, 70, 40, -48) == (k < WCN3990_BSS_MAX));
+	}
+	CHECK(count == WCN3990_BSS_MAX);
+	return 0;
+}
+
+static int
 fragments(void)
 {
 	uint8_t first[4096], tail[120], *p = first;
@@ -219,9 +282,10 @@ int
 main(int argc, char **argv)
 {
 	if (argc == 1) {
-		puts("fragments loader location combined snapshot");
+		puts("fragments loader location combined snapshot scan");
 		return 0;
 	}
+	if (str_eq(argv[1], "scan")) return scan();
 	if (str_eq(argv[1], "snapshot")) return snapshot();
 	if (str_eq(argv[1], "combined")) return combined();
 	if (str_eq(argv[1], "fragments")) return fragments();
