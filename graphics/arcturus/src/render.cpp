@@ -189,8 +189,11 @@ bool checkStage(const Stage& s, std::string* why) {
             return refuse(why, name() + " stores through texture " + n(i) + " as an image: images in a draw (the 3D IBO table) are not served");
         }
     }
-    if (k.numTextureSlots > kMaxDrawTextureSlots || (k.samplerMask >> kMaxDrawTextureSlots) != 0) {
-        return refuse(why, name() + " names texture or sampler indices past " + n(kMaxDrawTextureSlots - 1) + ": the tables hold " + n(kMaxDrawTextureSlots));
+    if (k.numTextureSlots > kMaxDrawTextureSlots) {
+        return refuse(why, name() + " needs " + n(k.numTextureSlots) + " texture slots: a draw holds " + n(kMaxDrawTextureSlots));
+    }
+    if ((k.samplerMask >> kMaxDrawSamplerSlots) != 0) {
+        return refuse(why, name() + " names sampler indices past " + n(kMaxDrawSamplerSlots - 1) + ": the table holds " + n(kMaxDrawSamplerSlots));
     }
     for (uint32_t i = k.numTextureSlots; i < kMaxTextureSlots; i++) {
         if (k.textures[i].kind == kTexSampled) {
@@ -591,16 +594,16 @@ bool clearWords(const FormatInfo& f, const double colour[4], ClearWords* out, st
 // slot without a sampler zeros, dummy_sampler) -- compute's rule (compute.cpp), the table in the pass's kTableFsAt.
 // Every prefetch's slots must name a loaded texture and a bound sampler: the prefetch reads them before the FS's
 // first instruction, and a slot past the count would be a stale descriptor.
-constexpr uint32_t kFsTexConstAt = kTableFsAt;                       // kMaxDrawTextureSlots * 64 = 1024 bytes, 64-aligned
-constexpr uint32_t kFsTexSampAt = kTableFsAt + kMaxDrawTextureSlots * 64;  // kMaxDrawTextureSlots * 16 = 256 bytes
+constexpr uint32_t kFsTexConstAt = kTableFsAt;
+constexpr uint32_t kFsTexSampAt = kTableFsAt + kMaxDrawTextureSlots * 64;
 // The VS's, the same group into SB6_VS_TEX by CP_LOAD_STATE6_GEOM with SP_VS_TEX_* (fd6_texture.cc's VS_TEX): past the
 // FS's, as the VS's own part of the table is the 3D IBO table's (kGfxIboAt) and full with it.
-constexpr uint32_t kVsTexConstAt = kFsTexSampAt + kMaxDrawTextureSlots * 16;
+constexpr uint32_t kVsTexConstAt = kFsTexSampAt + kMaxDrawSamplerSlots * 16;
 constexpr uint32_t kVsTexSampAt = kVsTexConstAt + kMaxDrawTextureSlots * 64;
-static_assert(kVsTexConstAt % 64 == 0 && kVsTexSampAt + kMaxDrawTextureSlots * 16 <= kTableFsAt + 4096, "the two stages' tables fit the FS's part of the pass's table");
+static_assert(kVsTexConstAt % 64 == 0 && kFsTexConstAt % 64 == 0, "texture descriptors must be 64-byte aligned");
 // ...and past them the copies of the constant ranges bound where the command processor cannot load from (PushedRange::copy)
-constexpr uint32_t kConstCopyAt = kVsTexSampAt + kMaxDrawTextureSlots * 16;
-constexpr uint32_t kConstCopyEnd = kTableFsAt + 4096;
+constexpr uint32_t kConstCopyAt = kVsTexSampAt + kMaxDrawSamplerSlots * 16;
+constexpr uint32_t kConstCopyEnd = kTableBytes;
 static_assert(kConstCopyAt % 16 == 0 && kConstCopyAt < kConstCopyEnd, "room for the constant copies, 16-aligned");
 
 // Each range to be copied a place in the table's copy room, in order; one that does not fit is read here instead (its
@@ -626,7 +629,7 @@ bool placeCopies(std::vector<PushedRange>* ranges, uint32_t* at, const Stage& st
 struct StageTextures {
     uint32_t numTex = 0, numSamp = 0;
     uint32_t texWords[kMaxDrawTextureSlots][16] = {};
-    uint32_t sampWords[kMaxDrawTextureSlots][4] = {};
+    uint32_t sampWords[kMaxDrawSamplerSlots][4] = {};
 };
 
 const char* elementOf(uint8_t e) { return e == kElemFloat ? "float" : e == kElemUint ? "uint" : e == kElemInt ? "int" : "?"; }
@@ -765,7 +768,7 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
         memcpy(out->texWords[t], d.dword, sizeof d.dword);
     }
     out->numSamp = 1;
-    for (uint32_t m = 0; m < kMaxDrawTextureSlots; m++) {
+    for (uint32_t m = 0; m < kMaxDrawSamplerSlots; m++) {
         if ((k.samplerMask >> m) & 1) out->numSamp = m + 1;
     }
     for (uint32_t m = 0; m < out->numSamp; m++) {
@@ -792,7 +795,7 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
         if (pf.cmd != TEX_PREFETCH_SAM) {
             return refuse(why, name + "'s prefetch " + n(i) + " is not a plain sample (TEX_PREFETCH_SAM): no other prefetch is written here");
         }
-        if (pf.texId >= out->numTex || k.textures[pf.texId].kind != kTexSampled || ((k.samplerMask >> pf.sampId) & 1) == 0) {
+        if (pf.texId >= out->numTex || k.textures[pf.texId].kind != kTexSampled || pf.sampId >= out->numSamp || ((k.samplerMask >> pf.sampId) & 1) == 0) {
             return refuse(why, name + "'s prefetch " + n(i) + " samples texture " + n(pf.texId) + " with sampler " + n(pf.sampId) +
                                    ": not a texture and a sampler the FS declares");
         }
@@ -1681,18 +1684,16 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     /*
      * The slots the stages use, and no more: the table is a piece of a slab, zeroed as the slab was taken
      * (CommandQueue::takeBuffer) and written by this draw alone, and a stage reads only as many descriptors as its
-     * SP_xS_TEX_COUNT says. All sixteen of both stages, after zeroing the FS's, were some 3.8 KB a draw into
-     * write-combined memory -- CoreAnimation's draws bind two to four.
+     * SP_xS_TEX_COUNT and sampler load say. Count them separately since framebuffer reads
+     * add texture slots without adding samplers.
      */
-    auto slots = [](const StageTextures& t) { return std::min<uint32_t>(std::max(t.numTex, t.numSamp), kMaxDrawTextureSlots); };
-    const uint32_t fsSlots = slots(fsTex), vsSlots = slots(vsTex);
-    if (fsSlots != 0) {
-        memcpy(tableCpu + kFsTexConstAt, fsTex.texWords, size_t(fsSlots) * sizeof fsTex.texWords[0]);
-        memcpy(tableCpu + kFsTexSampAt, fsTex.sampWords, size_t(fsSlots) * sizeof fsTex.sampWords[0]);
+    if (fsTex.numTex != 0) {
+        memcpy(tableCpu + kFsTexConstAt, fsTex.texWords, size_t(fsTex.numTex) * sizeof fsTex.texWords[0]);
+        memcpy(tableCpu + kFsTexSampAt, fsTex.sampWords, size_t(fsTex.numSamp) * sizeof fsTex.sampWords[0]);
     }
-    if (vsSlots != 0) {
-        memcpy(tableCpu + kVsTexConstAt, vsTex.texWords, size_t(vsSlots) * sizeof vsTex.texWords[0]);
-        memcpy(tableCpu + kVsTexSampAt, vsTex.sampWords, size_t(vsSlots) * sizeof vsTex.sampWords[0]);
+    if (vsTex.numTex != 0) {
+        memcpy(tableCpu + kVsTexConstAt, vsTex.texWords, size_t(vsTex.numTex) * sizeof vsTex.texWords[0]);
+        memcpy(tableCpu + kVsTexSampAt, vsTex.sampWords, size_t(vsTex.numSamp) * sizeof vsTex.sampWords[0]);
     }
     MrtWords mrts[kMaxColorOutputs] = {};
     uint32_t srgbMask = 0;

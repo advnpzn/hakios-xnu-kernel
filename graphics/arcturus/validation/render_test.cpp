@@ -399,7 +399,10 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         refused(r, p, pass, d, "hand_fs stores through texture 2 as an image: images in a draw (the 3D IBO table) are not served");
         p = handProgram();
         p.fs.k.samplerMask = 1u << 16;
-        refused(r, p, pass, d, "hand_fs names texture or sampler indices past 15: the tables hold 16");
+        refused(r, p, pass, d, "hand_fs names sampler indices past 15: the table holds 16");
+        p = handProgram();
+        p.fs.k.numTextureSlots = 32;
+        refused(r, p, pass, d, "hand_fs needs 32 texture slots: a draw holds 31");
         p = handProgram();
         p.fs.k.driverParamsOffsetVec4 = 0;
         refused(r, p, pass, d, "hand_fs reads driver params at vec4 0: only a vertex stage's are served");
@@ -3443,6 +3446,39 @@ TEST(a_compressed_texture_is_copied_in_before_a_draw_samples_it_after_its_rows_c
     if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
 }
 
+TEST(a_draw_can_fetch_framebuffer_targets_above_the_metal_sampler_limit) {
+    using namespace a6xx;
+    Rig r;
+    auto t = target(r);
+    auto tex = target(r, 4, 4, kTextureUsageRead);
+    auto p = texProgram();
+    Sampler smp = nearestClamp();
+    Bindings fsb;
+    fsb.textures = {tex.get()};
+    fsb.samplers = {&smp};
+    RenderPass pass;
+    pass.color0 = t.get();
+    for (unsigned slot : {16u, 17u, 18u, 30u}) {
+        auto fs = p;
+        fs.fs.k.numSamp = fs.fs.k.numTextureSlots = slot + 1;
+        fs.fs.k.textures[slot] = fs.fs.k.textures[0];
+        fs.fs.k.textures[slot].fbTarget = 1;
+        fs.fs.fbRead = 1;
+        Encoded e(r, fs, pass, wholeDraw(6), render::Options{}, Bindings{}, fsb);
+        if (!e.ok) std::printf("       %s\n", e.error.c_str());
+        CHECK(e.ok);
+        CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), slot + 1);
+        const auto fb = t->levelDescriptor(0);
+        const auto* table = e.tableWords() + render::kTableFsAt / 4;
+        CHECK(memcmp(table + slot * 16, fb.dword, 64) == 0);
+        CHECK(memcmp(table + kMaxDrawTextureSlots * 16, smp.words, 16) == 0);
+        for (unsigned i = 1; i < slot; ++i) {
+            const uint32_t zeros[16] = {};
+            CHECK(memcmp(table + i * 16, zeros, 64) == 0);
+        }
+    }
+}
+
 TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     using namespace a6xx;
     Rig r;
@@ -3468,10 +3504,10 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP + 1)) << 32;
     CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt);
-    CHECK_EQ(sampAt, e.table->gpuAddress() + render::kTableFsAt + 16 * 64);
+    CHECK_EQ(sampAt, e.table->gpuAddress() + render::kTableFsAt + kMaxDrawTextureSlots * 64);
     TexConst want = tex->sampledDescriptor();
     CHECK(memcmp(e.tableWords() + render::kTableFsAt / 4, want.dword, sizeof want.dword) == 0);
-    CHECK(memcmp(e.tableWords() + (render::kTableFsAt + 16 * 64) / 4, smp.words, 16) == 0);
+    CHECK(memcmp(e.tableWords() + (render::kTableFsAt + kMaxDrawTextureSlots * 64) / 4, smp.words, 16) == 0);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NTEX__MASK) >> A6XX_SP_FS_CONFIG_NTEX__SHIFT, 1u);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NSAMP__MASK) >> A6XX_SP_FS_CONFIG_NSAMP__SHIFT, 1u);
     // the two SB6_FS_TEX loads by CP_LOAD_STATE6_FRAG: samplers (ST6_SHADER, 1 unit) and textures (ST6_CONSTANTS, 1 unit)
@@ -3524,8 +3560,8 @@ TEST(a_draw_samples_a_texture_in_the_vertex_stage) {
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), 0u);
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP + 1)) << 32;
-    CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt + 16 * 64 + 16 * 16);
-    CHECK_EQ(sampAt, texAt + 16 * 64);
+    CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt + kMaxDrawTextureSlots * 64 + kMaxDrawSamplerSlots * 16);
+    CHECK_EQ(sampAt, texAt + kMaxDrawTextureSlots * 64);
     // the descriptor is the bound texture's and not its twin's (same size and format, another address)
     TexConst want = tex->sampledDescriptor(), twin = other->sampledDescriptor();
     CHECK(memcmp(want.dword, twin.dword, sizeof want.dword) != 0);
@@ -5415,7 +5451,7 @@ TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     const uint32_t* texWords = e.tableWords() + render::kTableFsAt / 4;
     CHECK_EQ((texWords[0] & A6XX_TEX_CONST_0_TILE_MODE__MASK) >> A6XX_TEX_CONST_0_TILE_MODE__SHIFT, uint32_t(TILE6_3));
     CHECK((texWords[3] & A6XX_TEX_CONST_3_TILE_ALL) != 0);
-    CHECK_EQ((e.tableWords()[(render::kTableFsAt + 16 * 64) / 4 + 1] & A6XX_TEX_SAMP_1_COMPARE_FUNC__MASK) >> A6XX_TEX_SAMP_1_COMPARE_FUNC__SHIFT, 1u);
+    CHECK_EQ((e.tableWords()[(render::kTableFsAt + kMaxDrawTextureSlots * 64) / 4 + 1] & A6XX_TEX_SAMP_1_COMPARE_FUNC__MASK) >> A6XX_TEX_SAMP_1_COMPARE_FUNC__SHIFT, 1u);
     auto cb = drawOnce(r, p, pass, wholeDraw(6), render::Options{}, Bindings{}, fsb);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());

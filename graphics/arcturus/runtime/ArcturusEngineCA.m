@@ -554,9 +554,8 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 /* Metal's buffer table has 31 entries per stage (profile 0's maxVertexBuffers); the compute encoder's is the same size */
 #define HM_MAX_BUFFERS 31
 /* The texture and sampler tables: 128 and 16 are what Apple's AIR modules declare for this phone (air.max_textures 128,
- * air.max_samplers 16 in every .metallib of the image) and what profile 0 gives samplers (16). arcturus-engine serves the
- * first 16 texture indices (kernel.hpp: kMaxTextureSlots) and refuses a kernel declaring one beyond that by name at
- * dispatch; the encoder keeps Metal's full table so that a binding past 16 is stored, not dropped, and the dispatch says why. */
+ * air.max_samplers 16 in every .metallib of the image) and what profile 0 gives samplers (16). The encoder retains
+ * the entire argument table. Draw and compute report their own descriptor limits when using these bindings. */
 #define HM_MAX_TEXTURES 128
 #define HM_MAX_SAMPLERS 16
 
