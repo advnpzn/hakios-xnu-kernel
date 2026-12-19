@@ -7,6 +7,7 @@ headers or EFI image in a public device tree or product archive.
 import argparse
 import os
 from pathlib import Path
+import plistlib
 import struct
 from uuid import UUID
 import zlib
@@ -18,6 +19,44 @@ DATA_FIRST = 3145728  # /dev/ufs_darwin_var, see drivers/board/ufs.c
 MIN_DATA = 262144     # Leave at least 1 GiB to Data.
 HEADER = struct.Struct('<8sIIIIQQQQ16sQIII')
 ENTRY = struct.Struct('<16s16sQQQ72s')
+CORE_SERVICES = 'System/Library/CoreServices/'
+STOCK_FILES = ('rootfs/sbin/launchd', 'rootfs/usr/lib/dyld',
+               'rootfs/' + CORE_SERVICES + 'SpringBoard.app/SpringBoard',
+               'cryptex/os/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e',
+               'rootfs/' + CORE_SERVICES + 'SystemVersion.plist')
+
+
+def darwin_inputs(source):
+    """Read the owner's unmodified restore files. Keep the boot metadata local."""
+    manifest = plistlib.loads((source / 'BuildManifest.plist').read_bytes())
+    version = plistlib.loads((source / STOCK_FILES[-1]).read_bytes())
+    require(all(p.get('ProductVersion') == '27.2' and p.get('ProductBuildVersion') == '24B119'
+                for p in (manifest, version)) and manifest.get('SupportedProductTypes') == ['iPhone12,1'],
+            'expected the unpacked iPhone12,1 27.2 (24B119) restore files')
+    checks = bytearray()
+    for path in STOCK_FILES:
+        f = source / path
+        require(f.is_file() and not f.is_symlink() and 0 < f.stat().st_size <= 32 << 20,
+                'missing or unexpected size for ' + path)
+        data = f.read_bytes()
+        checks.extend(struct.pack('<II', len(data), zlib.crc32(data)))
+    apps = source / 'rootfs/private/var/staged_system_apps'
+    names = sorted(p.name for p in apps.glob('*.app') if p.is_dir() and not p.is_symlink() and
+                   not (source / 'rootfs/Applications' / p.name).exists())
+    require(all(len(s) < 200 and s.isascii() and s.isprintable() and '=' not in s for s in names),
+            'invalid staged application name')
+    skel = (source / 'var.skel').read_bytes()
+    require(0 < len(skel) < 16384 and b'\0' not in skel and skel.endswith(b'\n'), 'bad var.skel')
+    for line in skel.decode('utf-8').splitlines():
+        fields = line.split('\t')
+        require((len(fields) == 5 and fields[0] == 'd' and
+                 all(v.isascii() and v.isdecimal() for v in fields[1:4]) and int(fields[1], 8) <= 0o7777 and
+                 all(int(v) < 2**31 for v in fields[2:4])) or
+                (len(fields) == 3 and fields[0] == 'l' and fields[1].startswith('/')), 'invalid var.skel row')
+        require(fields[-1].startswith('/private/var/') and
+                not {'', '.', '..'}.intersection(fields[-1].split('/')[1:]), 'invalid Data path')
+    return {'stock-files': bytes(checks), 'var.skel': skel,
+            'stock-apps': ''.join(s + '\n' for s in names).encode('ascii')}
 
 
 def _table(raw, backup):

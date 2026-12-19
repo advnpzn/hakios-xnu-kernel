@@ -222,7 +222,7 @@ def finish(dest, profile, files, cmdline, variant, archive):
     hashes = {name: image.sha256((dest / name).read_bytes()) for name in files}
     manifest = dict(source=revision or None, dirty=bool(image.git_says('status', '--porcelain')),
                     profile=profile, selection=selection(profile), variant=variant, cmdline=cmdline,
-                    identity='placeholder', sha256=hashes)
+                    identity='local' if profile['stage'] == 'darwin' else 'placeholder', sha256=hashes)
     (dest / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
     files = [*files, 'manifest.json']
     (dest / 'SHA256SUMS').write_text(''.join(f'{image.sha256((dest / f).read_bytes())}  {f}\n' for f in files))
@@ -266,11 +266,16 @@ def gpu_firmware(directory, size):
 
 def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
-    if profile['stage'] in DISK_STAGES:
+    if profile['stage'] == 'disk':
         args += ['--disk-boot']
-    elif profile['stage'] in STORAGE_STAGES:
+    elif profile['stage'] in STORAGE_STAGES and profile['stage'] != 'darwin':
         args += ['--storage', profile['system_partition']]
     with tempfile.TemporaryDirectory() as tmp:
+        if profile['stage'] == 'darwin':
+            source = Path(env['DARWIN_FW'])
+            for name, data in storage.darwin_inputs(source).items():
+                (Path(tmp) / name).write_bytes(data)
+            args += ['--disk-darwin', tmp]
         if profile['stage'] in GPU_STAGES:
             directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'
             for name, data in gpu_firmware(directory, board['gpu_pas']['memory_size']).items():
@@ -293,6 +298,8 @@ def build(profile, options):
     pkg = package_dir()
     env = environment(profile, pkg.parent)
     board = read_package(profile, pkg)
+    if profile['stage'] == 'darwin' and not options.headers_only:
+        require(env.get('DARWIN_FW'), 'set DARWIN_FW to the unpacked local 27.2 directory')
     run(env, 'tools/boards.py', 'check')
     cmdline = boot_line(board, profile['stage'])
     kind = 'headers' if options.headers_only else 'efi' if options.loader_only else 'boot' if options.uefi else 'ram'
@@ -323,10 +330,14 @@ def build(profile, options):
             console_root(env, dest, profile, board)
             entries.append(('ramdisk', (dest / 'console.apfs').read_bytes()))
             files.append('console.apfs')
-            if profile['stage'] in DISK_STAGES:
+            if profile['stage'] == 'disk':
                 # Separate executable. Only the bootstrap goes into the RAM payload.
                 run(env, 'tools/qemu-root.sh', dest / 'system.apfs', '--disk-system', log=dest / 'system.log')
                 files.append('system.apfs')
+            elif profile['stage'] == 'darwin':
+                blob = image.identity_blob(Path(env['DARWIN_FW']) / 'DeviceTree.bin')
+                require(blob.startswith(b'IDNT') and b'iPhone12,1\0' in blob, 'unexpected IPSW device tree')
+                entries.append(('identity', blob))
         payload(dest, 'run.bin', [*entries, ('cmdline', cmdline.encode() + b'\0')])
         files += ['kernel', 'run.bin']
     if firmware:
@@ -335,6 +346,16 @@ def build(profile, options):
         require(image.boot_image_payload(data) == (shim + fd, usb, dtb), 'boot.img round trip failed')
         (dest / 'boot.img').write_bytes(data)
         files.append('boot.img')
+        if profile['stage'] in DISK_STAGES:
+            local = [('loader.efi', loader), *entries, ('cmdline', cmdline.encode() + b'\0'), ('usb', b'1\0')]
+            payload_bytes = image.payload_pack(local)
+            require(len(payload_bytes) <= int(PRODUCT['boot']['payload_size'], 0) and
+                    image.payload_entries(payload_bytes) == local, 'invalid local boot payload')
+            data = mkboot.pack(shim, fd, dtb, payload_bytes, board['uefi'])
+            require(len(data) < 128 << 20 and image.boot_image_payload(data) == (shim + fd, payload_bytes, dtb),
+                    'storage.img round trip failed')
+            (dest / 'storage.img').write_bytes(data)
+            files.append('storage.img')
     finish(dest, profile, files, cmdline, options.variant, options.zip)
 
 

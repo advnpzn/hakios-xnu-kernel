@@ -8,6 +8,7 @@
 #   --storage LABEL: mount the selected UEFI partition read only and report system files.
 #   --disk-boot: build a small root that switches to a read-only UFS system.
 #   --disk-system: build the separate on-disk root with the APFS data test.
+#   --disk-darwin DIR: bootstrap the three local, read-only firmware containers on UFS.
 #   --a618: print fixed offscreen draw results from the GPU driver.
 #   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
 #   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
@@ -30,6 +31,13 @@ option_count=$#
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
+	--disk-darwin)
+		[ "$option_count" = 2 ] || { echo "disk mode takes a single local directory" >&2; exit 2; }
+		disk=$1
+		shift
+		metadata=$1
+		flags+=(-DCONSOLE_DISK_DARWIN)
+		;;
 	--disk-boot|--disk-system)
 		[ "$option_count" = 1 ] || { echo "disk mode must be used alone" >&2; exit 2; }
 		disk=$1
@@ -79,7 +87,11 @@ printf '%s\n' "This root was made by tools/qemu-root.sh: an APFS image of nothin
 	"/sbin/launchd, which is tools/qemu-init/, and /dev, where the kernel mounts devfs." > "$W/root/etc/motd"
 python3 "$HERE/kernel/host/llvm/place-kernel.py" --program "$W/init.lld" "$W/root/sbin/launchd" > /dev/null
 chmod 755 "$W/root/sbin/launchd"
-if [ "$disk" = --disk-boot ]; then
+if [ "$disk" = --disk-darwin ]; then
+	mkdir -p "$W/root/flash" "$W/root/Cryptexes"/{App,OS,Supplemental}
+	cp "$metadata"/{var.skel,stock-files,stock-apps} "$W/root/etc/"
+	printf 'Private restore metadata for a storage boot, with the open bootstrap on md0.\n' > "$W/root/etc/motd"
+elif [ "$disk" = --disk-boot ]; then
 	mkdir -p "$W/root/flash"
 elif [ "$disk" = --disk-system ]; then
 	mkdir -p "$W/root/private/preboot" "$W/root/private/var"

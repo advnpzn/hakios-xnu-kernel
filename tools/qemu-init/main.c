@@ -497,7 +497,7 @@ start_with_stack(long *stack)
 	extern void storage_status(void);
 	storage_status();
 #endif
-#if defined(CONSOLE_DISK_BOOT) || defined(CONSOLE_DISK_SYSTEM)
+#if defined(CONSOLE_DISK_BOOT) || defined(CONSOLE_DISK_SYSTEM) || defined(CONSOLE_DISK_DARWIN)
 	extern void storage_boot(void);
 	storage_boot();
 #endif

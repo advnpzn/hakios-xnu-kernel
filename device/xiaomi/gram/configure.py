@@ -9,7 +9,7 @@ NAME = PRODUCT['codename']
 HARDWARE = PRODUCT['hardware']
 BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
 TOUCH_STAGES = ('touch', 'touch_live')
-DISK_STAGES = ('disk',)
+DISK_STAGES = ('disk', 'darwin')
 STORAGE_STAGES = ('first', 'storage', *DISK_STAGES)
 # Each private stage has its own loader selection, never a combined GPU/radio run.
 GPU_STAGES = {'gpu_tile': 1, 'gpu_fill': 2, 'gpu_flat': 3, 'gpu_color': 4}
@@ -26,6 +26,8 @@ STAGES = {
     'storage': ('ufs=2', 'cpus=7', 'battery=2', 'loader_return_after=30'),
     'disk': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
              'cpus=7', 'battery=2', 'loader_return_after=45'),
+    'darwin': ('ufs=2', 'ufs_write=1', 'root_apfs=ufs_darwin', 'var_apfs=1',
+               'cpus=7', 'battery=2', 'loader_return_after=240'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
     'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),

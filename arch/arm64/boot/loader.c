@@ -131,6 +131,27 @@ efi_main(efi_handle image, efi_system_table *st)
 	if (!have_payload) {
 		print("no XNUP payload; entering USB recovery\n");
 	}
+#ifdef RAM_STORAGE_DATA
+	/* A private storage.img includes XNU and the bootstrap. Start without a
+	 * USB host, keeping the same recovery commands and board checks as the
+	 * staged path. A returned kernel must not start a reboot loop. */
+	if (have_payload && pi.usb_mode && pi.kernel_size && pi.ramdisk_size) {
+		int ready = usb_start();
+		if (!ready) USB = NULL;
+		flush_log();
+		screen_quiet = 1;
+		print("== XNULOADER local storage boot ==\n");
+		set_result("running", 0, 0);
+		if (!ram_display_matches(PLAT, SCREEN.base, SCREEN.width, SCREEN.height, SCREEN.stride) ||
+		    !run_kernel(0, 0)) {
+			set_result("not-started", 0, 0);
+			compose_logs(NULL, 0);
+		}
+		if (ready) usb_command_loop();
+		ST->rt->reset_system(2 /* EfiResetShutdown */, 0, 0, NULL);
+		return 0;
+	}
+#endif
 	if ((!have_payload || pi.usb_mode) && usb_start()) {
 		flush_log();
 		usb_command_loop();
@@ -145,7 +166,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	}
 
 #ifdef LOADER_RAM_ONLY
-	/* Only a host can start this build. Never fall through to a bundled kernel. */
+	/* Never fall through to one-shot mode in a restricted build. */
 	ST->rt->reset_system(2 /* EfiResetShutdown */, 0, 0, NULL);
 	return 0;
 #endif

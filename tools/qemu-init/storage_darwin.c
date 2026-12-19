@@ -1,0 +1,239 @@
+/* Standalone PID 1 for an original restore tree on UFS. The local boot
+ * volume holds only the mount points, directory list and file checks.
+ * No network or desktop services are involved. */
+#include "init.h"
+#ifdef CONSOLE_DISK_DARWIN
+#define SYS_chdir 12
+#define SYS_symlink 57
+#define SYS_execve 59
+#define SYS_dup2 90
+#define SYS_fchown 123
+#define SYS_fchmod 124
+#define SYS_mkdir 136
+#define SYS_sync 36
+#define SYS_unmount 159
+#define SYS_mount 167
+#define O_NOFOLLOW 0x100
+#define O_DIRECTORY 0x100000
+#define MNT_RDONLY 1
+#define EEXIST 17
+#define DEVICE "/dev/ufs_darwin"
+#define VAR "/private/var"
+#define PREBOOT "/private/preboot"
+#define LAUNCHD "/sbin/launchd"
+#define CORE "/System/Library/CoreServices/"
+#define CACHE "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e"
+
+void storage_boot(void);
+
+static int
+ok(const char *step, long rc)
+{
+	if (rc >= 0) return 1;
+	say_failed("storage", step, rc);
+	return 0;
+}
+
+static int
+mount_volume(const char *path, const char *device, int flags)
+{
+	if (!ok(path, syscall6(SYS_mount, (long)"apfs", (long)path, flags, (long)device, 0, 0)))
+		return 0;
+	say("storage: mounted ");
+	say(device);
+	say(" on ");
+	say(path);
+	say(flags == MNT_RDONLY ? " read only\n" : " read-write\n");
+	return 1;
+}
+
+static int
+set(const char *key, const char *value)
+{
+	return ok(key, syscall6(SYS_sysctlbyname, (long)key, (long)length(key), 0, 0, (long)value, (long)length(value)));
+}
+
+/* Metadata made by storage.py. Each file has a fixed maximum size. */
+static long
+load(const char *name, void *buf, size_t capacity)
+{
+	long fd = syscall6(SYS_open, (long)name, O_NOFOLLOW, 0, 0, 0, 0);
+	long n = 0;
+	char byte;
+
+	if (!ok(name, fd)) return -1;
+	while ((size_t)n < capacity) {
+		long got = syscall6(SYS_read, fd, (long)buf + n, (long)capacity - n, 0, 0, 0);
+		if (got <= 0) {
+			if (got < 0) n = -1;
+			break;
+		}
+		n += got;
+	}
+	if (syscall6(SYS_read, fd, (long)&byte, 1, 0, 0, 0) != 0) n = -1;
+	syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+	return n;
+}
+
+/* Verify the files as served by the phone's APFS reader, including
+ * transparent decompression. CRC here checks transport only. */
+static int
+check_files(void)
+{
+	struct check { uint32_t bytes, crc; };
+	static const char *const paths[] = {
+		LAUNCHD, "/usr/lib/dyld", CORE "SpringBoard.app/SpringBoard",
+		PREBOOT "/Cryptexes/OS" CACHE, CORE "SystemVersion.plist"
+	};
+	struct check checks[sizeof(paths) / sizeof(paths[0])];
+	static uint8_t buf[16384];
+	if (load(PREBOOT "/etc/stock-files", checks, sizeof(checks)) != sizeof(checks)) return 0;
+	for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+		long fd = syscall6(SYS_open, (long)paths[i], O_NOFOLLOW, 0, 0, 0, 0);
+		uint32_t sum = ~0U, bytes = 0;
+		if (!ok(paths[i], fd)) return 0;
+		long got;
+		while ((got = syscall6(SYS_read, fd, (long)buf, sizeof(buf), 0, 0, 0)) > 0) {
+			if ((uint64_t)bytes + got > checks[i].bytes) break;
+			bytes += (uint32_t)got;
+			for (long j = 0; j < got; ++j) {
+				sum ^= buf[j];
+				for (int b = 0; b < 8; b++) sum = (sum >> 1) ^ (0xedb88320U & (0U - (sum & 1)));
+			}
+		}
+		syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+		if (got != 0 || bytes != checks[i].bytes || ~sum != checks[i].crc) {
+			say_failed("storage", paths[i], got < 0 ? got : -5);
+			return 0;
+		}
+		say("storage: source size and CRC matched ");
+		say(paths[i]);
+		say("\n");
+	}
+	return 1;
+}
+
+static char *
+field(char **cursor, char end)
+{
+	char *start = *cursor, *p = start;
+	while (*p && *p != end) p++;
+	if (!*p) return NULL;
+	*p = 0;
+	*cursor = p + 1;
+	return start;
+}
+
+static unsigned
+number(const char *p, unsigned base)
+{
+	unsigned n = 0;
+	for (; *p; p++) n = n * base + (unsigned)(*p - '0');
+	return n;
+}
+
+static char metadata[16385];
+
+/* A second name on the same read-only volume, before /private/var is
+ * covered. As in init/init.c this keeps staged apps available. */
+static int
+applications(void)
+{
+	static const char to[] = "/flash/Applications/", from[] = "=/flash/private/var/staged_system_apps/";
+	long n = load("/etc/stock-apps", metadata, sizeof(metadata) - 1);
+	unsigned count = 0;
+	if (n < 0) return 0;
+	metadata[n] = 0;
+	char *p = metadata;
+	while (*p) {
+		char *name = field(&p, '\n'), alias[512];
+		if (!name || length(name) < 5 || length(name) >= 200 || !same(name + length(name) - 4, ".app")) return 0;
+		for (const char *s = name; *s; ++s) if (*s == '/' || *s == '=') return 0;
+		size_t len = length(name), pos = sizeof(to) - 1;
+		copy_bytes(alias, to, pos);
+		copy_bytes(alias + pos, name, len);
+		pos += len;
+		copy_bytes(alias + pos, from, sizeof(from) - 1);
+		copy_bytes(alias + pos + sizeof(from) - 1, name, len + 1);
+		if (!set("kern.apfs_synthetic", alias)) return 0;
+		count++;
+	}
+	say("storage: staged applications ");
+	say_number(count);
+	say("\n");
+	return 1;
+}
+
+/* The owner supplied this restore's var.skel. Create missing directories
+ * and links only. Never truncate a user file or reformat a volume. */
+static int
+populate_data(void)
+{
+	long n = load(PREBOOT "/etc/var.skel", metadata, sizeof(metadata) - 1);
+	if (n <= 0) return 0;
+	metadata[n] = 0;
+	char *p = metadata;
+	unsigned dirs = 0, links = 0;
+	while (*p) {
+		char *line = field(&p, '\n');
+		if (!line) return 0;
+		char *kind = field(&line, '\t'), *value = field(&line, '\t');
+		if (!kind || !value) return 0;
+		int dir = same(kind, "d");
+		char *uid = dir ? field(&line, '\t') : NULL, *gid = dir ? field(&line, '\t') : NULL;
+		if (length(line) <= sizeof(VAR) || !bytes_same(line, VAR "/", sizeof(VAR))) return 0;
+		if (dir && uid && gid) {
+			unsigned mode = number(value, 8);
+			long rc = syscall6(SYS_mkdir, (long)line, mode, 0, 0, 0, 0);
+			if (rc < 0 && rc != -EEXIST) return ok(line, rc);
+			long fd = syscall6(SYS_open, (long)line, O_DIRECTORY | O_NOFOLLOW, 0, 0, 0, 0);
+			if (!ok(line, fd)) return 0;
+			int done = rc == -EEXIST ||
+			    (ok("directory owner", syscall6(SYS_fchown, fd, number(uid, 10), number(gid, 10), 0, 0, 0)) &&
+			    ok("directory mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0)));
+			syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
+			if (!done) return 0;
+			dirs++;
+		} else if (same(kind, "l")) {
+			long rc = syscall6(SYS_symlink, (long)value, (long)line, 0, 0, 0, 0);
+			if (rc != -EEXIST && !ok(line, rc)) return 0;
+			links++;
+		} else return 0;
+	}
+	syscall6(SYS_sync, 0, 0, 0, 0, 0, 0);
+	say("storage: Data template directories ");
+	say_number(dirs);
+	say(", links ");
+	say_number(links);
+	say("\n");
+	return 1;
+}
+
+void
+storage_boot(void)
+{
+	const char *argv[] = { LAUNCHD, NULL };
+	const char *env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
+	if (syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0) != 1 ||
+	    !mount_volume("/flash", DEVICE ",c=1", MNT_RDONLY) || !applications() ||
+	    !set("kern.hakios_switch_root", "/flash private/preboot") ||
+	    !ok("chdir", syscall6(SYS_chdir, (long)"/", 0, 0, 0, 0, 0)) ||
+	    !mount_volume(PREBOOT "/Cryptexes/OS", DEVICE ",c=2", MNT_RDONLY) ||
+	    !mount_volume(PREBOOT "/Cryptexes/App", DEVICE ",c=3", MNT_RDONLY) || !check_files() ||
+	    !mount_volume(VAR, DEVICE "_var,rw", 0)) {
+		say("storage: firmware preflight stopped\n");
+		return;
+	}
+	if (populate_data()) {
+		for (long i = 0; i < 3; i++) {
+			if (console != i) syscall6(SYS_dup2, console, i, 0, 0, 0, 0);
+		}
+		say("storage: executing the restore volume's /sbin/launchd as PID 1\n");
+		long rc = syscall6(SYS_execve, (long)LAUNCHD, (long)argv, (long)env, 0, 0, 0);
+		say_failed("storage", "exec " LAUNCHD, rc);
+	} else {
+		say("storage: Data initialization stopped\n");
+	}
+	ok("unmount Data", syscall6(SYS_unmount, (long)VAR, 0, 0, 0, 0, 0));
+}
+#endif
