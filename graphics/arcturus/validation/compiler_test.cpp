@@ -1057,6 +1057,49 @@ TEST(compiler_specialises_a_stage_by_the_pipelines_function_constants) {
     }
 }
 
+// The constructor supplies both attachment numbers and the input's predicate.
+// A disabled input has no binding, so even an out-of-range source must be harmless.
+TEST(compiler_specialises_conditional_framebuffer_fetch) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("tri_slot_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto compile = [&](uint32_t src, bool enabled, uint32_t dst) {
+        why.clear();
+        return compileStage(bc.data(), bc.size(), &why, {{0, src}, {1, enabled}, {2, dst}});
+    };
+    for (uint32_t src : {0u, 2u}) {
+        auto s = compile(src, true, 0);
+        CHECK(s != nullptr);
+        if (!s) {
+            std::printf("       tri_slot_fs reading %u: %s\n", src, why.c_str());
+            continue;
+        }
+        CHECK_EQ(uint32_t(s->stage.fbRead), 1u);
+        CHECK_EQ(s->stage.k.numTextureSlots, 1u);
+        CHECK_EQ(uint32_t(s->stage.k.textures[0].fbTarget), src + 1u);
+        CHECK(s->listing.find("isaml") != std::string::npos);
+        CHECK_EQ(s->stage.numColorOutputs, 1u);
+    }
+    auto off = compile(8, false, 1);
+    CHECK(off != nullptr);
+    if (!off) std::printf("       tri_slot_fs with fetch disabled: %s\n", why.c_str());
+    if (off) {
+        CHECK_EQ(uint32_t(off->stage.fbRead), 0u);
+        CHECK_EQ(off->stage.k.numTextureSlots, 0u);
+        CHECK_EQ(off->stage.k.numSamp, 0u);
+        CHECK(off->listing.find("isaml") == std::string::npos);
+        CHECK_EQ(off->stage.numColorOutputs, 2u);
+        CHECK_EQ(off->stage.colorRegid[0], uint32_t(a6xx::kRegidNone));
+        CHECK(off->stage.colorRegid[1] != a6xx::kRegidNone);
+    }
+    CHECK(compile(8, true, 0) == nullptr);
+    CHECK(why.find("air.render_target input 8") != std::string::npos);
+    CHECK(compile(0, true, 8) == nullptr);
+    CHECK(why.find("air.render_target output 8") != std::string::npos);
+}
+
 // clz: the front end's uclz, which ir3 cannot translate -- it reported "Unhandled ALU op: uclz" and ended the process,
 // this test binary with it. Compiled now through 31 - ufind_msb, and the words carry no uclz left for ir3 to meet.
 TEST(a_kernel_counting_leading_zeros_compiles) {

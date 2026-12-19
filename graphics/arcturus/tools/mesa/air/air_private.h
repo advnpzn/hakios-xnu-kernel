@@ -275,6 +275,8 @@ struct air_ctx {
    /* what the entry point's parameters are */
    unsigned num_params;
    struct air_val **params;
+   /* Framebuffer reads whose slot or presence depends on air.static_init. */
+   const struct air_md **deferred_fetches;
 
    /* the argument buffers the entry point declares, in the order its input
     * metadata lists them, which is the order their members are numbered in */
@@ -287,6 +289,7 @@ struct air_ctx {
       unsigned location;      /* gl_varying_slot or gl_frag_result */
       unsigned index;         /* dual-source index */
       nir_variable *var;
+      bool disabled;          /* a colour field whose predicate folded to false */
    } *outputs;
 
    unsigned scratch_size;

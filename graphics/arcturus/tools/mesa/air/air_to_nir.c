@@ -3061,6 +3061,46 @@ translate_kernel_stage_in(struct air_ctx *c, const struct air_md *node, unsigned
    return true;
 }
 
+static const struct air_global_plan *folded_global(struct air_ctx *c, int global);
+
+/* A colour argument can be conditional even when its slot is a literal.
+ * Defer the actual fetch or output declaration: emitting one provisionally
+ * at zero would leave both the NIR instruction and its attachment mask. */
+static bool
+render_target_needs_init(const struct air_md *node)
+{
+   int rt = md_key(node, "air.render_target");
+   uint64_t n;
+   return rt >= 0 && (md_key(node, "air.function_constant") >= 0 ||
+                      !md_int(node, rt + 1, &n));
+}
+
+static bool
+resolve_render_target(struct air_ctx *c, const struct air_md *node, unsigned rt,
+                      const char *kind, uint64_t *n, bool *enabled)
+{
+   if (md_key(node, "air.function_constant") >= 0) {
+      const struct air_md *fc = md_key_node(node, "air.function_constant");
+      const struct air_global_plan *pred = folded_global(c, md_op_global(c->m, fc, 0));
+      if (!pred)
+         return air_error(c, "interface: air.render_target %s with unresolved predicate", kind);
+      /* An absent attachment can carry an out-of-range sentinel. */
+      if (!pred->bits) {
+         *enabled = false;
+         return true;
+      }
+   }
+   if (!md_int(node, rt + 1, n)) {
+      const struct air_global_plan *slot = folded_global(c, md_op_global(c->m, node, rt + 1));
+      if (!slot)
+         return air_error(c, "interface: air.render_target %s with unresolved target", kind);
+      *n = slot->bits;
+   }
+   if (*n >= MAX_DRAW_BUFFERS)
+      return air_error(c, "interface: air.render_target %s %llu", kind, (unsigned long long)*n);
+   return true;
+}
+
 static bool
 translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_varying)
 {
@@ -3391,16 +3431,23 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
        * needs no value at all. None of the corpus's twenty is marked this way; the
        * order is here so that one would cost nothing rather than a flush.
        */
-      if (md_key(node, "air.arg_unused") >= 0) {
+      bool enabled = md_key(node, "air.arg_unused") < 0;
+      if (enabled && !c->global_plan && render_target_needs_init(node)) {
+         if (!c->deferred_fetches)
+            c->deferred_fetches = rzalloc_array(c->mem_ctx, const struct air_md *, c->num_params);
+         if (c->deferred_fetches[param] || c->params[param])
+            return air_error(c, "interface: duplicate input for parameter %u", (unsigned)param);
+         c->deferred_fetches[param] = node;
+         return true;
+      }
+      uint64_t n = 0;
+      if (enabled && !resolve_render_target(c, node, rt_in, "input", &n, &enabled))
+         return false;
+      if (!enabled) {
          c->params[param] = air_val_ssa(c, nir_undef(&c->b, air_nir_components(t),
                                                      air_nir_bit_size(c, t)));
          return true;
       }
-      uint64_t n = 0;
-      if (!md_int(node, rt_in + 1, &n))
-         return air_error(c, "interface: an air.render_target input without a target");
-      if (n >= MAX_DRAW_BUFFERS)
-         return air_error(c, "interface: air.render_target input %u", (unsigned)n);
       /* Only a float target. The lowering hands back floats converted from the
        * attachment's format, so an int4 or uint4 `[[color(n)]]` would arrive as the
        * wrong value rather than the wrong type -- and nothing would say so. The corpus
@@ -3555,8 +3602,16 @@ translate_output(struct air_ctx *c, const struct air_md *node, unsigned field,
    int rt = md_key(node, "air.render_target");
    if (rt >= 0) {
       uint64_t n = 0, dual = 0;
-      md_int(node, rt + 1, &n);
-      md_int(node, rt + 2, &dual);
+      bool enabled = true;
+      if (!resolve_render_target(c, node, rt, "output", &n, &enabled))
+         return false;
+      if (!enabled) {
+         c->outputs[field].disabled = true;
+         return true;
+      }
+      if ((unsigned)rt + 2 < node->num_ops && !md_str(node, rt + 2) &&
+          (!md_int(node, rt + 2, &dual) || dual > 1))
+         return air_error(c, "interface: air.render_target output with invalid dual-source index");
       location = FRAG_RESULT_DATA0 + n;
       index = dual;
       c->info->num_render_targets = MAX2(c->info->num_render_targets, n + 1);
@@ -5118,6 +5173,8 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
       if (v->kind != AIR_VAL_AGG || v->num_elems != rt->num_members)
          return air_error(c, "instruction: a returned struct that was never built");
       for (unsigned i = 0; i < v->num_elems; i++) {
+         if (c->outputs[i].disabled)
+            continue;
          if (!c->outputs[i].var)
             return air_error(c, "interface: field %u of the result has no output", i);
          /* A POSITION left undefined: Metal's own specialiser makes such a vertex
@@ -5151,6 +5208,8 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
       }
       return true;
    }
+   if (c->num_outputs && c->outputs[0].disabled)
+      return true;
    if (v->kind != AIR_VAL_SSA)
       return air_error(c, "instruction: a returned value that is not a number");
    if (!c->num_outputs || !c->outputs[0].var)
@@ -8533,6 +8592,7 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
    c.outputs = rzalloc_array(ctx, __typeof__(*c.outputs), MAX2(num_fields, 1));
 
    unsigned next_out_varying = 0, next_in_varying = 0;
+   unsigned first_deferred_output = num_fields;
    if (out_node && out_node->num_ops != num_fields && num_fields) {
       air_error(&c, "interface: %u outputs for %u result fields", out_node->num_ops,
                 num_fields);
@@ -8543,7 +8603,14 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
             air_error(&c, "interface: result field %u has no metadata", i);
             break;
          }
-         translate_output(&c, out_node->ops[i], i, ft, &next_out_varying);
+         /* Keep driver locations in field order, including the fields
+          * following a conditional one that might have no location. */
+         if (first_deferred_output == num_fields) {
+            if (render_target_needs_init(out_node->ops[i]))
+               first_deferred_output = i;
+            else
+               translate_output(&c, out_node->ops[i], i, ft, &next_out_varying);
+         }
       }
    }
 
@@ -8559,11 +8626,17 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
     */
    if (!c.error[0] && c.num_argbufs)
       allocate_argbuf_indices(&c);
-   if (!c.error[0] && options && options->interface_only)
+   if (!c.error[0] && options && options->interface_only &&
+       !c.deferred_fetches && first_deferred_output == num_fields)
       goto interface_read;
 
    /* the entry point's parameters, as the body will read them */
    for (unsigned i = 0; i < (wrap ? 0 : c.num_params) && !c.error[0]; i++) {
+      if (c.deferred_fetches && c.deferred_fetches[i]) {
+         if (c.params[i])
+            air_error(&c, "interface: duplicate input for parameter %u", i);
+         continue;
+      }
       if (c.params[i])
          air_set(&c, &fn->args[i], c.params[i]);
       else
@@ -8609,6 +8682,20 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
       run_static_initializers(&c);
    if (!c.error[0])
       resolve_computed_locations(&c);
+
+   /* Initializers have no entry-point arguments. Bind conditional colour
+    * attachments once, now that their predicates and indices can be folded,
+    * before translating any entry-point uses. */
+   for (unsigned i = first_deferred_output; i < num_fields && !c.error[0]; i++) {
+      const struct air_type *ft = rt->kind == AIR_TYPE_STRUCT ? rt->members[i] : rt;
+      translate_output(&c, out_node->ops[i], i, ft, &next_out_varying);
+   }
+   for (unsigned i = 0; c.deferred_fetches && i < c.num_params && !c.error[0]; i++) {
+      if (c.deferred_fetches[i] && translate_input(&c, c.deferred_fetches[i], &next_in_varying))
+         air_set(&c, &fn->args[i], c.params[i]);
+   }
+   if (options && options->interface_only)
+      goto interface_read;
 
    if (!c.error[0]) {
       if (stitch) {
