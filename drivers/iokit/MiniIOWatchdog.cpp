@@ -203,6 +203,62 @@ watchdog_daemon(void)
 	return match;
 }
 
+/*
+ * After opening IOWatchdog, the 24B119 daemon looks up a separate
+ * IOPropertyMatch { IOPMUPrimary = 1 } service for boot progress.
+ * Keep those records in the registry for this boot only. No writes to
+ * PMIC registers, NVRAM or storage and no changes to the deadline.
+ */
+class HakiosBootProgress : public IOService
+{
+	OSDeclareDefaultStructors(HakiosBootProgress);
+public:
+	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+};
+
+OSDefineMetaClassAndStructors(HakiosBootProgress, IOService);
+
+IOReturn
+HakiosBootProgress::setProperties(OSObject *properties)
+{
+	if (!watchdog_daemon()) {
+		return kIOReturnNotPrivileged;
+	}
+	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+	if (!dict || dict->getCount() != 1) {
+		return kIOReturnBadArgument;
+	}
+	OSNumber *stage = OSDynamicCast(OSNumber, dict->getObject("IOPMUBootStage"));
+	if (stage && stage->unsigned64BitValue() <= UINT8_MAX) {
+		return setProperty("IOPMUBootStage", stage) ? kIOReturnSuccess : kIOReturnNoMemory;
+	}
+	OSString *app = OSDynamicCast(OSString, dict->getObject("IOPMUBootAppName"));
+	if (app && app->getLength() <= 255) {
+		return setProperty("IOPMUBootAppName", app) ? kIOReturnSuccess : kIOReturnNoMemory;
+	}
+	return kIOReturnUnsupported;
+}
+
+static bool
+watchdog_progress_start(IOService *resources)
+{
+	HakiosBootProgress *progress = OSTypeAlloc(HakiosBootProgress);
+	if (!progress || !progress->init() || !progress->setProperty("IOPMUPrimary", 1, 32) ||
+	    !progress->attach(resources)) {
+		OSSafeReleaseNULL(progress);
+		return false;
+	}
+	if (!progress->start(resources)) {
+		progress->detach(resources);
+		progress->release();
+		return false;
+	}
+	progress->setName("HakiosBootProgress");
+	progress->registerService();
+	IOLog("IOWatchdog: volatile PMU boot progress available\n");
+	return true;
+}
+
 bool
 IOWatchdogUserClient::initWithTask(task_t task, void *securityID, UInt32 type, OSDictionary *props)
 {
@@ -274,6 +330,10 @@ MiniIOWatchdogStart(void)
 	IOService *resources = IOService::getResourceService();
 	if (!resources || !hk_watchdog_timeout_valid(seconds)) {
 		IOLog("IOWatchdog: invalid timeout or missing resources\n");
+		return;
+	}
+	if (!watchdog_progress_start(resources)) {
+		IOLog("IOWatchdog: boot progress service unavailable\n");
 		return;
 	}
 	IOWatchdog *watchdog = OSTypeAlloc(IOWatchdog);
