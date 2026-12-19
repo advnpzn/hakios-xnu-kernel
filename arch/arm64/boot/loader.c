@@ -104,6 +104,9 @@ efi_main(efi_handle image, efi_system_table *st)
 	print("platform %s\n", PLAT->name);
 #ifdef LOADER_RAM_ONLY
 	print("RAM diagnostics %s, storage services disabled\n", RAM_NAME(RAM_SELECTION));
+	/* Check the boot CPU's instruction sets before choosing a user-space ABI. */
+	print("CPU features: ISAR0=%x ISAR1=%x ISAR2=%x\n", READ_SYSREG(ID_AA64ISAR0_EL1),
+	    READ_SYSREG(ID_AA64ISAR1_EL1), READ_SYSREG(ID_AA64ISAR2_EL1));
 #endif
 
 	install_exception_hook();
