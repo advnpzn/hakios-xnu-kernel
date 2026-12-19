@@ -226,6 +226,32 @@ rh_lookup(const char *res, unsigned type, uint32_t *address)
 	return rh_lookup_full(res, type, address, NULL, NULL);
 }
 
+/* An APCS sensor route is not enough to start LPASS. Inspect the two
+ * independent ARC tables in the already mapped command database. These
+ * diagnostics never issue an RPMh request, select a corner or touch the
+ * DSP, and failure must not prevent the modem from starting. */
+static void
+rh_describe_lpass(const char *resource)
+{
+	uint32_t addr = 0, start = 0, bytes = 0;
+	int error = rh_lookup_full(resource, RH_ARC, &addr, &start, &bytes);
+	if (error || !bytes || bytes > 32 || (bytes & 1) || (start & 1)) {
+		hakios_say("sm7125-lpass: no valid ARC table for %s\n", resource);
+		return;
+	}
+	uint32_t prev = 0;
+	for (uint32_t i = 0; i < bytes / 2; i++) {
+		uint32_t level = rh_db16(start + i * 2);
+		if (i && !level) break;
+		if (i && level <= prev) {
+			hakios_say("sm7125-lpass: invalid ARC order for %s\n", resource);
+			return;
+		}
+		hakios_say("sm7125-lpass: %s index %u level %u\n", resource, i, level);
+		prev = level;
+	}
+}
+
 /* Linux rpmh-regulator.c maps the consumer level (385) minus the consumer offset (1)
  * into a selector in each ARC resource's little-endian u16 command DB table.
  * Do not send virtual levels directly or copy a selector between rails. */
@@ -265,6 +291,10 @@ sm7125_power_table(uint32_t selectors[2], bool wifi)
 		hakios_say("sm7125-radio: %s selector for level 384 = %u, highest %u\n", names[i], selector, prev);
 		if (selector == ~0u) result = EINVAL;
 		selectors[i] = selector;
+	}
+	if (!result && b->apcs.smem_lock && b->adsp.memory_size) {
+		rh_describe_lpass("lcx.lvl");
+		rh_describe_lpass("lmx.lvl");
 	}
 	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
 	return result;
