@@ -2562,28 +2562,46 @@ apfs_rw_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 	return rw_commit(RM(mp), true);
 }
 
+/* Retain the mount through the final push and commit. A transaction can
+ * already have cleared rm_dirty while its writes are still out, so a
+ * dirty flag tested under the mount-list lock is no completion barrier. */
+static int
+rw_sync_on_return(mount_t mp, __unused void *arg)
+{
+	if (!apfs_rw_owns(mp)) return VFS_RETURNED;
+	struct apfs_rwmount *rm = RM(mp);
+	int error;
+	bool again;
+	uint64_t commits, usec, longest, ops, fsyncs, start = mach_absolute_time(), ns;
+
+	do {
+		error = rw_commit(rm, true);
+		lck_mtx_lock(&rm->rm_cmtx);
+		rw_lock_shared(rm);
+		again = !error && !rm->rm_broken && rm->rm_dirty;
+		commits = rm->rm_commits;
+		usec = rm->rm_commit_us;
+		longest = rm->rm_commit_us_max;
+		ops = rm->rm_ops;
+		fsyncs = rm->rm_fsyncs;
+		rw_unlock_shared(rm);
+		lck_mtx_unlock(&rm->rm_cmtx);
+	} while (again);
+	absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
+	printf("apfs-rw: return: %llu ops, %llu fsyncs, %llu commits, %llu ms total, %llu ms longest, "
+	    "%llu ms final sync, error %d\n", (unsigned long long)ops, (unsigned long long)fsyncs,
+	    (unsigned long long)commits, (unsigned long long)(usec / 1000), (unsigned long long)(longest / 1000),
+	    (unsigned long long)(ns / 1000000), error);
+	return VFS_RETURNED;
+}
+
 void
 apfs_rw_sync_all(void)
 {
-	for (;;) {
-		struct apfs_rwmount *rm;
-		bool any = false;
-
-		lck_mtx_lock(&apfs_rw_list_lock);
-		for (rm = apfs_rw_mounts; rm != NULL; rm = rm->rm_next) {
-			if (rm->rm_dirty && !rm->rm_broken) {
-				any = true;
-				break;
-			}
-		}
-		lck_mtx_unlock(&apfs_rw_list_lock);
-		if (!any) {
-			return;
-		}
-		if (rw_commit(rm, true) != 0) {
-			return;
-		}
-	}
+	lck_mtx_lock(&apfs_rw_list_lock);
+	bool mounted = apfs_rw_mounts != NULL;
+	lck_mtx_unlock(&apfs_rw_list_lock);
+	if (mounted) (void)vfs_iterate(0, rw_sync_on_return, NULL);
 }
 
 int
