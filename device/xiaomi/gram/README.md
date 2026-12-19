@@ -367,6 +367,43 @@ created a Metal command queue and started compiling render pipelines.
 This first run returned to the OEM bootloader after repeated `watchdogd`
 crashes looking for the primary PMU. The recovery image stayed installed.
 
+### Metal and storage measurements
+
+These temporary `darwin_metal` boots used the same 6 GiB Huaxing handset
+and 24B119 System, cryptexes and writable Data on UFS.
+
+* **GPU.** The arm64e Metal client identified the Adreno 618. Allocations
+  rose by 4 MiB and returned to baseline on release. Shared import, blit
+  and all 512 render pixels passed. A hardware sample reached 750 MHz.
+  On the 1080 × 2400 boot screen, packed vector promotion reduced a
+  QuartzCore shader from 41,248 words at `dd99816f` to 32 at `50f88611`.
+  The measured full-screen draw fell from 736.044 to 9.733 ms and the
+  three-draw pass from 746.79 to 13.62 ms. The captured frames matched
+  byte for byte. These timings cover the boot logo only.
+* **UFS.** At `607f523a`, sequential System reads of 4, 16, 64, 256, 1024
+  and 4096 KiB per request yielded 29, 97, 234, 281, 359 and 443 MB/s
+  respectively. The last point used four requests. The measured path
+  includes a serial loader mailbox and copies. The maximum link rate
+  and sustained large writes remain unverified.
+* **Data.** In two 360-second boots the loader wrote 4,849,737,728
+  bytes at `50f88611` and 326,377,472 at `607f523a`. Between those builds
+  the driver began mapping outgoing page data read-only. Final sync took
+  37,286 ms and 29 ms respectively. Both runs verified the writes by
+  readback with zero I/O errors. The background workloads varied. These
+  counts exclude flash-internal write amplification.
+* **Clocks.** One Silver core serviced the loader. Five Silver and two
+  Gold cores ran XNU. We observed the 1804.8 and 2323.2 MHz CPU rows
+  and the board's 1555.2 MHz Gold cooling cap. All 72 DDR samples at
+  `607f523a` read 1805 MHz rounded. Firmware requested L3 row 7
+  (1209.6 MHz). The table extended to 1459.2 MHz. The survey reads
+  the request and leaves it unchanged.
+
+The two six-minute runs reached 1024 LaunchServices metadata opens at
+329.2 and 326.8 seconds from the first thermal sample. Both reached the
+same plug-in during registration. SpringBoard was waiting for the catalog.
+The stock thermal monitor and watchdog also restarted. These observations
+do not establish a working lock screen or home screen.
+
 ### Console and input
 
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
@@ -387,9 +424,10 @@ short measurements with the phone plugged in.
 
 With the matching local firmware, the FT8756 run at `d92411da` registered
 26 presses, 347 moves and 26 releases. The operator confirmed the gestures
-and the console received input. One malformed report at startup failed
-the zero-error check. The subsequent change delays the first read and
-records peak contacts. It has not been retested on the phone.
+and the console received input. Later runs still reported invalid responses
+and bursts of contacts. At `39b2b073` a reported nine-contact peak
+triggered gesture shutdown. Data synced successfully. Confirm touch
+accuracy separately on each panel.
 
 ### Earlier lab runs on this handset
 
@@ -411,5 +449,5 @@ packages have been built. The hardware runs have not been repeated.
   display composition, Metal application support or UI frame rates.
 
 The CPU reported no address authentication feature. A working lock screen,
-accelerated system graphics, Wi-Fi, LTE and a satellite fix still need
+interactive UI performance, Wi-Fi, LTE and a satellite fix still need
 separate validation on this branch.
