@@ -978,6 +978,7 @@ apfs_free_mount(struct apfs_mount *am)
 	if (am->am_procs != NULL) {
 		kfree_data(am->am_procs, APFS_LOCK_PROCS * sizeof(am->am_procs[0]));
 	}
+	if (am->am_bundle_bits != NULL) kfree_data(am->am_bundle_bits, APFS_BUNDLE_BYTES);
 	lck_spin_destroy(&am->am_iobuf_spin, &apfs_lck_grp);
 	lck_spin_destroy(&am->am_procs_spin, &apfs_lck_grp);
 	lck_mtx_destroy(&am->am_lock, &apfs_lck_grp);
@@ -1117,6 +1118,11 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 	/* boot-arg apfs_meta_cluster=N: blocks a metadata read brings in, 1 to 16 (default 4; apfs_lib.h says why) */
 	(void)PE_parse_boot_argn("apfs_meta_cluster", &am->am_nx.meta_cluster,
 	    sizeof(am->am_nx.meta_cluster));
+	/* Boot-arg apfs_bundles=1: sample LaunchServices metadata opens on read-only volumes without logging paths. */
+	uint32_t bundle_trace = 0;
+	if (PE_parse_boot_argn("apfs_bundles", &bundle_trace, sizeof(bundle_trace)) && bundle_trace == 1) {
+		am->am_bundle_bits = kalloc_data(APFS_BUNDLE_BYTES, Z_WAITOK | Z_ZERO);
+	}
 	/*
 	 * Requests are taken one by one: the disks met so far answer about as fast as a memory copy
 	 * (memory disks; QEMU's virtio block device too, where putting neighbours together made a

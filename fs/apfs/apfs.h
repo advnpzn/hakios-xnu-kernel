@@ -147,6 +147,9 @@ struct apfs_mount {
 	uint32_t           am_nprocs;
 	lck_spin_t         am_procs_spin;   /* finding or adding an entry (a read from the page cache has no am_lock) */
 	bool               am_ubc_read;     /* read(2) through the page cache (boot-arg apfs_ubc_read, default 1) */
+	uint32_t           am_bundle_opens, am_bundle_seen;
+	uint64_t          *am_bundle_bits;  /* lower bound on distinct Info.plist objects */
+#define APFS_BUNDLE_BYTES (128u * sizeof(uint64_t))
 	uint32_t           am_nops;
 	uint32_t           am_untracked;    /* operations the table had no room for: nothing is freed meanwhile */
 	/* how long it was held: up to 10 us, 100 us, 1 ms, 10 ms, more; and the longest */

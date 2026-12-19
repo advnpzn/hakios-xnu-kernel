@@ -1112,12 +1112,43 @@ apfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 
 /* ------------------------------------------------------------------ the rest */
 
+/* A busy registration thread may be advancing through new bundles or
+ * repeatedly reading the same few. Keep only a bit per hash bucket and
+ * report a lower bound. Never read file data or log a bundle path. */
+static void
+apfs_bundle_sample(struct apfs_mount *am, vnode_t vp)
+{
+	char comm[MAXCOMLEN + 1];
+	proc_selfname(comm, sizeof(comm));
+	if (strcmp(comm, "lsd") != 0) return;
+	const char *name = vnode_getname(vp);
+	if (name == NULL) return;
+	bool info = strcmp(name, "Info.plist") == 0;
+	vnode_putname(name);
+	if (!info) return;
+
+	struct apfs_node *node = APFS_VP(vp);
+	uint64_t hash = (node->an_id * 0x9e3779b97f4a7c15ull) >> 51;
+	uint64_t bit = 1ull << (hash & 63);
+	uint32_t count = os_atomic_inc(&am->am_bundle_opens, relaxed);
+	uint64_t old = os_atomic_or_orig(&am->am_bundle_bits[hash >> 6], bit, relaxed);
+	uint32_t seen = (old & bit) ? os_atomic_load(&am->am_bundle_seen, relaxed) :
+	    os_atomic_inc(&am->am_bundle_seen, relaxed);
+	if (count <= 4 || (count <= 65536 && (count & 255) == 0) ||
+	    (!(old & bit) && (seen & 63) == 0)) {
+		printf("apfs: lsd device %d opens %u distinct_min %u parent %llu\n",
+		    minor(vnode_specrdev(am->am_devvp)), count, seen, node->an_parent);
+	}
+}
+
 static int
 apfs_vnop_open(struct vnop_open_args *ap)
 {
 	if (ap->a_mode & (FWRITE | O_TRUNC | O_CREAT)) {
 		return EROFS;
 	}
+	struct apfs_mount *am = APFS_VP_MOUNT(ap->a_vp);
+	if (am->am_bundle_bits && vnode_isreg(ap->a_vp)) apfs_bundle_sample(am, ap->a_vp);
 	return 0;
 }
 
