@@ -414,6 +414,25 @@ same plug-in during registration. SpringBoard was waiting for the catalog.
 The stock thermal monitor and watchdog also restarted. These observations
 do not establish a working lock screen or home screen.
 
+### First catalog and restart
+
+Using the same private unit identity and installed volumes, `af52b5c8`
+ran past the six-minute and 15-minute limits in supervised manual mode.
+The full restore contained 216 bundles in Applications, 50 staged apps
+and 326 ExtensionKit bundles. The scan progressed through plug-ins and
+frameworks, with at least 1,413 distinct Info.plist files sampled.
+The first successful open of the final LaunchServices catalog came
+1,393 seconds after the first thermal sample. SpringBoard selected
+Adreno at 1,422 seconds. Four SpringBoard processes received SIGKILL
+from watchdogd. A manual host stop synced Data and stopped the GPU.
+
+On the next temporary boot with the display libraries at `d55b967b`,
+the same catalog opened at 44 seconds and SpringBoard selected Adreno
+at 88 seconds. A stack sample reached Cover Sheet gesture registration.
+The watchdog still terminated SpringBoard during startup. Captures
+alternated between black and the Apple logo. The time to open the
+catalog measures one part of startup only.
+
 ### Console and input
 
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
