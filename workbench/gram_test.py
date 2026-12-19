@@ -24,6 +24,7 @@ class Gram(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.out = Path(temp.name).resolve()
         self.phone = configure.select()
+        self.phone['system_partition'] = 'userdata'
         self.board = dict(boot=dict(bootargs='rd=md0 vtimer_intid=19 fbwidth=0 fbheight=0 bootcpu=7 '
                                     'ufs=0 rtc=0 cpufreq=0 thermal=1 loader_return_after=14'.split()))
 
@@ -47,17 +48,23 @@ class Gram(unittest.TestCase):
         for stage in configure.STAGES:
             with self.subTest(stage=stage):
                 profile = configure.select(stage)
+                if stage in configure.STORAGE_STAGES:
+                    profile['system_partition'] = 'userdata'
                 name = build.selection(profile)
                 self.assertNotIn(name, selected)
                 selected.add(name)
                 self.assertIn('-DRAM_SELECTION=' + name, build.loader_flags(profile))
                 args = build.boot_line(self.board, stage).split()
                 self.assertEqual(len(args), len({word.split('=')[0] for word in args}))
-                count = {'bench2': 2, 'bench7': 7}.get(stage, 1)
+                count = {'bench2': 2, 'bench7': 7, 'storage': 7}.get(stage, 1)
                 if stage in configure.GPU_STAGES or stage in configure.RADIO_STAGES:
                     count = 7
                 seconds = 50 if stage == 'touch_live' or stage in configure.GPU_STAGES else 14
                 flags = build.loader_flags(profile)
+                if stage == 'storage':
+                    seconds = 30
+                access = stage in configure.STORAGE_STAGES
+                self.assertEqual('-DRAM_STORAGE_PARTITION=userdata' in flags, access)
                 if stage in configure.RADIO_STAGES:
                     level, seconds = configure.RADIO_STAGES[stage]
                     self.assertIn(f'sm7125_radio={level}', args)
@@ -71,7 +78,7 @@ class Gram(unittest.TestCase):
                 else:
                     self.assertFalse(any(a.startswith('a618_draw=') for a in args))
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
-                                 'ufs=0', 'cpufreq=0', 'wifi=0', 'gpu=0',
+                                 ('ufs=2' if access else 'ufs=0'), 'cpufreq=0', 'wifi=0', 'gpu=0',
                                  f'loader_return_after={seconds}'} <= set(args))
                 self.assertIn('touchscreen=1' if stage in ('touch', 'touch_live') else 'touchscreen=0', args)
                 if stage in configure.LOCAL_STAGES or stage == 'therm':

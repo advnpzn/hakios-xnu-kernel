@@ -26,6 +26,43 @@ ram_reboot_word(const struct platform *platform, uint64_t base, uint32_t w, uint
 	       addr - platform->io_base <= platform->io_size - 4;
 }
 
+#ifdef RAM_STORAGE_PARTITION
+#ifdef RAM_RADIO_STAGE
+#error A private radio root cannot use a storage loader.
+#endif
+#define RAM_STORAGE_ACCESS "read only"
+
+/* A loader exposing a named GPT partition accepts one UEFI-backed read
+ * service. The host cannot supply the page address, write mode or a
+ * native controller override. Keep the ordinary diagnostic command set. */
+static int
+ram_storage_args(const char *line)
+{
+	unsigned ufs = 0, root = 0;
+	if (!line) return 0;
+	while (*line) {
+		while (*line == ' ') line++;
+		const char *end = line;
+		while (*end && *end != ' ') {
+			if ((unsigned char)*end < 0x21 || (unsigned char)*end > 0x7e) return 0;
+			end++;
+		}
+#define TOKEN_IS(s) (starts_with(line, s) && (unsigned)(end - line) == sizeof(s) - 1)
+		if (starts_with(line, "ufs=")) {
+			if (!TOKEN_IS("ufs=2") || ufs++) return 0;
+		} else if (starts_with(line, "rd=")) {
+			if (!TOKEN_IS("rd=md0") || root++) return 0;
+		} else if (starts_with(line, "ufs_") || starts_with(line, "root_apfs=") ||
+		    starts_with(line, "var_apfs=") || starts_with(line, "var_store=")) {
+			return 0;
+		}
+#undef TOKEN_IS
+		line = end;
+	}
+	return ufs && root;
+}
+#endif
+
 #ifdef RAM_RADIO_STAGE
 /* A separate, bounded APFS root for the signed modem. Restrict this to
  * loaders built for a single timed radio stage. No append, patch or DSU. */

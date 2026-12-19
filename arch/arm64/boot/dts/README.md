@@ -36,6 +36,11 @@ Both radio clients require `modem-sm7125`. The timed GPU and modem
 stages also require a working `battery-pm6150` source. Add each feature
 only after checking the wiring on the actual board.
 
+In `boot { }`, `system-partition` is an optional ASCII GPT label for
+a product that reads a system volume through UEFI. This is independent
+of `storage { }`, which carries the per-unit write restrictions. A plain
+label provides no authority to write or read any other partition.
+
 ## The format
 
 Both files are written as a device tree source is: the syntax of the phone's Android tree, the one a

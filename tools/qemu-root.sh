@@ -5,6 +5,7 @@
 # without dyld).
 #
 #   tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR]
+#   --storage LABEL: mount the selected UEFI partition read only and report system files.
 #   --a618: print fixed offscreen draw results from the GPU driver.
 #   --radio N: report the selected radio stage (1..8). Stage 8 also checks en0.
 #   --program-only: emit the static PID 1 executable for a separately assembled RAM root.
@@ -25,6 +26,11 @@ program_only=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--bench) flags+=(-DCONSOLE_START_BENCH) ;;
+	--storage)
+		shift
+		[[ "$1" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || { echo "invalid system label" >&2; exit 2; }
+		flags+=("-DCONSOLE_STORAGE=$1")
+		;;
 	--a618) flags+=(-DCONSOLE_A618) ;;
 	--radio)
 		shift
@@ -39,7 +45,7 @@ while [ "$#" -gt 0 ]; do
 		[ -d "$local_fw" ] && [ -z "$(find "$local_fw" ! -type f ! -type d -print -quit)" ] ||
 			{ echo "qemu-root: local firmware must be regular files" >&2; exit 2; }
 		;;
-	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N]" >&2; exit 2 ;;
+	*) echo "usage: tools/qemu-root.sh OUT.img [--bench] [--input] [--local-fw DIR] [--program-only] [--a618 | --radio N | --storage LABEL]" >&2; exit 2 ;;
 	esac
 	shift
 done

@@ -489,6 +489,10 @@ start_with_stack(long *stack)
 			syscall6(SYS_sigsuspend, 0, 0, 0, 0, 0, 0);
 		}
 	}
+#ifdef CONSOLE_STORAGE
+	extern void storage_status(void);
+	storage_status();
+#endif
 #if defined(CONSOLE_RADIO_STAGE) || defined(CONSOLE_A618)
 	extern void board_status(void);
 	board_status();

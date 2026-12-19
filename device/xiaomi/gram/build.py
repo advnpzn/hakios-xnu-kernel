@@ -23,7 +23,7 @@ import devicetree  # noqa: E402
 import image  # noqa: E402
 import mkboot  # noqa: E402
 from configure import (BENCH_CPUS, GPU_STAGES, LOCAL_STAGES, NAME, PRODUCT, RADIO_STAGES,  # noqa: E402
-                       STAGES, TOUCH_STAGES, require, select, verify_mu)
+                       STAGES, STORAGE_STAGES, TOUCH_STAGES, require, select, verify_mu)
 
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
@@ -83,6 +83,10 @@ def read_package(profile, directory):
     require({'buttons-pmic', 'backlight-wled5', 'battery-pm6150', 'touch-ft8756'} <= set(board['features']) and
             board['backlight']['type'] == 'pm6150l-wled' and 'qcom_pon_gen2_channel' in board['loader']
             and 'qcom_restart_reason' in board['loader'], 'install the matching devices revision')
+    if profile['stage'] in STORAGE_STAGES:
+        label = board['boot'].get('system_partition')
+        require(label and label == 'userdata', 'expected the Gram system partition from the devices branch')
+        profile['system_partition'] = label
     if profile['stage'] in RADIO_STAGES:
         level, _ = RADIO_STAGES[profile['stage']]
         require('modem-sm7125' in board['features'] and
@@ -105,7 +109,7 @@ def boot_line(board, stage='first'):
     require(set(boards.boot_arguments(board)) == required, 'unexpected RAM diagnostic defaults')
     for token in boards.boot_arguments(board, STAGES[stage]):
         args[defconfig.key(token)] = token
-    cpus = 7 if stage in GPU_STAGES or stage in RADIO_STAGES else BENCH_CPUS.get(stage, 1)
+    cpus = 7 if stage in GPU_STAGES or stage in RADIO_STAGES or stage == 'storage' else BENCH_CPUS.get(stage, 1)
     require(f'cpus={cpus}' in args.values(), 'unexpected CPU count')
     return ' '.join(args.values())
 
@@ -118,7 +122,7 @@ def check_headers(profile, path):
             '.features = ' + (features or '0') + ',' in records[0], 'wrong generated board row')
     require((path / 'platforms.h').read_text().count('&platform_' + NAME + ',') == 1, 'wrong platform count')
     config = (path / 'kconfig.h').read_text()
-    for setting in ('QCOM_UFS 0', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1',
+    for setting in ('QCOM_UFS 1', 'APFS_CHECK 1', 'QCOM_THERMAL 1', 'BATTERY_PM6150 1', 'TOUCH_FT8756 1',
                     'ADRENO_A618 1', 'MODEM_SM7125 1', 'VIRTIO_BLK 1', 'VIRTIO_INPUT 1', 'VIRTIO_SOUND 1'):
         require('#define CONFIG_' + setting + '\n' in config, f'expected CONFIG_{setting}')
 
@@ -126,6 +130,10 @@ def check_headers(profile, path):
 def loader_flags(profile):
     boot, display = PRODUCT['boot'], PRODUCT['display']
     extra = ()
+    if profile['stage'] in STORAGE_STAGES:
+        label = profile.get('system_partition')
+        require(label == 'userdata', 'missing Gram system partition selection')
+        extra = ('-DRAM_STORAGE_PARTITION=' + label,)
     if profile['stage'] in RADIO_STAGES:
         stage, seconds = RADIO_STAGES[profile['stage']]
         extra = (f'-DRAM_RADIO_STAGE={stage}', f'-DRAM_RADIO_SECONDS={seconds}')
@@ -248,6 +256,8 @@ def gpu_firmware(directory, size):
 
 def console_root(env, dest, profile, board):
     args = ['--bench'] if profile['stage'] in BENCH_CPUS else []
+    if profile['stage'] in STORAGE_STAGES:
+        args += ['--storage', profile['system_partition']]
     with tempfile.TemporaryDirectory() as tmp:
         if profile['stage'] in GPU_STAGES:
             directory = Path(env.get('GRAM_FIRMWARE', ROOT / 'firmware' / NAME)) / 'adreno'

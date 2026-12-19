@@ -105,6 +105,7 @@ block_start(void)
 	} units[BLOCK_MAX_UNITS];
 	uint64_t nunits = 0;
 
+	block_enabled = 0;
 	memset(&block_shared, 0, sizeof(block_shared));
 	block_parts_kept = 0;
 	block_tables();
@@ -183,6 +184,36 @@ block_start(void)
 		}
 	}
 	partitions_done:
+#ifdef RAM_STORAGE_PARTITION
+	/* Keep a single partition and its original, independently bounded
+	 * Block I/O handle. Neither the raw units nor a DSU enter this page. */
+	{
+		uint32_t target = BLOCK_MAX_PARTS;
+		for (uint32_t i = 0; i < block_shared.parts; i++) {
+			const struct loader_block_part *bp = &block_shared.part[i];
+			if (!str_eq(bp->name, RAM_NAME(RAM_STORAGE_PARTITION))) continue;
+			if (target != BLOCK_MAX_PARTS || !bp->blocks || bp->block_size != 4096 ||
+			    !bp->start_lba || bp->blocks > UINT64_MAX / 4096) {
+				print("storage: ambiguous partition or invalid geometry\n");
+				return;
+			}
+			target = i;
+		}
+		if (target == BLOCK_MAX_PARTS) return;
+		struct loader_block_part chosen = block_shared.part[target];
+		efi_block_io *bio = block_bios[target];
+		memset(block_shared.part, 0, sizeof(block_shared.part));
+		block_shared.part[0] = chosen;
+		block_bios[0] = bio;
+		block_shared.parts = 1;
+		block_keep_last();
+		block_dsu_part = -1;
+		nunits = 0;
+		print("storage: selected %s on unit %d, first %d, blocks %d, flags %x, %s\n",
+		    chosen.name, (uint64_t)chosen.unit, chosen.start_lba, chosen.blocks, (uint64_t)chosen.flags,
+		    RAM_STORAGE_ACCESS);
+	}
+#else
 	for (uint64_t u = 0; u < nunits; u++) {
 		struct loader_block_part *bp = &block_shared.part[block_shared.parts];
 		char *n = bp->name;
@@ -228,6 +259,7 @@ block_start(void)
 			log_len = saved;        /* (no DSU image: nothing to say about it) */
 		}
 	}
+#endif
 	/* the kernel's own transfer list: this loader's area, if the controller is as UEFI keeps it */
 	if (hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
 		memset(hc_area, 0, sizeof(hc_area));

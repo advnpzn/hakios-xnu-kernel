@@ -359,6 +359,7 @@
 	// boot {
 		// fastboot-product = "codename"; // what `fastboot getvar product` must answer: the tool refuses any other phone
 		// cpus = <8>;                  // how many cores the kernel is given
+		// system-partition = "darwin"; // optional GPT label for a selected UEFI storage boot
 		// bootargs = "cpufreq=1", "backlight=1"; // the boot arguments of a plain run, NAME or NAME=VALUE each;
 		//                              // `--boot-arg NAME=VALUE` adds to these or replaces one (Documentation/boot-args.md)
 	// };

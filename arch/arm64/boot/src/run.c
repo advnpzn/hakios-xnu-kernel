@@ -250,7 +250,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
 	}
-#ifdef LOADER_RAM_ONLY
+#ifdef RAM_STORAGE_PARTITION
+	if (!ram_storage_args(pi.cmdline) || ufs_requested != 2 || block_write_requested || block_probe_requested || hc_requested) {
+		print("storage: wrong mode for this loader\n");
+		return 0;
+	}
+#elif defined(LOADER_RAM_ONLY)
 	if (ufs_requested || block_write_requested || block_probe_requested || hc_requested) {
 		print("RAM diagnostics have no storage service\n");
 		return 0;
@@ -267,6 +272,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (ufs_requested >= 2) {
 		block_start();
+#ifdef RAM_STORAGE_PARTITION
+		if (!block_enabled) {
+			print("storage: selected partition unavailable, kernel left stopped\n");
+			return 0;
+		}
+#endif
 	}
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;

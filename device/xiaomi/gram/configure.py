@@ -9,6 +9,7 @@ NAME = PRODUCT['codename']
 HARDWARE = PRODUCT['hardware']
 BENCH_CPUS = {'bench1': 1, 'bench2': 2, 'bench7': 7}
 TOUCH_STAGES = ('touch', 'touch_live')
+STORAGE_STAGES = ('first', 'storage')
 # Each private stage has its own loader selection, never a combined GPU/radio run.
 GPU_STAGES = {'gpu_tile': 1, 'gpu_fill': 2, 'gpu_flat': 3, 'gpu_color': 4}
 RADIO_STAGES = {
@@ -20,7 +21,8 @@ STAGES = {
     **{name: ('cpus=7', 'battery=2', f'a618_draw={step}', 'loader_return_after=50') for name, step in GPU_STAGES.items()},
     **{name: ('cpus=7', 'battery=2', f'sm7125_radio={step}', f'loader_return_after={seconds}')
        for name, (step, seconds) in RADIO_STAGES.items()},
-    'first': (),
+    'first': ('ufs=2',),
+    'storage': ('ufs=2', 'cpus=7', 'battery=2', 'loader_return_after=30'),
     'gauge': ('battery=1',),
     'touch': ('touchscreen=1', 'battery=2'),
     'touch_live': ('touchscreen=1', 'battery=2', 'loader_return_after=50'),
