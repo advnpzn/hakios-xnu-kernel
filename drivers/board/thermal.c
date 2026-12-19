@@ -481,6 +481,11 @@ sysctl_board_temperatures SYSCTL_HANDLER_ARGS
 	}
 	result.cpu = (int32_t)paired;
 	result.gpu = (int32_t)(paired >> 32);
+	static unsigned reads;
+	if (__atomic_fetch_add(&reads, 1, __ATOMIC_RELAXED) < 3) {
+		hakios_tl("tl: board read CPU %d GPU %d cell %d NVM %d quiet %d LCD %d\n",
+		    result.cpu, result.gpu, result.board[0], result.board[1], result.board[2], result.board[3]);
+	}
 	return SYSCTL_OUT(req, &result, sizeof(result));
 }
 SYSCTL_PROC(_hw_thermal, OID_AUTO, board, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
