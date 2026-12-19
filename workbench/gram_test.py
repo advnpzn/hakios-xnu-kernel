@@ -121,6 +121,20 @@ class Gram(unittest.TestCase):
             self.assertTrue({'hakios_watchdog=120', 'ustacks_at=45', 'ustacks_ms=10000',
                              'ustacks=SpringBoard,chronod,backboardd'} <= args)
 
+    def test_systrace_requires_supervision_and_one_ui_service(self):
+        with patch.dict(os.environ, GRAM_SYSTRACE='SpringBoard', GRAM_MANUAL_BOOT='1'):
+            with self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin_metal')
+            with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1'):
+                for name in ('SpringBoard', 'chronod', 'backboardd'):
+                    with patch.dict(os.environ, GRAM_SYSTRACE=name):
+                        line = build.boot_line(self.board, 'darwin_metal')
+                        self.assertEqual([arg for arg in line.split() if arg.startswith('systrace')],
+                                         ['systrace=1', 'systrace_name=' + name, 'systrace_live=1'])
+                for invalid in ('1', '*', 'SpringBoard,chronod', 'chronod ufs=0'):
+                    with patch.dict(os.environ, GRAM_SYSTRACE=invalid), self.assertRaises(ValueError):
+                        build.boot_line(self.board, 'darwin_metal')
+
     def test_kernel_copy_with_both_configurations_built(self):
         profile = configure.select('darwin_metal')
         obj = self.out / 'BUILD/obj'
@@ -405,6 +419,15 @@ class Gram(unittest.TestCase):
                 self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, test == seconds)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' loader_return_after=900']).returncode, 0)
             self.assertNotEqual(subprocess.run([parser, 'cmdline', line + ' sm7125_radio=9']).returncode, 0)
+            scoped = line.replace('systrace=0', 'systrace=1') + ' hakios_watchdog_trace=1 systrace_live=1'
+            for name in ('SpringBoard', 'chronod', 'backboardd'):
+                trial = scoped + ' systrace_name=' + name
+                self.assertEqual(subprocess.run([parser, 'cmdline', trial]).returncode == 0, seconds == 0)
+            for trial in (scoped, scoped + ' systrace_name=', scoped + ' systrace_name=all',
+                          line + ' systrace_name=SpringBoard', trial + ' systrace_name=chronod',
+                          trial.replace(' systrace_live=1', ''), trial + ' systrace_live=1',
+                          trial.replace('systrace=1', 'systrace=2'), trial.replace(' hakios_watchdog_trace=1', '')):
+                self.assertNotEqual(subprocess.run([parser, 'cmdline', trial]).returncode, 0)
             if not seconds:
                 for arg in ('loader_return_after=0', 'th_board=1', 'hakios_watchdog=120', 'battery=2', 'thermal=1'):
                     self.assertNotEqual(subprocess.run([parser, 'cmdline', line.replace(arg, '')]).returncode, 0)

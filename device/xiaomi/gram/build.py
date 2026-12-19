@@ -168,6 +168,11 @@ def boot_line(board, stage='first'):
             'GRAM_WATCHDOG_TRACE=1 requires supervised darwin_metal')
     if trace == '1':
         args['hakios_watchdog_trace'] = 'hakios_watchdog_trace=1'
+    target = os.environ.get('GRAM_SYSTRACE', '')
+    if target:
+        require(trace == '1' and target in ('SpringBoard', 'backboardd', 'chronod'),
+                'GRAM_SYSTRACE requires supervised watchdog tracing and one supported UI service')
+        args.update(systrace='systrace=1', systrace_name='systrace_name=' + target, live='systrace_live=1')
     if manual_boot(stage):
         args['loader_return_after'] = 'loader_return_after=0'
         args['touch_exit'] = 'touch_exit=0'

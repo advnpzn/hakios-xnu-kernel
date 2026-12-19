@@ -62,7 +62,7 @@ ram_storage_args(const char *line)
 	unsigned gauge = 0, thermal = 0, seconds = 0, watchdog = 0, driverkit = 0, trace = 0, clients = 0, strict = 0;
 	unsigned luma = 0, timing = 0, dvfs = 0, bench = 0, clock_check = 0;
 #ifdef RAM_STORAGE_MANUAL
-	unsigned cooling = 0;
+	unsigned cooling = 0, failures = 0, named = 0, live = 0, watchdog_trace = 0;
 #endif
 #endif
 #endif
@@ -121,7 +121,21 @@ ram_storage_args(const char *line)
 		} else if (starts_with(line, "hakios_driverkit=")) {
 			if (!TOKEN_IS("hakios_driverkit=1") || driverkit++) return 0;
 		} else if (starts_with(line, "systrace=")) {
+#ifdef RAM_STORAGE_MANUAL
+			if (trace++ || (!TOKEN_IS("systrace=0") && !TOKEN_IS("systrace=1"))) return 0;
+			failures = TOKEN_IS("systrace=1");
+		} else if (starts_with(line, "hakios_watchdog_trace=")) {
+			if (!TOKEN_IS("hakios_watchdog_trace=1") || watchdog_trace++) return 0;
+		} else if (TOKEN_IS("systrace_live=1")) {
+			if (live++) return 0;
+		} else if (starts_with(line, "systrace")) {
+			if (named++ || (!TOKEN_IS("systrace_name=SpringBoard") && !TOKEN_IS("systrace_name=backboardd") &&
+			    !TOKEN_IS("systrace_name=chronod"))) return 0;
+#else
 			if (!TOKEN_IS("systrace=0") || trace++) return 0;
+		} else if (starts_with(line, "systrace")) {
+			return 0;
+#endif
 #else
 			if (!TOKEN_IS("gpu=0") || gpu++) return 0;
 		} else if (starts_with(line, "metal=")) {
@@ -159,7 +173,7 @@ ram_storage_args(const char *line)
 	if (!metal || !clients || !strict || !gauge || !thermal || !seconds || !watchdog || !driverkit || !trace) return 0;
 	if (clock_check && (!dvfs || !timing)) return 0;
 #ifdef RAM_STORAGE_MANUAL
-	if (!cooling) return 0;
+	if (!cooling || failures != named || failures != live || (failures && !watchdog_trace)) return 0;
 #endif
 #endif
 #endif

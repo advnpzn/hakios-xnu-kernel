@@ -281,6 +281,21 @@ for each build and verification. Use a distinct name for a second handset.
 Keep the seed, generated images, manifests and boot logs private. The
 restore device tree supplies the model, while this seed keeps the same
 unit across boots. Without it the loader generates a new unit each run.
+For one supervised diagnostic run, combine `GRAM_MANUAL_BOOT=1`,
+`GRAM_WATCHDOG_TRACE=1` and `GRAM_SYSTRACE=SpringBoard` with
+`GRAM_USTACKS=SpringBoard`. This enables XNU's failed BSD call trace
+for that executable. You can also select `chronod` or `backboardd`.
+The loader rejects an unfiltered or all-calls trace. Paths, arguments
+and crash details can appear in these logs. Keep them private. Tracing
+changes startup timing. Repeat with `GRAM_SYSTRACE` unset for comparisons.
+Use the thread samples for Mach waits, which BSD tracing does not cover.
+
+To compare widget registration with display work, select
+`GRAM_USTACKS=SpringBoard,chronod,backboardd` during a manual watchdog
+trace. This takes a snapshot of all three processes every ten seconds.
+Gram adds the CoreDuet and Knowledge directories from the Darwin builder
+to the Data template. The bootstrap reports whether they already existed.
+
 For a manual session, `GRAM_WATCHDOG_TRACE=1` records the reason string
 when watchdogd terminates SpringBoard or thermalmonitord. It also logs
 the receiving PID and queue depth for up to 64 full queues encountered
