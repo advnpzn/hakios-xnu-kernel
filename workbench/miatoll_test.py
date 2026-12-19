@@ -43,6 +43,10 @@ class Miatoll(unittest.TestCase):
         for row in configure.DATA['models']:
             for key in configure.DATA['panels']:
                 for stage in configure.STAGES:
+                    if stage == 'light' and (row['model'], key) != (5, 'huaxing'):
+                        with self.assertRaisesRegex(ValueError, 'no measured WLED route'):
+                            configure.select(row['model'], key, stage)
+                        continue
                     profile = configure.select(row['model'], key, stage)
                     name = build.selection(profile)
                     self.assertNotIn(name, checked)
@@ -78,12 +82,16 @@ class Miatoll(unittest.TestCase):
                         if stage == 'first':
                             self.assertEqual(board['features'], [])
                             self.assertTrue({'buttons=0', 'backlight=0'} <= set(words))
+                        elif stage == 'light':
+                            self.assertEqual(board['features'], ['backlight-wled5'])
+                            self.assertTrue({'buttons=0', 'backlight=2', 'bl_level=600'} <= set(words))
+                            self.assertIn('requests restoration', (directory / 'README.md').read_text())
                         else:
                             self.assertEqual('backlight-wled5' in board['features'], wled)
                             self.assertIn('backlight=1' if wled else 'backlight=0', words)
                             self.assertIn('buttons=1', words)
                         self.assertIn('-DRAM_SELECTION=' + name, build.loader_flags(profile))
-        self.assertEqual(len(checked), 18 * len(configure.STAGES))
+        self.assertEqual(len(checked), 18 * 2 + 1)
 
     def test_no_replacement_and_no_silent_shadowing(self):
         directory = configure.package(self.phone, self.out / 'selected')

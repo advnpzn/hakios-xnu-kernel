@@ -253,6 +253,7 @@ def main():
             verify_mu(args.mu_dsc)
         if args.matrix:
             require(not args.model and not args.panel, '--matrix cannot also choose a single model or panel')
+            require(args.stage in ('first', 'probe'), 'brightness control requires one verified model and panel')
             pairs = [(row['model'], panel) for row in DATA['models'] for panel in DATA['panels']]
         else:
             require(args.model and args.panel, 'select MODEL and PANEL. Run device/xiaomi/miatoll/configure.py --list')

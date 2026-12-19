@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 DATA = json.loads((HERE / 'profiles.json').read_text())
 PRODUCT = json.loads((HERE / 'product.json').read_text())
-STAGES = ('first', 'probe')
+STAGES = ('first', 'probe', 'light')
 
 
 def require(condition, message):
@@ -35,7 +35,11 @@ def select(model, panel, stage='first'):
     route = board.get('wled', {}).get(panel)
     features = []
     bootargs = PRODUCT['bootargs'].copy()
-    if stage == 'probe':
+    if stage == 'light':
+        require(route, 'no measured WLED route for this model and panel. Use probe first')
+        features.append('backlight-wled5')
+        bootargs.extend(['backlight=2', 'bl_level=600'])
+    elif stage == 'probe':
         features.append('buttons-pmic')
         bootargs.append('buttons=1')
         if route:
@@ -99,13 +103,16 @@ def package(profile, out):
     parent.mkdir(parents=True, exist_ok=True)
     dest = parent / profile['family']
     text = render(profile)
+    limits = ('The light stage changes brightness and requests restoration on return. '
+              'Touch, radio, CPU clock changes and storage writes are off.' if profile['stage'] == 'light'
+              else 'Touch, radio, hardware brightness changes, CPU clock changes and storage writes are off.')
     note = ('# ' + profile['description'] + '\n\n'
             f"Selected Mu model {profile['model']} for stage {profile['stage']}. "
             f"Use the {profile['sku']} SKU with {profile['active']}. "
             f"The expected board ID is {profile['board_id']}, revision {profile['revision']}.\n\n"
             'This is a source package. A matching board ID and a successful build do not certify hardware. '
             'Verify the actual panel, UEFI layout, and timer interrupt before any boot. '
-            'Touch, radio, hardware brightness changes, CPU clock changes and storage writes are off.\n\n'
+            f'{limits}\n\n'
             'Sources include the Mu-Silicium miatoll-3.6 model table and memory map, '
             'the SM6250 Linux drivers and the original Miatoll overlay descriptions. '
             'No device firmware, calibration or stock DTB is present.\n')
