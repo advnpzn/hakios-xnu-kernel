@@ -42,6 +42,9 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include <IOKit/IOKernelReporters.h>
 
 #include "MiniIOSurface.h"
+#include "A618Progress.h"
+
+A618Progress gA618Progress;
 
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 /* hakios: once user space owns the console the kernel's IOLog reaches no log we can read: say it in the loader's */
@@ -2762,6 +2765,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		record(recorded);
 	}
 	fSwapsShown++;
+	a618ProgressSwap(&gA618Progress);
 	if (gTouchLat) {
 		hakios_tl("tl: v %u ready %llu shown %llu done %llu composed %llu target %llu late %u lead %llu\n",
 		    swapWord(swap, SWAP_ID), micros(ready), micros(shown), micros(drawn), micros(composed),
@@ -2876,6 +2880,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	thread_call_t           fVSyncCall;
 	uint64_t                fVSyncCount;
 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
+	bool                    fScanAligned;           /* source of that deadline, under fLock */
 	bool                    fVSyncRunning;
 	bool                    fClosed;
 
@@ -3022,11 +3027,13 @@ IOMobileFramebufferUserClient::armVSync(void)
 				next += period;
 			}
 			fVSyncTime = next;
+			fScanAligned = true;
 			thread_call_enter_delayed(fVSyncCall, fVSyncTime);
 			return;
 		}
 	}
 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
+	fScanAligned = false;
 	fVSyncTime += period;
 	if (fVSyncTime <= now || fVSyncTime > now + 2 * period) {
 		fVSyncTime = now + period;
@@ -3044,6 +3051,8 @@ IOMobileFramebufferUserClient::vsync(void)
 	OSAsyncReference64 ref;
 	io_user_reference_t args[6];
 	uint64_t now;
+	uint64_t heartbeat = 0, fired = 0;
+	bool aligned = false;
 	bool send = false;
 
 	IOLockLock(fLock);
@@ -3052,6 +3061,11 @@ IOMobileFramebufferUserClient::vsync(void)
 		fVSyncRunning = false;
 	} else {
 		fVSyncCount++;
+		if (a618ProgressVSync(&gA618Progress, fVSyncCount)) {
+			heartbeat = fVSyncCount;
+			fired = mach_absolute_time();
+			aligned = fScanAligned;
+		}
 		setAsyncReference64(ref, fPorts[kFBNotifyVSync], fCallbacks[kFBNotifyVSync], fRefcons[kFBNotifyVSync], fTask);
 		args[0] = (uint32_t) now;
 		args[1] = now >> 32;
@@ -3073,6 +3087,10 @@ IOMobileFramebufferUserClient::vsync(void)
 		uint64_t late;
 
 		absolutetime_to_nanoseconds(mach_absolute_time() - now, &late);
+		if (heartbeat) {
+			hakios_tl("a618-vsync: source %s client_tick %llu due_us %llu at_us %llu\n",
+			    aligned ? "scan_aligned_timer" : "software_timer", heartbeat, micros(now), micros(fired));
+		}
 		if (gTouchLat && late > NSEC_PER_MSEC) {
 			/* tl: y COUNT due DUE late US: a refresh told to the window server over a millisecond late */
 			hakios_tl("tl: y %llu due %llu late %llu\n", fVSyncCount, micros(now), late / NSEC_PER_USEC);

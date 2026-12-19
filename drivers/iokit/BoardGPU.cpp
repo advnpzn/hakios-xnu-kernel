@@ -47,6 +47,7 @@ extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 #include <sys/signal.h>
 
 #include "MiniIOSurface.h"
+#include "A618Progress.h"
 #include <vm/vm_kern_xnu.h>             /* kmem_alloc for the allocation diagnostic (gemNew) */
 extern "C" unsigned int vm_page_free_count, vm_page_wire_count;
 
@@ -68,6 +69,7 @@ void hakios_gpu_to_memory(void * start, uint64_t size);
 uint32_t hakios_gpu_submit(const uint64_t * addresses, const uint32_t * words, uint32_t count);
 extern uint32_t gpu_log;
 bool hakios_gpu_done(uint32_t fence);
+uint32_t hakios_gpu_retired(void);
 uint32_t hakios_gpu_last(void);
 void hakios_gpu_worked(uint64_t * microseconds, uint32_t * submissions, uint32_t by[7]);
 void hakios_gpu_report(const char * why);
@@ -551,6 +553,68 @@ HakiosGPU::start(IOService * provider)
 
 static void spareStart(void);
 
+/* The supervised Gram trace. No timer on other GPUs or ordinary boots.
+ * Sample outside submission, and never delay the ring or a shutdown to
+ * log a line. Queue fence 1 is the driver's completed startup probe. */
+extern "C" unsigned hakios_watchdog_trace;
+extern A618Progress gA618Progress;
+static thread_call_t gProgressCall;
+static unsigned gProgressSeconds = 60;
+
+static void
+gpuProgress(thread_call_param_t, thread_call_param_t)
+{
+	uint64_t started = __atomic_load_n(&gA618Progress.started, __ATOMIC_ACQUIRE);
+	uint32_t submitted = 0, retired = 0;
+	bool locked = IOLockTryLock(gGPULock);
+	if (locked) {
+		if (!hakios_gpu_ready()) {
+			IOLockUnlock(gGPULock);
+			return;
+		}
+		submitted = hakios_gpu_last();
+		retired = hakios_gpu_retired();
+		IOLockUnlock(gGPULock);
+	}
+	uint64_t now = mach_absolute_time(), at, elapsed;
+	absolutetime_to_nanoseconds(now, &at);
+	absolutetime_to_nanoseconds(now - started, &elapsed);
+	if (!locked && elapsed < ((uint64_t)gProgressSeconds + 1) * NSEC_PER_SEC) {
+		/* A busy queue is not a zero count. Retry briefly off the submit path. */
+		uint64_t deadline;
+		clock_interval_to_deadline(10, NSEC_PER_MSEC, &deadline);
+		thread_call_enter_delayed(gProgressCall, deadline);
+		return;
+	}
+	char fences[72] = "queue_busy";
+	if (locked) snprintf(fences, sizeof(fences), "submitted %u retired %u", submitted, retired);
+	hakios_tl("a618-progress: target_s %u at_us %llu elapsed_us %llu %s vsync_callbacks %llu swaps %llu\n",
+	    gProgressSeconds, at / 1000, elapsed / 1000, fences,
+	    __atomic_load_n(&gA618Progress.callbacks, __ATOMIC_RELAXED),
+	    __atomic_load_n(&gA618Progress.swaps, __ATOMIC_RELAXED));
+	gProgressSeconds += 20;
+	if (gProgressSeconds <= 100)
+		thread_call_enter_delayed(gProgressCall, a618ProgressDeadline(started, gProgressSeconds));
+}
+
+static void
+gpuProgressStart(void)
+{
+	uint64_t chip, at;
+	if (hakios_watchdog_trace != 1 || !hakios_gpu_parameter(3, &chip) || (uint32_t)chip != 0x06010800) return;
+	gProgressCall = thread_call_allocate_with_options(gpuProgress, NULL, THREAD_CALL_PRIORITY_KERNEL,
+	    THREAD_CALL_OPTIONS_ONCE);
+	if (!gProgressCall) {
+		hakios_tl("a618-progress: timer unavailable\n");
+		return;
+	}
+	uint64_t started = mach_absolute_time();
+	__atomic_store_n(&gA618Progress.started, started, __ATOMIC_RELEASE);
+	absolutetime_to_nanoseconds(started, &at);
+	hakios_tl("a618-progress: GPU service ready at_us %llu includes_probe 1\n", at / 1000);
+	thread_call_enter_delayed(gProgressCall, a618ProgressDeadline(started, gProgressSeconds));
+}
+
 bool
 HakiosGPUStart(void)
 {
@@ -578,6 +642,7 @@ HakiosGPUStart(void)
 		gpu->detach(provider);
 		IOLog("HakiosGPU: the service did not start\n");
 	} else {
+		gpuProgressStart();
 		spareStart();
 	}
 	gpu->release();

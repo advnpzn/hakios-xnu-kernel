@@ -3693,14 +3693,21 @@ sysctl_gpu_memory SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern_hakios, OID_AUTO, gpu_memory, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_gpu_memory, "A",
     "what each program of the GPU holds: its own buffers, the surfaces it draws into, what it keeps; and the surfaces");
 
-/* How far the 3D core has got. */
-bool
-hakios_gpu_done(uint32_t fence)
+/* The queue lock protects the scratch page through shutdown. Unlike
+ * gpu_timed this is the device's current completion word, even at idle. */
+uint32_t
+hakios_gpu_retired(void)
 {
 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
 
 	to_memory((vm_offset_t)word, 4);
-	return (int32_t)(*word - fence) >= 0;
+	return *word;
+}
+
+bool
+hakios_gpu_done(uint32_t fence)
+{
+	return (int32_t)(hakios_gpu_retired() - fence) >= 0;
 }
 
 uint32_t

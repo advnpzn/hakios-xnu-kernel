@@ -265,6 +265,19 @@ prove a reply was expected. Other numeric hints are in XNU's
 `osfmk/kern/block_hint.h`. Compare the stack, switch count and `off_cpu_us`
 across samples. A transition or missing switch time can omit this line.
 
+On A618, `GRAM_WATCHDOG_TRACE=1` also records `a618-progress` at 60, 80
+and 100 seconds from GPU service startup. `at_us` is the actual Mach
+timestamp and `elapsed_us` is relative to that startup. The submitted and
+retired fence sequence numbers include the initial driver probe. A busy
+queue lock can delay a sample by up to a second of retries or leave it
+unavailable (`queue_busy`). Swaps count framebuffer presentations.
+
+`a618-vsync` records every 60th timer callback for each subscribed client.
+`vsync_callbacks` totals the callbacks across all clients. If no client
+requests the type 5 notification, this can stay at zero during normal
+swaps. A software timer or a timer aligned to observed readouts measures
+neither notification delivery nor physical panel refresh interrupts.
+
 The seconds on `cputop` are the configured sampling delay. Check
 `cputop-window` for elapsed time between completed process scans and
 the latest scan duration. When a scan takes several seconds, processes

@@ -224,6 +224,7 @@ in_memory(const void *table)
 #define set adreno_set
 #include "board/board.c"
 #include "board/adreno.c"
+#include "../drivers/iokit/A618Progress.h"
 #undef get
 #undef set
 
@@ -591,6 +592,26 @@ consume(vm_offset_t address, uint32_t cursor)
 }
 
 static void
+display_progress(void)
+{
+	struct A618Progress progress = { 0 };
+	a618ProgressSwap(&progress);
+	CHECK(!a618ProgressVSync(&progress, 60) && !progress.callbacks && !progress.swaps, "off by default");
+	progress.started = 19000000333ull;
+	for (unsigned i = 60; i <= 100; i += 20) {
+		CHECK(a618ProgressDeadline(progress.started, i) == progress.started + (uint64_t)i * NSEC_PER_SEC,
+		    "absolute deadline at %u seconds", i);
+	}
+	for (unsigned i = 1; i <= 61; ++i) a618ProgressSwap(&progress);
+	CHECK(!progress.callbacks && progress.swaps == 61, "swaps do not imply vsync");
+	for (unsigned i = 1; i <= 125; ++i) {
+		CHECK(a618ProgressVSync(&progress, i) == (i == 60 || i == 120), "heartbeat at %u", i);
+	}
+	CHECK(!a618ProgressVSync(&progress, 1) && progress.callbacks == 126 && progress.swaps == 61,
+	    "a new client's ticks have their own cadence");
+}
+
+static void
 external_queue(void)
 {
 	fake_delay_divisor = 100;
@@ -613,6 +634,7 @@ external_queue(void)
 		return;
 	}
 	CHECK(up && hakios_gpu_ready() && service_calls == 1, "service after fence");
+	CHECK(hakios_gpu_last() == 1 && hakios_gpu_retired() == 1, "probe counts as one submission and retirement");
 	uint64_t v;
 	CHECK(hakios_gpu_parameter(2, &v) && v == 512 * 1024, "A618 GMEM");
 	CHECK(hakios_gpu_parameter(6, &v) && v == 0x100000, "A618 GMEM base");
@@ -635,6 +657,14 @@ external_queue(void)
 	invalid = 0xfffffffc;
 	CHECK(!hakios_gpu_submit(&invalid, &words, 1), "cannot cross end of VA space");
 	CHECK(hakios_gpu_submit(&va, &words, 1) == 2 && hakios_gpu_done(2), "client fence");
+	complete = false;
+	CHECK(hakios_gpu_submit(&va, &words, 1) == 3, "outstanding client fence");
+	unsigned previous = write_count;
+	CHECK(hakios_gpu_last() == 3 && hakios_gpu_retired() == 2 && !hakios_gpu_done(3), "busy queue");
+	owner_scratch[GPU_FENCE_AT / 4] = 3;
+	*reg(owner.registers + CP_RB_RPTR) = ring_at;
+	CHECK(hakios_gpu_last() == 3 && hakios_gpu_retired() == 3 && hakios_gpu_done(3), "completion without another submit");
+	CHECK(write_count == previous, "no register writes to observe fences");
 	CHECK(!hakios_gpu_unmap(CORE_RING_ADDRESS, 4096) && !hakios_gpu_unmap(va, 1), "unmap bounds");
 	*reg(owner.context_base + SMMU_CB_TLBSTATUS) = 1;
 	CHECK(!hakios_gpu_unmap(va, 16384), "a timed-out TLB flush cannot free pages");
@@ -660,7 +690,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "quiesce_second_stream", quiesce_second_stream }, { "map_fails_between_levels", map_fails_between_levels },
 		{ "mapped_page_ownership", mapped_page_ownership },
-		{ "external_queue", external_queue }, { "queue_stalled", queue_stalled },
+		{ "display_progress", display_progress }, { "external_queue", external_queue }, { "queue_stalled", queue_stalled },
 		{ "queue_fault", queue_fault }, { "queue_no_service", queue_no_service },
 		{ "unmap_makes_no_tables", unmap_makes_no_tables }, { "stale_stop_measures_ahb", stale_stop_measures_ahb },
 		{ "stale_stop_without_ahb", stale_stop_without_ahb }, { "stop_after_cx", stop_after_cx },
