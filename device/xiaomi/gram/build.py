@@ -216,7 +216,7 @@ def boot_line(board, stage='first'):
         if sample:
             names = sample.split(',')
             require(len(sample) < 32 and len(names) == len(set(names)) and
-                    set(names) <= {'backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator'},
+                    set(names) <= {'backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator', 'chronod'},
                     'unsupported Gram stack sample target')
             args.update(ustacks='ustacks=' + sample, at='ustacks_at=124', interval='ustacks_ms=13000',
                         snapshots='ustacks_count=5', threads='ustacks_tname=*')
@@ -227,6 +227,8 @@ def boot_line(board, stage='first'):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=0')
                     if trace == '1' and set(names) == {'SpringBoard', 'thermalmonitord'}:
                         args.update(at='ustacks_at=30', interval='ustacks_ms=10000')
+                    if trace == '1' and 'SpringBoard' in names and 'chronod' in names:
+                        args.update(at='ustacks_at=45', interval='ustacks_ms=10000')
                 elif first_boot(stage):
                     args.update(interval='ustacks_ms=60000', snapshots='ustacks_count=14')
             elif manual_boot(stage):

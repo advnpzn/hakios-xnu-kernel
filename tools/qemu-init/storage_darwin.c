@@ -246,6 +246,12 @@ populate_data(void)
 			    ok("directory mode", syscall6(SYS_fchmod, fd, mode, 0, 0, 0, 0)));
 			syscall6(SYS_close, fd, 0, 0, 0, 0, 0);
 			if (!done) return 0;
+			if (same(line, VAR "/mobile/Library/CoreDuet") ||
+			    same(line, VAR "/mobile/Library/CoreDuet/Knowledge")) {
+				say(rc == -EEXIST ? "storage: existing " : "storage: created ");
+				say(line);
+				say("\n");
+			}
 			dirs++;
 		} else if (same(kind, "l")) {
 			if (same(line, VAR "/db/timezone/zoneinfo") && same(value, "/usr/share/zoneinfo"))

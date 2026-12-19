@@ -51,6 +51,11 @@ def darwin_inputs(source):
             'invalid staged application name')
     skel = (source / 'var.skel').read_bytes()
     require(0 < len(skel) < 16384 and b'\0' not in skel and skel.endswith(b'\n'), 'bad var.skel')
+    # Match root26-darwin.sh. chronod needs these parents before it can
+    # create its store on Data. Do not replace a restore's own metadata.
+    library = '/private/var/mobile/Library'
+    coreduet = (library + '/CoreDuet', library + '/CoreDuet/Knowledge')
+    parents = {'/private/var'}
     for line in skel.decode('utf-8').splitlines():
         fields = line.split('\t')
         require((len(fields) == 5 and fields[0] == 'd' and
@@ -59,6 +64,16 @@ def darwin_inputs(source):
                 (len(fields) == 3 and fields[0] == 'l' and fields[1].startswith('/')), 'invalid var.skel row')
         require(fields[-1].startswith('/private/var/') and
                 not {'', '.', '..'}.intersection(fields[-1].split('/')[1:]), 'invalid Data path')
+        path = fields[-1]
+        if path in ('/private/var/mobile', library, *coreduet):
+            require(fields[0] == 'd' and path.rsplit('/', 1)[0] in parents and path not in parents,
+                    'invalid CoreDuet parent')
+            parents.add(path)
+    require(library in parents, 'missing mobile Library')
+    for path in coreduet:
+        if path not in parents:
+            skel += f'd\t755\t501\t501\t{path}\n'.encode()
+    require(len(skel) < 16384, 'oversized Data template')
     return {'stock-files': bytes(checks), 'var.skel': skel,
             'stock-apps': ''.join(s + '\n' for s in names).encode('ascii')}
 

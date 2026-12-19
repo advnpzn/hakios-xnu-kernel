@@ -115,6 +115,12 @@ class Gram(unittest.TestCase):
             self.assertTrue({'hakios_watchdog=120', 'hakios_watchdog_trace=1', 'th_board=1', 'systrace=0',
                              'ustacks_at=30', 'ustacks_ms=10000', 'ustacks_count=0'} <= args)
 
+        with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1', GRAM_MANUAL_BOOT='1',
+                        GRAM_USTACKS='SpringBoard,chronod,backboardd'):
+            args = set(build.boot_line(self.board, stage).split())
+            self.assertTrue({'hakios_watchdog=120', 'ustacks_at=45', 'ustacks_ms=10000',
+                             'ustacks=SpringBoard,chronod,backboardd'} <= args)
+
     def test_kernel_copy_with_both_configurations_built(self):
         profile = configure.select('darwin_metal')
         obj = self.out / 'BUILD/obj'
@@ -833,12 +839,25 @@ class Storage(unittest.TestCase):
         version = plistlib.dumps(dict(ProductVersion='27.2', ProductBuildVersion='24B119',
                                       SupportedProductTypes=['iPhone12,1']))
         (self.out / 'BuildManifest.plist').write_bytes(version)
-        (self.out / 'var.skel').write_bytes(b'd\t755\t0\t0\t/private/var/mobile\n')
+        template = b'd\t755\t0\t0\t/private/var/mobile\nd\t711\t501\t501\t/private/var/mobile/Library\n'
+        (self.out / 'var.skel').write_bytes(template)
         for rel in storage.STOCK_FILES:
             f = self.out / rel
             f.parent.mkdir(exist_ok=True, parents=True)
             f.write_bytes(version if rel.endswith('.plist') else rel.encode())
-        checks = storage.darwin_inputs(self.out)['stock-files']
+        result = storage.darwin_inputs(self.out)
+        checks = result['stock-files']
+        skel = self.out / 'var.skel'
+        self.assertEqual(skel.read_bytes(), template)
+        self.assertEqual(result['var.skel'], template +
+                         b'd\t755\t501\t501\t/private/var/mobile/Library/CoreDuet\n'
+                         b'd\t755\t501\t501\t/private/var/mobile/Library/CoreDuet/Knowledge\n')
+        skel.write_bytes(result['var.skel'])
+        self.assertEqual(storage.darwin_inputs(self.out)['var.skel'], result['var.skel'])
+        skel.write_bytes(template + b'l\t/tmp\t/private/var/mobile/Library/CoreDuet\n')
+        with self.assertRaisesRegex(ValueError, 'CoreDuet'):
+            storage.darwin_inputs(self.out)
+        skel.write_bytes(template)
         self.assertEqual(len(checks), 7 * 8)
         for i, name in enumerate(('libobjc-trampolines.dylib', 'libffi-trampolines.dylib'), 4):
             data = ('cryptex/os/usr/lib/' + name).encode()
