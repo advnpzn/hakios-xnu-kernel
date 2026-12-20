@@ -339,6 +339,9 @@ For a supervised Setup launch trace, use
 `GRAM_USTACKS=SpringBoard,backboardd,Setup GRAM_SB_IPC=1` with
 `GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1`. This samples one thread per
 process every two seconds. Only SpringBoard gets Mach destination tracing.
+If runningboardd ends Setup with code `0x8badf00d`, the same private
+trace captures its termination description. The SpringBoard observation
+setting leaves all runningboardd decisions in force.
 
 For a compositor CPU profile, use `GRAM_UI_PROFILE=backboardd` with
 `GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1` on `darwin_metal`. The
