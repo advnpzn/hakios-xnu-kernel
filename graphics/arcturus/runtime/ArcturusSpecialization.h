@@ -79,8 +79,8 @@ static int hm_constant_order(const void *a, const void *b)
 @end
 
 #ifdef HM_A618_PROFILE
-/* The opt-in hardware check records only the window server's pipeline
- * inputs. Keep the boot log bounded and never dump a library's bytes. */
+/* The opt-in hardware check records the window server and SpringBoard
+ * pipeline inputs. Keep the boot log bounded and omit library bytes. */
 static void hm_profile_stage(unsigned job, const char *stage, id f, const arcturus_engine_constant *values, unsigned n)
 {
 	if (!f) return;

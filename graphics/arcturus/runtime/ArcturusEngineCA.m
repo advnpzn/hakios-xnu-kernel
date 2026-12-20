@@ -4628,7 +4628,9 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 		 * shores and hillshade blend with what is under them by fetching it) reads its own sample of it */
 #ifdef HM_A618_PROFILE
 		static unsigned jobs;
-		const unsigned job = hm_window_server() ? __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) : 0;
+		const char *process = getprogname();
+		const BOOL profile = hm_window_server() || (process && !strcmp(process, "SpringBoard"));
+		const unsigned job = profile ? __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) : 0;
 		const BOOL sample = job && (job <= 128 || !(job & (job - 1)));
 		if (sample) {
 			hm_print("link %u request target %u samples %u linked %u bytes %lu/%lu\n", job, format,
