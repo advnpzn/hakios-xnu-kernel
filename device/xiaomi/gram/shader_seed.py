@@ -66,23 +66,28 @@ def read_jobs(logs):
     return sorted(result)
 
 
-def prepare(source, output, logs, previous=None):
+def prepare(source, output, logs, previous=None, setup_text=False):
     """Publish only complete stages and a manifest matching this compiler and restore."""
     require(TOOL.is_file(), 'build the A618 host stage compiler first')
     require(not output.exists() and not output.is_symlink(), 'use a new output directory')
     digest = hashlib.sha256(metal.preflight(source)).hexdigest()
-    pairs = read_jobs(logs)
+    pairs = [(LIBRARY, pair) for pair in read_jobs(logs)]
     compiler = TOOL.read_bytes()
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         work = Path(temp) / 'work'
         if previous:
-            info = metal.stage_seed(previous, work, compiler, digest)
+            info = metal.stage_seed(previous, work, compiler, digest, source)
         else:
             work.mkdir()
             info = {'files': {}, 'quartzcore_sha256': digest}
+        if setup_text:
+            # 24B119 SetupAssistantSupportUI, regular one-sample target.
+            # Function constant zero enables antialiasing inside the fragment.
+            info['setup_sha256'] = hashlib.sha256(metal.shader_library(source / metal.SETUP_LIBRARY)).hexdigest()
+            pairs.append((metal.SETUP_LIBRARY, ('textVertex', '-', 'textFragment', '0=1', '1')))
         env = dict(os.environ, ARCTURUS_ENGINE_CACHE=str(work.resolve()))
-        for pair in pairs:
-            cmd = [TOOL, source / LIBRARY, *pair]
+        for library, pair in pairs:
+            cmd = [TOOL, source / library, *pair]
             result = subprocess.run(cmd, env=env, check=True, text=True, stdout=subprocess.PIPE, timeout=240)
             build, generation, vertex, fragment = result.stdout.strip().split()
             require(info.setdefault('compiler', build) == build and
@@ -93,7 +98,7 @@ def prepare(source, output, logs, previous=None):
         manifest = json.dumps(info, sort_keys=True) + '\n'
         (work / 'seed.json').write_text(manifest)
         ready = Path(temp) / 'ready'
-        metal.stage_seed(work, ready, compiler, digest)
+        metal.stage_seed(work, ready, compiler, digest, source)
         (ready / 'seed.json').write_text(manifest)
         ready.rename(output)
     return len(info['files'])
@@ -105,10 +110,11 @@ def main():
     parser.add_argument('--restore', type=Path, required=True, help='unpacked restore directory containing rootfs/')
     parser.add_argument('--output', type=Path, required=True, help='new private cache directory')
     parser.add_argument('--previous', type=Path, help='retain matching results from an earlier profile')
+    parser.add_argument('--setup-text', action='store_true', help='include the 24B119 welcome text specialization')
     parser.add_argument('logs', type=Path, nargs='+', help='private GRAM_METAL_CHECK=1 logs')
     args = parser.parse_args()
     try:
-        count = prepare(args.restore, args.output, args.logs, args.previous)
+        count = prepare(args.restore, args.output, args.logs, args.previous, args.setup_text)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
     print(f'Packaged {count} A618 shader stages for GRAM_METAL_SEED')

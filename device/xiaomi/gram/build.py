@@ -462,7 +462,7 @@ def console_root(env, dest, profile, board):
                 run(dict(env, CHIP='618', OBJ=tmp), 'bash', 'darwin/userland/arcturus.sh',
                     '--native-arm64e', log=dest / 'arcturus.log')
                 plist = ROOT / 'graphics/arcturus/runtime/ArcturusEngine.plist'
-                profile['metal'] = metal.stage(Path(tmp), files, plist, shaders, env.get('GRAM_METAL_SEED'))
+                profile['metal'] = metal.stage(Path(tmp), files, plist, shaders, env.get('GRAM_METAL_SEED'), source)
                 profile['metal']['sha256'].update(metal.build_display(Path(tmp), env))
                 if env.get('GRAM_THERMAL_BRIDGE') == '1':
                     data = thermal_profile.generate(source)

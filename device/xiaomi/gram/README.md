@@ -494,6 +494,12 @@ phone. Pass multiple logs or use `--previous "$PRIVATE/seed"` with a
 fresh output directory for later profiles. Rebuild from the logs if
 the compiler, ABI or restore changes. Keep all stages and manifests local.
 
+For 24B119 add `--setup-text` to the seed command to include the
+antialiased greeting in SetupAssistantSupportUI. The builder checks
+both libraries against the local restore before packaging the stages.
+This targets cold compilation. All four antialiasing samples still run
+on the GPU.
+
 ### MPSS, QMI LOC and WCN3990
 
 The signed modem and calibration files exceed the ordinary payload

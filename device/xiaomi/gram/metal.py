@@ -11,6 +11,8 @@ import zlib
 
 from configure import require
 
+SETUP_LIBRARY = 'rootfs/System/Library/PrivateFrameworks/SetupAssistantSupportUI.framework/default.metallib'
+
 
 def preflight(source):
     extensions = source / 'rootfs/System/Library/Extensions'
@@ -18,9 +20,12 @@ def preflight(source):
     for name in ('HakiosMetal.bundle', 'ArcturusEngine.bundle'):
         path = extensions / name
         require(not path.exists() and not path.is_symlink(), f'refusing to cover an existing {name}')
-    shaders = source / 'rootfs/System/Library/Frameworks/QuartzCore.framework/default.metallib'
+    return shader_library(source / 'rootfs/System/Library/Frameworks/QuartzCore.framework/default.metallib')
+
+
+def shader_library(shaders):
     require(shaders.is_file() and not shaders.is_symlink() and shaders.stat().st_size <= 32 << 20,
-            'missing or oversized QuartzCore shader library')
+            f'missing or oversized shader library {shaders.parent.name}')
     data = shaders.read_bytes()
     # Match graphics/arcturus/src/metallib.cpp. The 27.2 restore ships a
     # universal library containing both AIR64 and a vendor-specific slice.
@@ -34,7 +39,7 @@ def preflight(source):
         require(len(air) == 1 and air[0][0] >= 8 + count * 20, 'expected one AIR64 slice')
         offset, size = air[0]
     require(size >= 88 and offset + size <= len(data) and data[offset:offset + 4] == b'MTLB' and
-            struct.unpack_from('<Q', data, offset + 16) == (size,), 'invalid QuartzCore shader library')
+            struct.unpack_from('<Q', data, offset + 16) == (size,), 'invalid shader library')
     return data
 
 
@@ -131,15 +136,20 @@ def hardware_check(binary):
     return hashlib.sha256(binary).hexdigest()
 
 
-def stage_seed(seed, destination, binary, library_hash):
+def stage_seed(seed, destination, binary, library_hash, source=None):
     """Copy only stages generated locally for this plug-in and this restore."""
     seed = Path(seed)
     path = seed / 'seed.json'
     require(not seed.is_symlink() and not path.is_symlink() and path.is_file() and path.stat().st_size < 65536,
             'missing or oversized Metal seed manifest')
     info = json.loads(path.read_bytes())
-    require(isinstance(info, dict) and set(info) == {'compiler', 'generation', 'quartzcore_sha256', 'files'},
+    required = {'compiler', 'generation', 'quartzcore_sha256', 'files'}
+    require(isinstance(info, dict) and set(info) in (required, required | {'setup_sha256'}),
             'unexpected Metal seed manifest')
+    if 'setup_sha256' in info:
+        require(source is not None and
+                info['setup_sha256'] == hashlib.sha256(shader_library(source / SETUP_LIBRARY)).hexdigest(),
+                'different SetupAssistantSupportUI shader library')
     compiler, generation, files = info['compiler'], info['generation'], info['files']
     require(isinstance(compiler, str) and re.fullmatch('[0-9a-f]{24}-a618', compiler) and
             compiler.encode() + b'\0' in binary and info['quartzcore_sha256'] == library_hash,
@@ -160,7 +170,7 @@ def stage_seed(seed, destination, binary, library_hash):
     return info
 
 
-def stage(directory, firmware, plist_path, shaders, seed=None):
+def stage(directory, firmware, plist_path, shaders, seed=None, source=None):
     binary, plist = (directory / 'ArcturusEngine').read_bytes(), plist_path.read_bytes()
     check_bundle(binary, plist)
     (directory / 'Info.plist').write_bytes(plist)
@@ -187,5 +197,5 @@ def stage(directory, firmware, plist_path, shaders, seed=None):
                   quartzcore_sha256=hashlib.sha256(shaders).hexdigest(),
                   sha256={name: hashlib.sha256(data).hexdigest() for name, data in files.items()})
     if seed:
-        report['seed'] = stage_seed(seed, directory / 'shader-seed', binary, report['quartzcore_sha256'])
+        report['seed'] = stage_seed(seed, directory / 'shader-seed', binary, report['quartzcore_sha256'], source)
     return report

@@ -702,6 +702,17 @@ class Gram(unittest.TestCase):
         dest = self.out / 'staged'
         self.assertEqual(metal.stage_seed(self.out, dest, binary, 'c' * 64), info)
         self.assertEqual((dest / name).read_bytes(), data)
+        setup = self.out / metal.SETUP_LIBRARY
+        setup.parent.mkdir(parents=True)
+        setup.write_bytes(struct.pack('<4s12xQ64x', b'MTLB', 88))
+        extra = dict(info, setup_sha256=hashlib.sha256(setup.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(extra))
+        self.assertEqual(metal.stage_seed(self.out, self.out / 'both', binary, 'c' * 64, self.out), extra)
+        with self.assertRaisesRegex(ValueError, 'SetupAssistant'):
+            metal.stage_seed(self.out, self.out / 'unknown', binary, 'c' * 64)
+        setup.write_bytes(struct.pack('<4s12xQ65x', b'MTLB', 89))
+        with self.assertRaisesRegex(ValueError, 'SetupAssistant'):
+            metal.stage_seed(self.out, self.out / 'different', binary, 'c' * 64, self.out)
         for i, override in enumerate(({'files': {'../' + name: 'a'}}, {'compiler': 'b' * 24 + '-a618'},
                                       {'generation': '00000002'}, {'quartzcore_sha256': 'f' * 64},
                                       {'files': {name: 'e' * 64}}, {'files': {}})):
