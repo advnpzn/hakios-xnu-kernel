@@ -5977,7 +5977,7 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
    for (unsigned i = 0; i < f->num_args; i++) {
       if (!is_param[i]) {
          if (ptr_offset_to_pass(argv ? argv[i] : NULL)) {
-            nargparams++;
+            nargparams += 1 + (argv[i]->ptr.is_null != NULL);
             continue;
          }
          /* a slot's value leaves, which are the caller's defs: slot_arg_leaves */
@@ -6029,6 +6029,8 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
          /* a bound pointer whose byte offset is a value: see ptr_offset_to_pass */
          if (ptr_offset_to_pass(argv ? argv[i] : NULL)) {
             fn->params[idx++] = (nir_parameter){ .num_components = 1, .bit_size = 32 };
+            if (argv[i]->ptr.is_null)
+               fn->params[idx++] = (nir_parameter){ .num_components = 1, .bit_size = 1 };
             continue;
          }
          /* a slot's value leaves. Each parameter is declared from its own def's
@@ -6125,6 +6127,10 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
             /* the binding from the caller, the offset from a parameter */
             struct air_ptr pp = argv[i]->ptr;
             pp.offset = nir_load_param(&c->b, pidx++);
+            /* A pointer phi's null test is another SSA definition in the
+             * caller. The offset may have advanced since that test. */
+            if (pp.is_null)
+               pp.is_null = nir_load_param(&c->b, pidx++);
             air_set(c, &f->args[i], air_val_ptr(c, pp));
             continue;
          }
@@ -6387,6 +6393,8 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
          nir_def *off = ptr_offset_to_pass(argv[i]);
          if (off) {
             call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+            if (argv[i]->ptr.is_null)
+               call->params[idx++] = nir_src_for_ssa(argv[i]->ptr.is_null);
             continue;
          }
          /* a slot's value leaves, in the order translate_callee declared them
@@ -6657,6 +6665,8 @@ wrap_library_function(struct air_ctx *c, const struct air_md *out_md,
          nir_def *off = ptr_offset_to_pass(argv[i]);
          if (off) {
             call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+            if (argv[i]->ptr.is_null)
+               call->params[idx++] = nir_src_for_ssa(argv[i]->ptr.is_null);
             continue;
          }
          /* and no argument this wrapper supplies is a slot either, for the same
@@ -6996,6 +7006,8 @@ stitch_graph(struct air_ctx *c)
             nir_def *off = ptr_offset_to_pass(argv[a]);
             if (off) {
                call->params[idx++] = nir_src_for_ssa(nir_u2u32(&c->b, off));
+               if (argv[a]->ptr.is_null)
+                  call->params[idx++] = nir_src_for_ssa(argv[a]->ptr.is_null);
                continue;
             }
             nir_def *sv[AIR_MAX_SLOT_LEAVES];

@@ -1605,6 +1605,24 @@ TEST(a_stage_compiled_without_the_preamble_is_taken_only_when_it_spills_less) {
     CHECK(!preferWithoutPreamble(with, without));   // more spilled, whatever its registers
 }
 
+TEST(a_device_pointer_and_its_null_check_pass_through_nested_calls) {
+    if (!hasCompiler()) return;
+    const auto bc = bitcodeOf("tri_nullable_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto fs = compileStage(bc.data(), bc.size(), &why);
+    CHECK(fs != nullptr);
+    if (!fs) {
+        std::printf("       tri_nullable_fs: %s\n", why.c_str());
+        return;
+    }
+    CHECK(!fs->writesMemory);
+    CHECK_EQ(fs->stage.k.numSsbos, 1u);
+    CHECK(fs->listing.find("ldib") != std::string::npos);
+    CHECK(fs->listing.find("predt") != std::string::npos || fs->listing.find("br") != std::string::npos);
+}
+
 // whether a stage writes its device buffers, which decides whether its draws may be replayed tile by tile in GMEM:
 // tri_dbuf_fs only reads one, tri_dwrite_fs (its twin) stores into it too
 TEST(a_stage_that_writes_its_device_buffers_is_told_from_one_that_reads_them) {
