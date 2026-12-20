@@ -23,6 +23,7 @@ import configure  # noqa: E402
 import metal  # noqa: E402
 import qemu_gram  # noqa: E402
 import radio  # noqa: E402
+import sensor_firmware as sensors  # noqa: E402
 import shader_seed  # noqa: E402
 import storage  # noqa: E402
 import thermal_profile  # noqa: E402
@@ -48,6 +49,90 @@ class Trust(unittest.TestCase):
                                        (data, sig[:-1], {digest}), (data, sig[:32], {digest})):
             with self.assertRaises(ValueError):
                 xpc_trust.verified_hash(payload, blob, entries)
+
+
+class SensorFiles(unittest.TestCase):
+    def test_relocatable_adsp(self):
+        layout = dict(memory=0x600000, memory_size=8192)
+        end = 52 + 32 * 4
+        data = bytearray(end + 16)
+        data[:6] = b'\x7fELF\x01\x01'
+        struct.pack_into('<I', data, 28, 52)
+        struct.pack_into('<HH', data, 42, 32, 4)
+        struct.pack_into('<8I', data, 52, 0, 0, 0, 0, end, 0, 7 << 24, 0)
+        struct.pack_into('<8I', data, 84, 0, 4096, 0, 0, 16, 4096, 2 << 24, 4096)
+        struct.pack_into('<8I', data, 116, 1, 0, 0, 0x3000, 4, 4096, 1 << 27, 0)
+        struct.pack_into('<8I', data, 148, 1, 0, 0, 0x2000, 0, 4096, 1 << 27, 0)
+        parts = {'adsp.mdt': data, 'adsp.b02': b'fake'}
+        with patch.object(sensors, 'read_image', side_effect=lambda _, name: parts[name]):
+            self.assertEqual(sensors.firmware(None, layout), parts)
+            with self.assertRaises(ValueError):
+                sensors.firmware(None, dict(layout, memory_size=4096))
+            for where, value in ((84 + 4, 1024), (116 + 24, 0), (148 + 12, 0x3000), (116 + 12, 0xfffffffc)):
+                changed = data.copy()
+                struct.pack_into('<I', changed, where, value)
+                parts['adsp.mdt'] = changed
+                with self.assertRaises(ValueError):
+                    sensors.firmware(None, layout)
+            parts.update({'adsp.mdt': data, 'adsp.b02': b'bad'})
+            with self.assertRaises(ValueError):
+                sensors.firmware(None, layout)
+
+    def test_sensor_manifest(self):
+        config = ''.join(f'file={k}=/{sensors.SOC}/{k}\n' for k in sensors.KEYS)
+        config += f'file=output=/{sensors.REG}\n'
+        fixtures = {'etc/sensors': {'sns_reg_config': config.encode()},
+                    'etc/sensors/config': {'sample.json': b'{}'},
+                    'sensors/registry/registry': {'one': b'value', 'sensors_registry': b''}}
+
+        def fake(image, name, listing=False):
+            if name == 'build.prop':
+                return b'ro.board.platform=atoll\nro.product.vendor.device=gram\n'
+            if listing:
+                return ''.join(f'/8/100644/0/0/{k}/{len(v)}/\n' for k, v in fixtures[name].items()).encode()
+            parent, key = name.rsplit('/', 1)
+            return fixtures[parent][key]
+
+        with patch.object(sensors, 'read_image', side_effect=fake):
+            inputs = sensors.sensor_files(None, None)
+            self.assertEqual(len(inputs), 3)
+            self.assertEqual(inputs[sensors.REG + '/one'], b'value')
+            combined = sensors.combine({}, inputs, {})
+            self.assertEqual(combined['sensors/manifest'].decode().splitlines(), sorted(inputs))
+            fixtures['etc/sensors/config']['../escape'] = b'bad'
+            with self.assertRaises(ValueError):
+                sensors.sensor_files(None, None)
+        with patch.object(sensors, 'read_image', return_value=b'ro.product.vendor.device=other\n'):
+            with self.assertRaises(ValueError):
+                sensors.sensor_files(None, None)
+        for bad in (b'/1/120777/0/0/x/2/\n', b'/1/100600/0/0/x/2/\n' * 2, b'/1/100600/0/0/a../2/\n'):
+            with patch.object(sensors, 'read_image', return_value=bad), self.assertRaises(ValueError):
+                sensors.ls(None, 'fixture')
+
+    def test_socinfo_is_minimal(self):
+        raw = dict(format=6, soc_id=configure.HARDWARE['msm_id'][0], version=(3 << 16) + 4,
+                   hw_platform=34, platform_version=0x10002, platform_subtype_id=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'input.json'
+            src.write_text(json.dumps(raw))
+            files = sensors.socinfo(src)
+            self.assertEqual(len(files), 6)
+            self.assertEqual(files[sensors.SOC + '/revision'], b'3.4\n')
+            self.assertEqual(files[sensors.SOC + '/platform_subtype'], b'strange_2a\n')
+            self.assertEqual(files[sensors.SOC + '/platform_version'], b'65538\n')
+            with self.assertRaises(ValueError):
+                sensors.board_files(src.parent)
+            for path, data in files.items():
+                (src.parent / Path(path).name).write_bytes(data)
+            self.assertEqual(sensors.board_files(src.parent), files)
+            for change in (dict(format=5), dict(format=1 << 16), dict(soc_id=0), dict(hw_platform=11),
+                           dict(version=True), dict(platform_version=-1), dict(extra=0), dict(version=1 << 32)):
+                src.write_text(json.dumps({**raw, **change}))
+                with self.assertRaises(ValueError):
+                    sensors.socinfo(src)
+            src.write_text('{"format":6,' + json.dumps(raw)[1:])
+            with self.assertRaises(ValueError):
+                sensors.socinfo(src)
 
 
 class Gram(unittest.TestCase):

@@ -514,6 +514,45 @@ operation of the receiver and interface. A satellite fix is a separate
 result. Check the session stop result and station teardown before resetting
 to OEM fastboot. This test runs entirely in RAM with UFS and Metal off.
 
+## Check sensor firmware offline
+
+Use the matching Gram board package, Python 3, mtools and debugfs on
+Linux. Keep the phone's original `modem.img` and `persist.img` in a private
+directory outside the checkout. Point `VENDOR` at an unpacked Gram MIUI
+vendor image (ext4). These commands only check local inputs.
+
+```sh
+python3 device/xiaomi/gram/sensor_firmware.py --backup "$BACKUP" --adsp-only
+python3 device/xiaomi/gram/sensor_firmware.py --backup "$BACKUP" --vendor "$VENDOR" --socinfo "$SOCINFO"
+```
+
+For the second command, supply one measured IDP board capture. The JSON
+object contains exactly six unsigned integers from SMEM item 137, with
+each little-endian field read from the byte offset shown below.
+
+| Field | Offset |
+| --- | --- |
+| `format` | 0 |
+| `soc_id` | 4 |
+| `version` | 8 |
+| `hw_platform` | 52 |
+| `platform_version` | 56 |
+| `platform_subtype_id` | 64 |
+
+Read only these fields from an item of at least 68 bytes using format 0.6
+or a later 0.x revision. The [Gram Linux driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/gram-q-oss/drivers/soc/qcom/socinfo.c#L170-L201)
+defines the layout. Alternatively, pass `--soc0 DIR` with the six saved
+sysfs files `soc_id`, `revision`, `hw_platform`, `platform_version`,
+`platform_subtype_id` and `platform_subtype` from this phone.
+
+Add `--pack` to create a private `fw/` tree under a fresh directory in
+`/dev/shm`. Remove it after use. The full tree includes a sorted FastRPC
+manifest and the phone's calibration. Keep it local and uncompressed.
+The helper omits the empty registry marker. It preserves the vendor
+configuration but cannot provide Android property services. It neither
+boots the phone nor changes ADSP power votes. Firmware authentication,
+driver startup and sensor samples remain separate hardware checks.
+
 ## Evidence and limits
 
 ### Boot from UFS on 2026-12-19
