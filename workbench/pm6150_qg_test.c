@@ -208,8 +208,8 @@ main(int argc, char **argv)
 		EXPECT(!opened);
 	} else {
 		EXPECT(opened);
-		EXPECT(!qg_set(&bus, 0x43, 0) && !qg_set(&bus, 0x44, 0x4c));
-		if (TEST("no_writer")) EXPECT(!qg_set(&bus, 0x44, 0x4a));
+		EXPECT(!qg_set(&bus, 0x43, 0, false) && !qg_set(&bus, 0x44, 0x4c, false));
+		if (TEST("no_writer")) EXPECT(!qg_set(&bus, 0x44, 0x4a, false));
 		EXPECT(!spmi.writes);
 		if (TEST("publish")) {
 			battery_local = true;

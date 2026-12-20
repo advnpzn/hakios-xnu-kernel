@@ -12,10 +12,19 @@
 
 #define QG_NO_TEMP (-2730)
 
+struct qg_issue {
+	const char *stage, *operation, *reason;
+	uint8_t input, reg;
+};
+
 struct qg_bus {
 	vm_offset_t gauge, usb, charger, adc, writer;
 	vm_offset_t nvm_pin, nvm_writer;
 	bool adc_fault, board_adc, secondary;
+	/* One sweep: two inputs, three ADC restores and one GPIO restore.
+	 * Log only after the controls and pin have been restored. */
+	uint8_t input, issue_count;
+	struct qg_issue issues[6];
 };
 
 struct qg_reading {
@@ -160,24 +169,50 @@ qg_board_open(struct qg_bus *bus, struct qg_bus *aux, const struct hakios_pmic_c
 	aux->writer = hakios_spmi_map_write(&arb, n);
 }
 
+static int
+qg_unavailable(struct qg_bus *bus, uint8_t reg, const char *stage, const char *operation, const char *reason)
+{
+	if (bus->issue_count < sizeof(bus->issues) / sizeof(bus->issues[0])) {
+		bus->issues[bus->issue_count++] = (struct qg_issue){ stage, operation, reason, bus->input, reg };
+	}
+	return QG_NO_TEMP;
+}
+
+/* The single existing readback, never a retry. The conversion trigger
+ * (0x47) has no readback. Retain the arbiter's specific error if any. */
 static bool
-qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value)
+qg_verify(struct qg_bus *bus, vm_offset_t channel, uint8_t reg, uint8_t value, const char *stage, const char *err)
 {
 	uint8_t check;
-	const char *err;
+	if (err) {
+		qg_unavailable(bus, reg, stage, "write", err);
+		return false;
+	}
+	if (reg == 0x47) return true;
+	err = qg_read(channel, reg, &check, 1);
+	if (!err && check == value) return true;
+	qg_unavailable(bus, reg, stage, "readback", err ? err : "mismatch");
+	return false;
+}
 
+static bool
+qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value, bool restore)
+{
+	const char *err;
+	const char *stage = restore ? "adc-restore" : "adc-setup";
 	bool input = bus->secondary ? (value == 0x4d || value == 0x4f || value == 0x55) :
 	    (value == 0x4a || value == 0x4b || (bus->board_adc && value == 0x52));
 	if (!bus->writer || !((reg == 0x44 && input) ||
 	    (reg == 0x45 && (value == (bus->secondary ? 0 : 1) || value == 2)) ||
 	    (reg == 0x46 && (value == 0 || value == 0x80)) ||
 	    (reg == 0x47 && value == 0x80))) {
+		qg_unavailable(bus, reg, stage, "write", "blocked");
 		return false;
 	}
 	hakios_spmi_lock();
 	err = hakios_spmi_write(bus->writer, reg, value);
 	hakios_spmi_unlock();
-	return !err && (reg == 0x47 || (qg_get(bus->adc, reg, &check, 1) && check == value));
+	return qg_verify(bus, bus->adc, reg, value, stage, err);
 }
 
 /* Only use an idle ADC5 user peripheral in the recorded handoff state for
@@ -190,35 +225,45 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 	static const uint8_t aux_idle[] = { 0x18, 0x80, 0x55, 0, 0, 0 };
 	uint8_t type[2], control[6], status, data[2] = {0};
 	bool ok = false, restored;
+	const char *err;
 
 	if (bus->secondary ? (input != 0x4d && input != 0x4f) :
 	    (input != 0x4a && (!bus->board_adc || input != 0x52))) return QG_NO_TEMP;
-	if (!bus->writer || bus->adc_fault || !qg_get(bus->adc, 4, type, 2) ||
-	    type[0] != 8 || type[1] != (bus->secondary ? 0x30 : 0x28) ||
-	    !qg_get(bus->adc, 0x42, control, 6) || memcmp(control, bus->secondary ? aux_idle : idle, 6) ||
-	    !qg_get(bus->adc, 8, &status, 1) || (status & 2)) {
-		return QG_NO_TEMP;
-	}
-	if (qg_set(bus, 0x44, input) && qg_set(bus, 0x45, 2) && qg_set(bus, 0x46, 0x80) &&
-	    qg_set(bus, 0x47, 0x80)) {
-		for (unsigned j = 0; j < 80; j++) {
+	if (!bus->writer || bus->adc_fault) return QG_NO_TEMP;
+	bus->input = input;
+	if ((err = qg_read(bus->adc, 4, type, 2)) || type[0] != 8 || type[1] != (bus->secondary ? 0x30 : 0x28))
+		return qg_unavailable(bus, 4, "adc-type", "read", err ? err : "mismatch");
+	if ((err = qg_read(bus->adc, 0x42, control, 6)) || memcmp(control, bus->secondary ? aux_idle : idle, 6))
+		return qg_unavailable(bus, 0x42, "adc-handoff", "read", err ? err : "mismatch");
+	if ((err = qg_read(bus->adc, 8, &status, 1)) || (status & 2))
+		return qg_unavailable(bus, 8, "adc-idle", "read", err ? err : "busy");
+	if (qg_set(bus, 0x44, input, false) && qg_set(bus, 0x45, 2, false) && qg_set(bus, 0x46, 0x80, false) &&
+	    qg_set(bus, 0x47, 0x80, false)) {
+		unsigned j;
+		for (j = 0; j < 80; j++) {
 			delay(200);
-			if (!qg_get(bus->adc, 8, &status, 1)) {
+			if ((err = qg_read(bus->adc, 8, &status, 1))) {
+				qg_unavailable(bus, 8, "adc-poll", "read", err);
 				break;
 			}
 			if ((status & 3) == 1) {
-				ok = qg_get(bus->adc, 0x50, data, 2);
+				err = qg_read(bus->adc, 0x50, data, 2);
+				if (err) qg_unavailable(bus, 0x50, "adc-data", "read", err);
+				ok = !err;
 				break;
 			}
 		}
+		if (j == 80) qg_unavailable(bus, 8, "adc-poll", "wait", "timeout");
 	}
-	restored = qg_set(bus, 0x46, 0);
-	restored = qg_set(bus, 0x45, control[3]) && restored;
-	restored = qg_set(bus, 0x44, control[2]) && restored;
+	restored = qg_set(bus, 0x46, 0, true);
+	restored = qg_set(bus, 0x45, control[3], true) && restored;
+	restored = qg_set(bus, 0x44, control[2], true) && restored;
 	bus->adc_fault = !ok || !restored;
 	if (bus->adc_fault) return QG_NO_TEMP;
 	uint16_t code = (uint16_t)(data[0] | (data[1] << 8));
-	return input == 0x4a ? qg_ntc(code) : qg_board_ntc(code);
+	int t = input == 0x4a ? qg_ntc(code) : qg_board_ntc(code);
+	if (t == QG_NO_TEMP) qg_unavailable(bus, 0x50, "adc-data", "scale", "out of range");
+	return t;
 }
 
 /* GPIO1 is also the NVM thermistor's analog input. In the board's
@@ -227,11 +272,11 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 static bool
 qg_pin_enable(struct qg_bus *bus, bool on)
 {
-	uint8_t check, value = on ? 0x80 : 0;
+	uint8_t value = on ? 0x80 : 0;
 	hakios_spmi_lock();
 	const char *err = hakios_spmi_write(bus->nvm_writer, 0x46, value);
 	hakios_spmi_unlock();
-	return !err && qg_get(bus->nvm_pin, 0x46, &check, 1) && check == value;
+	return qg_verify(bus, bus->nvm_pin, 0x46, value, on ? "pin-restore" : "pin-release", err);
 }
 
 static int
@@ -239,9 +284,12 @@ qg_nvm_temperature(struct qg_bus *bus, uint8_t input)
 {
 	static const uint8_t handoff[] = { 0, 0, 4, 0, 0, 1, 0x80 };
 	uint8_t pins[7];
-	if (!bus->board_adc || !bus->nvm_writer || bus->adc_fault || input != 0x52 ||
-	    !qg_get(bus->nvm_pin, 0x40, pins, sizeof(pins)) ||
-	    memcmp(pins, handoff, 6) || (pins[6] && pins[6] != 0x80)) return QG_NO_TEMP;
+	if (bus->adc_fault || input != 0x52) return QG_NO_TEMP;
+	bus->input = input;
+	if (!bus->board_adc || !bus->nvm_writer) return qg_unavailable(bus, 0x40, "pin-handoff", "route", "unavailable");
+	const char *err = qg_read(bus->nvm_pin, 0x40, pins, sizeof(pins));
+	if (err || memcmp(pins, handoff, 6) || (pins[6] && pins[6] != 0x80))
+		return qg_unavailable(bus, 0x40, "pin-handoff", "read", err ? err : "mismatch");
 	if (!pins[6]) return qg_temperature(bus, input);
 	int result = QG_NO_TEMP;
 	if (qg_pin_enable(bus, false)) {

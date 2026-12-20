@@ -544,16 +544,34 @@ battery_qg_tell_ios(const struct qg_reading *data, bool valid)
 }
 
 static void
+battery_qg_issues(const struct qg_bus *bus)
+{
+	for (unsigned i = 0; i < bus->issue_count; i++) {
+		const struct qg_issue *issue = &bus->issues[i];
+		const char *name = issue->input == 0x4a ? "cell" : issue->input == 0x52 ? "nvm" :
+		    issue->input == 0x4d ? "quiet" : "lcd";
+		printf("qg: ADC5 %s %s input %#x %s reg %#x %s: %s (latched %u)\n",
+		    bus->secondary ? "secondary" : "primary", name, issue->input, issue->stage, issue->reg,
+		    issue->operation, issue->reason, bus->adc_fault);
+	}
+}
+
+static void
 battery_qg_poll(void)
 {
 	struct qg_reading data;
 	int nvm = QG_NO_TEMP, quiet = QG_NO_TEMP, lcd = QG_NO_TEMP;
+	battery_qg.issue_count = battery_aux.issue_count = 0;
 	bool ok = qg_sample(&battery_qg, &data);
 	if (ok && battery_cooling) {
 		const uint16_t *inputs = battery_cooling->thermistors;
 		nvm = qg_nvm_temperature(&battery_qg, inputs[0]);
 		quiet = qg_temperature(&battery_aux, inputs[2]);
 		lcd = qg_temperature(&battery_aux, inputs[3]);
+	}
+	battery_qg_issues(&battery_qg);
+	battery_qg_issues(&battery_aux);
+	if (ok && battery_cooling) {
 		printf("qg: board nvm %d quiet %d lcd %d tenths C\n", nvm, quiet, lcd);
 	}
 
