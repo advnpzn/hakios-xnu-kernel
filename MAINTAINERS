@@ -184,6 +184,7 @@ F:	drivers/board/adreno_queue.h
 F:	drivers/board/adreno_space.h
 F:	drivers/board/gen8_regs.h
 F:	drivers/iokit/BoardGPU.cpp
+F:	drivers/iokit/A618Progress.h
 F:	drivers/iokit/MiniIOSurface.cpp
 F:	drivers/iokit/MiniIOSurface.h
 F:	drivers/iokit/MiniIOMobileFramebuffer.cpp
@@ -290,6 +291,7 @@ MODEM
 F:	drivers/board/mpss.c
 F:	drivers/board/sm7125_mpss.c
 F:	drivers/board/sm7125_preflight.h
+F:	drivers/board/sm7125_socinfo.h
 F:	drivers/board/sm7125_glink.h
 F:	drivers/board/sm7125_gnss.h
 F:	drivers/board/sm7125_fix.h

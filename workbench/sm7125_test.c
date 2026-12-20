@@ -32,6 +32,11 @@ tftp_send_to(uint32_t node, uint32_t port, uint32_t source, const uint8_t *data,
 	return true;
 }
 #include "board/sm7125_gnss.h"
+#undef hakios_say
+static char socinfo_line[400];
+#define hakios_say(...) snprintf(socinfo_line, sizeof(socinfo_line), __VA_ARGS__)
+#include "board/sm7125_socinfo.h"
+#undef hakios_say
 
 struct platform { uint64_t fb_base, io_base, io_size, qcom_restart_reason; };
 static struct platform selected = { 0x12340000, 0x4000, 0x1000, 0x4100 };
@@ -49,6 +54,65 @@ static int str_eq(const char *a, const char *b) { return !strcmp(a, b); }
 #include "src/ram_only.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
+
+static int
+socinfo(void)
+{
+	/* Only a slice of SMEM is mapped, with 16 bytes before the partition.
+	 * Fill all unrequested fields with a marker. No file or device access. */
+	enum { OFFSET = 16, SIZE = 384 };
+	uint8_t bytes[OFFSET + SIZE], copy[sizeof(bytes)];
+	struct hakios_smem area = { bytes, sizeof(bytes) };
+	struct smem_entry entry = { .canary = SMEM_CANARY, .item = 137, .size = 112, .padding_data = 4 };
+	struct smem_partition header = { .magic = { '$', 'P', 'R', 'T' }, .host0 = SMEM_GLOBAL, .host1 = SMEM_GLOBAL, .size = SIZE,
+	    .free_uncached = sizeof(header) + sizeof(entry) + entry.size, .free_cached = SIZE };
+	uint32_t fields[6], data[28];
+	uint8_t *first = bytes + OFFSET + sizeof(header);
+	memset(data, 0x5a, sizeof(data));
+	data[0] = 16; data[1] = 123; data[2] = 65537; data[13] = 34; data[14] = 65538; data[16] = 3;
+	memset(bytes, 0, sizeof(bytes));
+	memcpy(bytes + OFFSET, &header, sizeof(header));
+	memcpy(first, &entry, sizeof(entry));
+	memcpy(first + sizeof(entry), data, sizeof(data));
+	memcpy(copy, bytes, sizeof(bytes));
+	for (unsigned i = 0; i < 9; i++) sm7125_socinfo_report(i, area, OFFSET, SIZE);
+	CHECK(!socinfo_line[0]);
+	sm7125_socinfo_report(9, area, OFFSET, SIZE);
+	CHECK(!strcmp(socinfo_line, "sm7125-socinfo: {\"format\":16,\"soc_id\":123,\"version\":65537,"
+	    "\"hw_platform\":34,\"platform_version\":65538,\"platform_subtype_id\":3}\n"));
+	CHECK(!memcmp(bytes, copy, sizeof(bytes)));
+	CHECK(!sm7125_socinfo_read(area, 0, SIZE, fields));
+	CHECK(!sm7125_socinfo_read(area, ~0u, SIZE, fields));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE + 1, fields));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE - 1, fields));
+	area.size--;
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields));
+	area.size++;
+	first[sizeof(entry)] = 5;
+	sm7125_socinfo_report(9, area, OFFSET, SIZE);
+	CHECK(!strcmp(socinfo_line, "sm7125-socinfo: unavailable\n"));
+	memcpy(bytes, copy, sizeof(bytes));
+	first[sizeof(entry) + 2] = 1;
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields));
+	memcpy(bytes, copy, sizeof(bytes));
+	entry.padding_data = 45; /* only 67 bytes */
+	memcpy(first, &entry, sizeof(entry));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields));
+	memcpy(bytes, copy, sizeof(bytes));
+	header.host0 = 0;
+	memcpy(bytes + OFFSET, &header, sizeof(header));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields));
+	header.host0 = SMEM_GLOBAL;
+	header.free_cached--;
+	memcpy(bytes + OFFSET, &header, sizeof(header));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields));
+	header.free_cached++;
+	memcpy(bytes + OFFSET + header.free_uncached, first, sizeof(entry) + entry.size);
+	header.free_uncached += sizeof(entry) + entry.size;
+	memcpy(bytes + OFFSET, &header, sizeof(header));
+	CHECK(!sm7125_socinfo_read(area, OFFSET, SIZE, fields)); /* ambiguous duplicate */
+	return 0;
+}
 
 static int
 combined(void)
@@ -282,9 +346,10 @@ int
 main(int argc, char **argv)
 {
 	if (argc == 1) {
-		puts("fragments loader location combined snapshot scan");
+		puts("fragments loader location combined snapshot scan socinfo");
 		return 0;
 	}
+	if (str_eq(argv[1], "socinfo")) return socinfo();
 	if (str_eq(argv[1], "scan")) return scan();
 	if (str_eq(argv[1], "snapshot")) return snapshot();
 	if (str_eq(argv[1], "combined")) return combined();

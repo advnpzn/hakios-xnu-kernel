@@ -6149,6 +6149,7 @@ atoll_smem_find_part(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_
 }
 
 #include "sm7125_preflight.h"
+#include "sm7125_socinfo.h"
 
 static void
 mpss_run(void)
@@ -6205,6 +6206,12 @@ mpss_run(void)
 			struct smem_partition_header *phdr = (struct smem_partition_header *)(part_win + (part_phys - part_base));
 			hakios_say("SM7125 SMEM: mapped Partition 7 at %p (phys %#llx, sz %#x), Part 9 at %p (phys %#llx, sz %#x)\n",
 			    phdr, part_phys, part_size, phdr9, p9_phys, p9_size);
+
+			if (sm7125_radio == 9 && hakios_board()->apcs.smem_lock && hakios_board()->adsp.memory_size &&
+			    p9_phys >= SMEM_MEMORY && p9_phys + p9_size <= SMEM_MEMORY + SMEM_SIZE - SMEM_TABLE_SIZE) {
+				struct hakios_smem window = { .at = p9_win, .size = (uint32_t)p9_mapsz };
+				sm7125_socinfo_report(sm7125_radio, window, (uint32_t)(p9_phys & PAGE_MASK), p9_size);
+			}
 
 			/* Fast poll loop: 50 ms ticks = 20 Hz */
 			for (int tick = 1; mach_absolute_time() < wcn_stop + radio_grace; tick++) {
