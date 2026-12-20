@@ -16,18 +16,12 @@ namespace {
 
 class KernelGpu : public Transport {
 public:
-    KernelGpu(io_connect_t c, io_connect_t waiter) : c_(c), waiter_(waiter) { mach_timebase_info(&timebase_); }
-    ~KernelGpu() override {
-        if (waiter_) IOServiceClose(waiter_);
-        IOServiceClose(c_);
-    }
+    explicit KernelGpu(io_connect_t c) : c_(c) { mach_timebase_info(&timebase_); }
+    ~KernelGpu() override { IOServiceClose(c_); }
 
     int call(uint32_t request, void* data, size_t size) override {
         size_t returned = size;
-        // The timeline belongs to the device. Handles and queue management
-        // belong to c_. Never retry a timed-out or failed wait on either port.
-        io_connect_t client = waiter_ && request == kWaitFence ? waiter_ : c_;
-        kern_return_t r = IOConnectCallStructMethod(client, request, data, size, data, &returned);
+        kern_return_t r = IOConnectCallStructMethod(c_, request, data, size, data, &returned);
         switch (r) {
         case KERN_SUCCESS: return 0;
         case kIOReturnNoMemory: return ENOMEM;
@@ -65,7 +59,6 @@ public:
 
 private:
     io_connect_t c_;
-    io_connect_t waiter_;
     mach_timebase_info_data_t timebase_{};
 };
 
@@ -79,30 +72,12 @@ std::unique_ptr<Transport> openKernelGpu(std::string* why) {
     }
     io_connect_t c = 0;
     kern_return_t r = IOServiceOpen(s, mach_task_self(), 0, &c);
-    io_connect_t waiter = 0;
-#if ARCTURUS_ENGINE_A618
-    // A blocking fence wait on the same IOKit connection holds up memory
-    // maps. Ask first, as older drivers allocate a full client for any type.
-    if (r == KERN_SUCCESS) {
-        constexpr uint32_t kFenceClient = 0x484b4657;  // BoardGPU.cpp, "HKFW"
-        MsmParam p{};
-        p.pipe = kPipe3D;
-        p.param = kFenceClient;
-        size_t returned = sizeof(p);
-        io_connect_t port = 0;
-        if (IOConnectCallStructMethod(c, kGetParam, &p, sizeof(p), &p, &returned) == KERN_SUCCESS &&
-            returned == sizeof(p) && p.value == kFenceClient &&
-            IOServiceOpen(s, mach_task_self(), kFenceClient, &port) == KERN_SUCCESS) {
-            waiter = port;
-        }
-    }
-#endif
     IOObjectRelease(s);
     if (r != KERN_SUCCESS) {
         *why = "HakiosGPU would not open: error " + std::to_string(r);
         return nullptr;
     }
-    return std::unique_ptr<Transport>(new KernelGpu(c, waiter));
+    return std::unique_ptr<Transport>(new KernelGpu(c));
 }
 
 }  // namespace arcturus::engine
