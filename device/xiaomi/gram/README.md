@@ -310,10 +310,13 @@ Gram adds the CoreDuet and Knowledge directories from the Darwin builder
 to the Data template. The bootstrap reports whether they already existed.
 
 An optional diagnostic build can also set `GRAM_WATCHDOG_OBSERVE=1`
-with both manual mode and watchdog tracing. IOWatchdog then reports
-userspace observation mode through selector 5. This policy applies
-to **all** monitored services. It does not provide any service replies,
-change the kernel check-in deadline or acknowledge a fatal request.
+with both manual mode and watchdog tracing. While the verified watchdog
+client holds the service, XNU can record the first two SpringBoard
+startup ping timeouts without delivering the termination request.
+The 24B119 daemon did not query selector 5 before taking action. Leave
+that selector and enforcement for every other service unchanged.
+The diagnostic does not provide any service replies, change the kernel
+check-in deadline or acknowledge a fatal request.
 Keep host telemetry active. Leave this option unset when measuring
 normal watchdog enforcement.
 

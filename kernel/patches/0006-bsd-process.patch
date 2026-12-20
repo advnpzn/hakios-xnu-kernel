@@ -1489,17 +1489,43 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
 diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c
-@@ -391,6 +391,9 @@ cansignal(proc_t src, kauth_cred_t uc_src, proc_t dst, int signum)
+@@ -391,6 +391,35 @@ cansignal(proc_t src, kauth_cred_t uc_src, proc_t dst, int signum)
   */
  static TUNABLE(unsigned, sigrestrict_arg, "sigrestrict", 0);
  
 +/* Boot-arg hakios_watchdog_trace=1: keep watchdogd's service termination descriptions for SpringBoard and thermalmonitord in the private loader log. */
 +TUNABLE(unsigned, hakios_watchdog_trace, "hakios_watchdog_trace", 0);
++/* Written only by the watchdog client after checking its executable.
++ * A diagnostic can retain the shell through the two initial ping windows.
++ * Do not change the final escalation or a timeout after startup. */
++uint64_t hakios_watchdog_observer_uid;
++static unsigned hk_observed_launch_timeouts;
++
++static bool
++hk_observe_startup_ping(proc_t sender, proc_t target, os_reason_t reason)
++{
++	uint64_t owner = __atomic_load_n(&hakios_watchdog_observer_uid, __ATOMIC_ACQUIRE);
++	if (!owner || !sender || !reason || !hakios_watchdog_trace || reason->osr_namespace != OS_REASON_WATCHDOG ||
++	    reason->osr_code != 1 || proc_uniqueid(sender) != owner || strcmp(proc_best_name(sender), "watchdogd") ||
++	    strcmp(proc_best_name(target), "SpringBoard")) {
++		return false;
++	}
++	const char *desc = exit_reason_get_string_desc(reason);
++	const char prefix[] = "checkin with service: SpringBoard (";
++	if (!desc || strncmp(desc, prefix, sizeof(prefix) - 1) ||
++	    !strnstr(desc, "failed to send ping message", EXIT_REASON_USER_DESC_MAX_LEN) ||
++	    !strnstr(desc, "no successful checkins since monitoring enabled by backboardd", EXIT_REASON_USER_DESC_MAX_LEN)) {
++		return false;
++	}
++	unsigned n = __atomic_load_n(&hk_observed_launch_timeouts, __ATOMIC_RELAXED);
++	return n < 2 && __atomic_compare_exchange_n(&hk_observed_launch_timeouts, &n, n + 1, false,
++	           __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++}
 +
  #if XNU_PLATFORM_WatchOS
  static int
  sigrestrictmask(void)
-@@ -1107,6 +1110,14 @@ __pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
+@@ -1107,6 +1136,14 @@ __pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
  	thread_t target_act;
  	int error = 0;
  	int signum = uap->sig;
@@ -1514,7 +1540,7 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
  	struct uthread *uth;
  
  	target_act = (thread_t)port_name_to_thread(uap->thread_port,
-@@ -2064,6 +2075,45 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+@@ -2064,6 +2101,51 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
  	char                    *launchd_exit_reason_desc = NULL;
  	boolean_t               update_thread_policy = FALSE;
  
@@ -1524,7 +1550,9 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 +		char line[200];
 +		proc_t self = current_proc();
 +
-+		snprintf(line, sizeof(line), "exec: SIGKILL to %s[%d] from %s[%d], reason namespace %u code %#llx\n",
++		bool observed = hk_observe_startup_ping(self, p, signal_reason);
++		snprintf(line, sizeof(line), "exec: %s to %s[%d] from %s[%d], reason namespace %u code %#llx\n",
++		    observed ? "observed startup timeout" : "SIGKILL",
 +		    proc_best_name(p), proc_getpid(p), self ? proc_best_name(self) : "?", self ? proc_getpid(self) : -1,
 +		    signal_reason ? signal_reason->osr_namespace : 0, signal_reason ? signal_reason->osr_code : 0ull);
 +		loader_log_line(line);
@@ -1555,12 +1583,16 @@ diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 +				off += n;
 +			}
 +		}
++		if (observed) {
++			os_reason_free(signal_reason);
++			return;
++		}
 +	}
 +
  	if ((u_int)signum >= NSIG || signum == 0) {
  		panic("psignal: bad signal number %d", signum);
  	}
-@@ -3111,6 +3161,14 @@ postsig_locked(int signum)
+@@ -3111,6 +3193,14 @@ postsig_locked(int signum)
  			p->p_sigacts.ps_sig = signum;
  			proc_signalend(p, 1);
  			proc_unlock(p);

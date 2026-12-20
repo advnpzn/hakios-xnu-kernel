@@ -15,7 +15,6 @@ struct hk_watchdog {
 	uint64_t checkins;
 	bool paused;
 	bool expired;
-	bool observe_services;          /* selector 5 only, independent of the timer */
 };
 
 /* The private panic record can contain binary data and line breaks. Keep
@@ -123,7 +122,7 @@ hk_watchdog_method(struct hk_watchdog *wd, const void *owner, uint64_t now,
 		if (scalars != 1 || !scalar || bytes) {
 			return HK_WD_BAD_ARGUMENT;
 		}
-		*scalar = selector == HK_WD_ENABLED ? !wd->paused : wd->observe_services;
+		*scalar = selector == HK_WD_ENABLED && !wd->paused;
 		break;
 	case HK_WD_IOKIT:
 		if (scalars || bytes != 2 || !data) {

@@ -711,7 +711,7 @@ beside the code, so the file named in each heading has the full explanation.
 | --- | --- |
 | `battery` | battery=2 requires PM6150 monitoring during service observation. |
 | `hakios_watchdog` | hakios_watchdog=N publishes IOWatchdog with a timeout of 10..600 awake seconds. |
-| `hakios_watchdog_observe` | hakios_watchdog_observe=1 requests service observation through selector 5 while keeping the timer active. |
+| `hakios_watchdog_observe` | hakios_watchdog_observe=1 records SpringBoard startup ping failures without terminating the shell. |
 | `hakios_watchdog_trace` | hakios_watchdog_trace=1 records real check-ins and a fatal report in the private loader log. |
 | `loader_return_after` | loader_return_after=0 selects manual return under host supervision. |
 | `th_board` | th_board=1 requires board cooling during service observation. |

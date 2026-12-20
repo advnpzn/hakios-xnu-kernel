@@ -23,6 +23,7 @@
 extern "C" void hakios_watchdog_expired(void);
 extern "C" void loader_request_return(const char *banner);
 extern "C" void loader_log_line(const char *line);
+extern "C" uint64_t hakios_watchdog_observer_uid;
 
 class IOWatchdog : public IOService
 {
@@ -34,6 +35,7 @@ class IOWatchdog : public IOService
 	uint32_t             fRejected;
 	bool                 fTrace;
 	bool                 fReportedPolicy;
+	bool                 fObserve;
 	static void fire(thread_call_param_t context, thread_call_param_t arg);
 
 public:
@@ -52,11 +54,11 @@ IOWatchdog::publish(IOService *resources, uint32_t seconds)
 	uint32_t trace = 0, observe = 0, manual = 1, board = 0, cell = 0;
 	/* hakios_watchdog_trace=1 records real check-ins and a fatal report in the private loader log. */
 	fTrace = PE_parse_boot_argn("hakios_watchdog_trace", &trace, sizeof(trace)) && trace == 1;
-	/* hakios_watchdog_observe=1 requests service observation through selector 5 while keeping the timer active.
+	/* hakios_watchdog_observe=1 records SpringBoard startup ping failures without terminating the shell.
 	 * loader_return_after=0 selects manual return under host supervision.
 	 * th_board=1 requires board cooling during service observation.
 	 * battery=2 requires PM6150 monitoring during service observation. */
-	fState.observe_services = fTrace && seconds == 120 &&
+	fObserve = fTrace && seconds == 120 &&
 	    PE_parse_boot_argn("hakios_watchdog_observe", &observe, sizeof(observe)) && observe == 1 &&
 	    PE_parse_boot_argn("loader_return_after", &manual, sizeof(manual)) && !manual &&
 	    PE_parse_boot_argn("th_board", &board, sizeof(board)) && board == 1 &&
@@ -95,13 +97,25 @@ IOWatchdog::free(void)
 bool
 IOWatchdog::claim(IOUserClient *client)
 {
+	/* initWithTask has verified the daemon's executable vnode. Bind
+	 * diagnostic policy to this exact process lifetime, not its name. */
+	uint64_t uid = 0;
+	if (fObserve) {
+		proc_t sender = proc_self();
+		if (sender) {
+			uid = proc_uniqueid(sender);
+			proc_rele(sender);
+		}
+	}
 	IOLockLock(fLock);
 	bool claimed = hk_watchdog_claim(&fState, client, mach_absolute_time());
 	if (claimed) {
+		__atomic_store_n(&hakios_watchdog_observer_uid, uid, __ATOMIC_RELEASE);
 		thread_call_enter_delayed(fTimer, fState.deadline);
 	}
 	IOLockUnlock(fLock);
 	if (claimed) {
+		if (uid) loader_log_line("wd-policy: observing SpringBoard startup ping failures\n");
 		IOLog("IOWatchdog: watchdogd[%d] connected, timer armed\n", proc_selfpid());
 	}
 	return claimed;
@@ -112,6 +126,7 @@ IOWatchdog::drop(IOUserClient *client)
 {
 	IOLockLock(fLock);
 	bool held = fState.owner == client;
+	if (held) __atomic_store_n(&hakios_watchdog_observer_uid, 0, __ATOMIC_RELEASE);
 	hk_watchdog_release(&fState, client);
 	IOLockUnlock(fLock);
 	if (held) {
@@ -209,8 +224,7 @@ IOWatchdog::invoke(IOUserClient *client, uint32_t selector, IOExternalMethodArgu
 		IOLog("IOWatchdog: rejected selector %u (result %d)\n", selector, (int)result);
 	}
 	if (reportPolicy) {
-		loader_log_line(fState.observe_services ? "wd-policy: selector 5 observe services\n" :
-		    "wd-policy: selector 5 enforce services\n");
+		loader_log_line("wd-policy: selector 5 enforce services\n");
 	}
 	switch (result) {
 	case HK_WD_OK:
