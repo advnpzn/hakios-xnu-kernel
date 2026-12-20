@@ -4094,6 +4094,23 @@ hm_script_constants(const uint8_t *b, size_t size, arcturus_engine_constant *out
 #undef HM_FITS
 }
 
+/* The high words of a uint4 can select an entirely different shader.
+ * Keep scalar values in decimal. For vectors print low to high hex words,
+ * preserving zeros between nonzero components. */
+static void
+hm_describe_constant(NSMutableString *text, const arcturus_engine_constant *c)
+{
+	unsigned words = 3;
+	while (words && !c->more[words - 1]) words--;
+	if (words) {
+		[text appendFormat:@" %u=0x%llx", c->index, (unsigned long long)c->bits];
+		for (unsigned i = 0; i < words; i++)
+			[text appendFormat:@":%llx", (unsigned long long)c->more[i]];
+	} else if (c->bits) {
+		[text appendFormat:@" %u=%llu", c->index, (unsigned long long)c->bits];
+	}
+}
+
 static unsigned
 hm_function_constants(id function, arcturus_engine_constant *out, unsigned max)
 {
@@ -4638,13 +4655,13 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 			NSMutableString *fc = [NSMutableString string];
 
 			for (unsigned i = 0; i < fsCount; i++) {
-				if (fsConstants[i].bits != 0) [fc appendFormat:@" %u=%llu", fsConstants[i].index, (unsigned long long)fsConstants[i].bits];
+				hm_describe_constant(fc, &fsConstants[i]);
 			}
 			/* ...and the vertex function's, which decide what IT is (VFX's custom_mesh_vert writes its position or
 			 * not by them) */
 			[fc appendString:@"; vertex constants not 0:"];
 			for (unsigned i = 0; i < vsCount; i++) {
-				if (vsConstants[i].bits != 0) [fc appendFormat:@" %u=%llu", vsConstants[i].index, (unsigned long long)vsConstants[i].bits];
+				hm_describe_constant(fc, &vsConstants[i]);
 			}
 			hm_dump_refused("vs", vs);
 			hm_dump_refused("fs", fs);

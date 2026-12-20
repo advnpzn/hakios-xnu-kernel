@@ -3252,6 +3252,17 @@ emit_imageblock_fill(struct air_ctx *c, const struct air_value *color)
 }
 
 static bool
+defer_input(struct air_ctx *c, const struct air_md *node, unsigned param)
+{
+   if (!c->deferred_fetches)
+      c->deferred_fetches = rzalloc_array(c->mem_ctx, const struct air_md *, c->num_params);
+   if (c->deferred_fetches[param] || c->params[param])
+      return air_error(c, "interface: duplicate input for parameter %u", param);
+   c->deferred_fetches[param] = node;
+   return true;
+}
+
+static bool
 translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_varying)
 {
    uint64_t param;
@@ -3277,6 +3288,25 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
         md_key(node, "air.primitive_acceleration_structure") >= 0 ||
         md_key(node, "air.intersection_function_table") >= 0 ||
         md_key(node, "air.visible_function_table") >= 0)) {
+      struct air_ptr np = { .class = AIR_PTR_NONE, .pointee = t->elem };
+      c->params[param] = air_val_ptr(c, np);
+      return true;
+   }
+
+   /* RenderBox can declare a visible function table even on a path that
+    * uses no custom function. Only a resolved false predicate removes the
+    * binding. An enabled table still needs real indirect-call support. */
+   if (md_key(node, "air.visible_function_table") >= 0 &&
+       md_key(node, "air.function_constant") >= 0) {
+      const struct air_md *fc = md_key_node(node, "air.function_constant");
+      int g = md_op_global(c->m, fc, 0);
+      if (g < 0 || t->kind != AIR_TYPE_POINTER)
+         return air_error(c, "interface: invalid conditional visible function table");
+      if (!c->global_plan)
+         return defer_input(c, node, param);
+      const struct air_global_plan *pred = folded_global(c, g);
+      if (!pred || pred->bits)
+         return air_error(c, "interface: %s visible function table", pred ? "active" : "unresolved");
       struct air_ptr np = { .class = AIR_PTR_NONE, .pointee = t->elem };
       c->params[param] = air_val_ptr(c, np);
       return true;
@@ -3535,14 +3565,8 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
        * order is here so that one would cost nothing rather than a flush.
        */
       bool enabled = md_key(node, "air.arg_unused") < 0;
-      if (enabled && !c->global_plan && render_target_needs_init(node)) {
-         if (!c->deferred_fetches)
-            c->deferred_fetches = rzalloc_array(c->mem_ctx, const struct air_md *, c->num_params);
-         if (c->deferred_fetches[param] || c->params[param])
-            return air_error(c, "interface: duplicate input for parameter %u", (unsigned)param);
-         c->deferred_fetches[param] = node;
-         return true;
-      }
+      if (enabled && !c->global_plan && render_target_needs_init(node))
+         return defer_input(c, node, param);
       uint64_t n = 0;
       if (enabled && !resolve_render_target(c, node, rt_in, "input", &n, &enabled))
          return false;
@@ -6161,8 +6185,27 @@ translate_callee(struct air_ctx *c, const struct air_function *f,
             ok = false;
             break;
          }
-         for (unsigned k = 0; k < need; k++)
-            lv[k] = nir_load_param(&c->b, pidx++);
+         /* RenderBox passes shader flags through several helpers as {i32}.
+          * An argument lowered to load_param is opaque until NIR inlining,
+          * too late to prune a call to an unlinked visible function. Only a
+          * helper already private to this call site may use the caller's
+          * constant. Rebuild its value locally and keep the NIR parameter
+          * count unchanged. */
+         struct air_val *arg = specialised && argv ? argv[i] : NULL;
+         if (at->kind == AIR_TYPE_STRUCT && at->num_members == 1 &&
+             at->members[0]->kind == AIR_TYPE_INT && at->members[0]->bits == 32 &&
+             arg && arg->kind == AIR_VAL_AGG && arg->num_elems == 1 &&
+             arg->elems[0] && arg->elems[0]->kind == AIR_VAL_SSA &&
+             arg->elems[0]->def && arg->elems[0]->def->bit_size == 32 &&
+             arg->elems[0]->def->num_components == 1 &&
+             nir_src_is_const(nir_src_for_ssa(arg->elems[0]->def))) {
+            uint64_t word = nir_src_as_uint(nir_src_for_ssa(arg->elems[0]->def));
+            lv[0] = nir_imm_intN_t(&c->b, word, 32);
+            pidx++;
+         } else {
+            for (unsigned k = 0; k < need; k++)
+               lv[k] = nir_load_param(&c->b, pidx++);
+         }
          struct air_val *v = val_from_leaves(c, at, lv, &taken);
          if (!v) {
             ok = false;

@@ -275,7 +275,7 @@ struct air_ctx {
    /* what the entry point's parameters are */
    unsigned num_params;
    struct air_val **params;
-   /* Framebuffer reads whose slot or presence depends on air.static_init. */
+   /* Framebuffer reads and conditional function tables awaiting air.static_init. */
    const struct air_md **deferred_fetches;
 
    /* the argument buffers the entry point declares, in the order its input

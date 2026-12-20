@@ -1603,6 +1603,38 @@ TEST(a_stage_that_calls_a_function_it_only_declares_compiles_with_it_linked) {
     }
 }
 
+// Two call sites pass {i32} through pointer-specialised helpers. The
+// first always skips the visible function. The second depends on FC0.y.
+TEST(a_conditional_visible_call_uses_the_flags_of_this_call_site) {
+    if (!hasCompiler()) return;
+    auto fs = bitcodeOf("linked_flags_fs"), fn = bitcodeOf("linked_fn");
+    CHECK(!fs.empty() && !fn.empty());
+    if (fs.empty() || fn.empty()) return;
+    std::string why;
+    auto compile = [&](uint64_t bits) {
+        why.clear();
+        return compileStage(fs.data(), fs.size(), &why, {{0, bits}});
+    };
+    constexpr uint64_t flag = uint64_t(1) << 30;
+    auto disabled = compile(flag);
+    CHECK(disabled != nullptr);
+    if (!disabled) std::printf("       %s\n", why.c_str());
+    CHECK(compile(flag << 32) == nullptr);
+    CHECK(why.find("links as custom_fn") != std::string::npos);
+    // FC0.z bit 16 selects a dynamic table. An inactive table requires
+    // no binding, an active one cannot be replaced by a null pointer.
+    FunctionConstant table{0, 0};
+    table.more[0] = 1u << 16;
+    why.clear();
+    CHECK(!compileStage(fs.data(), fs.size(), &why, {table}));
+    CHECK(why.find("active visible function table") != std::string::npos);
+    LinkedScope scope({LinkedFunction{"custom_fn", fn}});
+    auto enabled = compile(flag << 32);
+    CHECK(enabled != nullptr);
+    if (!enabled) std::printf("       %s\n", why.c_str());
+    if (disabled && enabled) CHECK(disabled->words != enabled->words);
+}
+
 TEST(a_compiled_stage_comes_back_from_the_cache_and_from_a_seed) {
     if (!hasCompiler()) {
         std::printf("       (no compiler in this build: the cache did not run)\n");

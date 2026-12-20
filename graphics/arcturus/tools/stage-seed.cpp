@@ -31,8 +31,8 @@ T number(std::string_view s, int base) {
     return n;
 }
 
-// A list of index=hex words, in index order. Reject wide vectors instead
-// of silently dropping their high components. '-' means no constants.
+// Each index=low[:more...] value contains one to four 64-bit hex
+// words in increasing bit order. '-' means no constants.
 FunctionConstants parse(std::string_view s) {
     FunctionConstants values;
     if (s == "-") return values;
@@ -42,7 +42,18 @@ FunctionConstants parse(std::string_view s) {
         if (sep == s.npos || values.size() == 64) fail("bad constant list");
         const auto index = number<uint32_t>(entry.substr(0, sep), 10);
         if (index > 65535 || (!values.empty() && index <= values.back().index)) fail("bad constant index");
-        values.push_back({index, number<uint64_t>(entry.substr(sep + 1), 16)});
+        FunctionConstant fc{index, 0};
+        auto words = entry.substr(sep + 1);
+        for (unsigned i = 0;; ++i) {
+            if (i > 3) fail("constant exceeds 256 bits");
+            const auto end = words.find(':');
+            const auto word = number<uint64_t>(words.substr(0, end), 16);
+            if (!i) fc.bits = word;
+            else fc.more[i - 1] = word;
+            if (end == words.npos) break;
+            words.remove_prefix(end + 1);
+        }
+        values.push_back(fc);
         if (s.size() == entry.size()) return values;
         s.remove_prefix(entry.size() + 1);
     }
