@@ -349,7 +349,11 @@ static const char springboard_plist[] =
 	"<key>BKNoWatchdogs</key><true/>\n"
 	"<key>FBLaunchWatchdogScale</key><real>20</real>\n"
 	"<key>SBAutoLockTime</key><integer>-1</integer>\n"
+#ifndef CONSOLE_GRAM_DISPLAY
+	/* Gram supplies live QG telemetry but has no capacity estimator yet.
+	 * Leave percentage display at the OS default on a new Data volume. */
 	"<key>SBShowBatteryPercentage</key><true/>\n"
+#endif
 	"</dict></plist>\n";
 
 static const char frontboard_plist[] =

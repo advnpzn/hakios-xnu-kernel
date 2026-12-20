@@ -762,6 +762,9 @@ Draw timestamps put one greeting text draw above three seconds.
 backboardd imported read-only 32, 112 and 128 KiB buffers successfully.
 The UI reported zero remaining battery while the local gauge supplied
 voltage, current and temperature only. Treat capacity as unknown.
+On new Gram Metal Data volumes the initial preferences leave percentage
+display at the OS default. Existing preferences are preserved. The
+status icon or a low battery alert may still use zero as a fallback.
 
 ### Radio and sensor preflight
 
