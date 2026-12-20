@@ -187,6 +187,7 @@ F:	drivers/board/adreno_space.h
 F:	drivers/board/gen8_regs.h
 F:	drivers/iokit/BoardGPU.cpp
 F:	drivers/iokit/A618Progress.h
+F:	drivers/iokit/GPUWait.h
 F:	drivers/iokit/MiniIOSurface.cpp
 F:	drivers/iokit/MiniIOSurface.h
 F:	drivers/iokit/MiniIOMobileFramebuffer.cpp

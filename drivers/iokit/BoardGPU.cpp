@@ -48,6 +48,7 @@ extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 
 #include "MiniIOSurface.h"
 #include "A618Progress.h"
+#include "GPUWait.h"
 #include <vm/vm_kern_xnu.h>             /* kmem_alloc for the allocation diagnostic (gemNew) */
 extern "C" unsigned int vm_page_free_count, vm_page_wire_count;
 
@@ -256,11 +257,11 @@ gpuRefusalSaid(void)
 #define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
                                                  * "drawn" mark only, not to be pushed out of the cache here (the plugin does) */
 #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
-#define GPU_ASK_AGAIN_US        200             /* while waiting for the core: how long between two looks at how far it is */
 #define GPU_PUSH_AGAIN_MS       16              /* a surface is pushed out of the cache again for a submission this long after the last (4 ms was 8 MB a submission, 2.4 GB/s on the home screen; 100 ms left a writer that does not say so stale for a tenth of a second, black or old blocks that flicker: one frame) */
 
 static IOLock * gGPULock;                       /* around everything that is the GPU's (hakios_gpu_...) */
 static bool gGPUReported;
+static bool gGPUAdaptivePoll;
 extern "C" unsigned hakios_watchdog_trace;
 static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 /*
@@ -285,6 +286,7 @@ static struct {
 	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
 	uint64_t making;                        /* ... and the time it took to make the others */
 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
+	uint64_t polls, backoffs;
 } gGPUStat;
 
 /*
@@ -396,23 +398,38 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 {
 	uint64_t began = mach_absolute_time(), patience;
 	bool trace = milliseconds >= 1000 && hakios_watchdog_trace == 1 && !gGPUReported;
-	uint32_t initial = trace ? hakios_gpu_retired() : 0;
+	uint32_t initial = 0, previous = 0, unchanged = 0;
+	uint32_t backoffs = 0;
 
 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
 	for (uint32_t iter = 0;; iter++) {
-		if (hakios_gpu_done(fence)) {
+		/* Same wrapping comparison as hakios_gpu_done. Use this sample
+		 * for progress as well, without a second cache synchronization. */
+		const uint32_t retired = hakios_gpu_retired();
+		if (!iter) initial = retired;
+		const bool complete = (int32_t)(retired - fence) >= 0;
+		const uint64_t now = mach_absolute_time();
+		if (complete || now - began >= patience || gGPUReported) {
 			if (iter != 0) {
-				gGPUStat.waits++;
-				gGPUStat.waiting += mach_absolute_time() - began;
+				gGPUStat.polls += iter;
+				gGPUStat.backoffs += backoffs;
+				if (complete) {
+					gGPUStat.waits++;
+					gGPUStat.waiting += now - began;
+				}
 			}
-			return true;
+			if (complete) return true;
+			break;
 		}
-		if (mach_absolute_time() - began >= patience || gGPUReported) {
-			break;                  /* (a GPU that has stopped answering is not waited for again) */
-		}
-		const uint32_t askUs = iter < 8 ? 50 : iter < 16 ? 100 : GPU_ASK_AGAIN_US;
+		unchanged = iter && retired == previous ? unchanged + 1 : 0;
+		previous = retired;
+		const uint32_t askUs = gpuPollIntervalUs(iter, unchanged, gGPUAdaptivePoll);
+		backoffs += askUs > 200;
+		uint64_t interval;
+		nanoseconds_to_absolutetime((uint64_t)askUs * NSEC_PER_USEC, &interval);
+		const uint64_t wake = now + gpuPollDelay(interval, now - began, patience);
 		IOLockUnlock(gGPULock);
-		delay_for_interval(askUs, NSEC_PER_USEC);
+		clock_delay_until(wake);
 		IOLockLock(gGPULock);
 	}
 	/*
@@ -627,7 +644,9 @@ HakiosGPUStart(void)
 	IOService * provider = IOService::getPlatform();
 	HakiosGPU * gpu;
 	uint32_t cached = 0;
+	uint64_t chip;
 
+	gGPUAdaptivePoll = hakios_gpu_parameter(3, &chip) && (uint32_t)chip == 0x06010800;
 	gGPUCached = PE_parse_boot_argn("gpu_cached", &cached, sizeof(cached)) && cached != 0;
 	(void)PE_parse_boot_argn("gpu_fair_ms", &gGPUFairMs, sizeof(gGPUFairMs));
 	hakios_cputop_start();                         /* (boot-arg cputop=S: who the CPUs work for; bsd/dev/board/cputop.c) */
@@ -2438,6 +2457,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		uint64_t making;
 
 		absolutetime_to_nanoseconds(gGPUStat.making, &making);
+		if (a618ProgressEnabled(&gA618Progress)) {
+			hakios_tl("a618-poll: retries %llu backed_off %llu waits %u waited_us %llu\n",
+			    gGPUStat.polls, gGPUStat.backoffs, gGPUStat.waits, waiting / NSEC_PER_USEC);
+		}
 		IOLog("HakiosGPU: buffers: %u made in %llu us each, %u kept ones given again (%llu MB kept)\n", gGPUStat.made,
 		    gGPUStat.made ? making / NSEC_PER_USEC / gGPUStat.made : 0, gGPUStat.given_again, fKeptBytes >> 20);
 		IOLog("HakiosGPU: %u submissions in %llu ms: %u command buffers and %u buffers named, %llu KB out of the cache "

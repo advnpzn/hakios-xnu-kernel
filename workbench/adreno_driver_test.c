@@ -225,6 +225,7 @@ in_memory(const void *table)
 #include "board/board.c"
 #include "board/adreno.c"
 #include "../drivers/iokit/A618Progress.h"
+#include "../drivers/iokit/GPUWait.h"
 #undef get
 #undef set
 
@@ -594,6 +595,20 @@ consume(vm_offset_t address, uint32_t cursor)
 static void
 display_progress(void)
 {
+	for (unsigned i = 0; i < 1024; ++i) {
+		unsigned cadence = i < 8 ? 50 : i < 16 ? 100 : 200;
+		CHECK(gpuPollIntervalUs(i, i, false) == cadence, "legacy poll %u", i);
+		CHECK(gpuPollIntervalUs(i, 0, true) == cadence, "progress resets backoff %u", i);
+		CHECK(gpuPollIntervalUs(i, i, true) == (i < 96 ? cadence : i < 256 ? 500 : 1000),
+		    "unchanged fence poll %u", i);
+	}
+	CHECK(gpuPollDelay(1000, 137, 142) == 5 && !gpuPollDelay(1000, 142, 142) &&
+	    !gpuPollDelay(1000, 143, 142), "no wait past original timeout");
+	unsigned retries = 0;
+	for (uint64_t t = 0; t < 500000; retries++) {
+		t += gpuPollDelay(gpuPollIntervalUs(retries, retries, true), t, 500000);
+		CHECK(t <= 500000 && retries < 700, "bounded half-second stall");
+	}
 	struct A618Progress progress = { 0 };
 	unsigned attempts = 0;
 	struct A618SwapTrace trace = a618ProgressOffer(&progress, &attempts, 1234);
