@@ -261,6 +261,7 @@ gpuRefusalSaid(void)
 
 static IOLock * gGPULock;                       /* around everything that is the GPU's (hakios_gpu_...) */
 static bool gGPUReported;
+extern "C" unsigned hakios_watchdog_trace;
 static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 /*
  * boot-arg gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's
@@ -394,6 +395,8 @@ static bool
 gpuWait(uint32_t fence, uint64_t milliseconds)
 {
 	uint64_t began = mach_absolute_time(), patience;
+	bool trace = milliseconds >= 1000 && hakios_watchdog_trace == 1 && !gGPUReported;
+	uint32_t initial = trace ? hakios_gpu_retired() : 0;
 
 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
 	for (uint32_t iter = 0;; iter++) {
@@ -421,6 +424,10 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 	 * wait has failed, and says so: the submission did not finish.
 	 */
 	if (milliseconds >= 1000 && !gGPUReported) {
+		if (trace) {
+			hakios_tl("gpu-wait: timeout %llu ms wanted %u retired %u -> %u submitted %u\n",
+			    milliseconds, fence, initial, hakios_gpu_retired(), hakios_gpu_last());
+		}
 		gpuStopped("no answer");
 	}
 	return false;
@@ -556,7 +563,6 @@ static void spareStart(void);
 /* The supervised Gram trace. No timer on other GPUs or ordinary boots.
  * Sample outside submission, and never delay the ring or a shutdown to
  * log a line. Queue fence 1 is the driver's completed startup probe. */
-extern "C" unsigned hakios_watchdog_trace;
 extern A618Progress gA618Progress;
 static thread_call_t gProgressCall;
 static unsigned gProgressSeconds = 60;
@@ -2228,6 +2234,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		(void)gpuWait(fLastFence, gGPUFairMs);
 		gGPUFairWaits++;
 		gGPUFairWaited += mach_absolute_time() - waited;
+	}
+	/* The display and fairness waits above can release gGPULock. A
+	 * timeout on another thread may have stopped the device while
+	 * this submission was waiting. A failed recovery leaves existing
+	 * buffers pinned. Do not feed the ring again in this state. */
+	if (gGPUReported) {
+		request->fence = 0;
+		IOLockUnlock(gGPULock);
+		ret = kIOReturnNotReady;
+		goto out;
 	}
 	/*
 	 * The GPU reads memory and writes memory. What this processor's cache holds of an IOSurface
