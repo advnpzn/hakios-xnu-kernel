@@ -34,6 +34,65 @@ typedef struct efi_block_io {
 static uint8_t block_buffer[4096], system_block[4096], layout_block[4096], data_block[4096];
 #include "src/storage_layout.h"
 
+/* Exercise the real upload loop with small transfers. Each poll consumes
+ * the UFS scratch buffer and must follow exactly one completed transfer. */
+#define USB_CHUNK 16u
+static uint64_t host_last_cmd;
+static int block_enabled;
+static unsigned transfers, polls, failed_at, copied;
+static uint8_t uploaded[64];
+#define READ_SYSREG(reg) transfers
+
+static int64_t
+usb_tx(const uint8_t *data, uint64_t n)
+{
+	if (++transfers == failed_at) return -1;
+	if (n > USB_CHUNK || n > sizeof(uploaded) - copied) return -1;
+	memcpy(uploaded + copied, data, n);
+	copied += (unsigned)n;
+	return (int64_t)n;
+}
+
+static void
+block_poll(void)
+{
+	if (++polls != transfers || host_last_cmd != transfers) polls = 100;
+	memset(block_buffer, 0, sizeof(block_buffer));
+}
+
+#include "src/upload.h"
+#undef READ_SYSREG
+#undef USB_CHUNK
+
+static int
+upload_test(void)
+{
+	uint8_t source[49];
+	for (unsigned i = 0; i < sizeof(source); i++) source[i] = (uint8_t)(i + 1);
+	for (unsigned n = 0; n <= sizeof(source); n++) {
+		for (unsigned mode = 0; mode < 4; mode++) {
+			int live = mode != 1;
+			block_enabled = mode != 2;
+			memcpy(block_buffer, source, n);
+			const uint8_t *data = mode == 3 ? block_buffer : source;
+			transfers = polls = copied = 0;
+			host_last_cmd = 0;
+			EXPECT(fb_upload_chunks(data, n, live));
+			EXPECT(copied == n && !memcmp(uploaded, source, n));
+			EXPECT(host_last_cmd == transfers && transfers == (n + 15) / 16);
+			EXPECT(polls == (mode == 0 && transfers ? transfers - 1 : 0));
+		}
+	}
+	for (failed_at = 1; failed_at <= 4; failed_at++) {
+		transfers = polls = copied = 0;
+		host_last_cmd = 0;
+		EXPECT(!fb_upload_chunks(source, sizeof(source), 1));
+		EXPECT(transfers == failed_at && polls == failed_at - 1 && host_last_cmd == polls);
+		EXPECT(copied == polls * 16 && !memcmp(uploaded, source, copied));
+	}
+	return 0;
+}
+
 static int
 read_block(efi_block_io *bio, uint32_t id, uint64_t block, uint64_t size, void *out)
 {
@@ -68,9 +127,10 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		puts("arguments layout crc32");
+		puts("arguments layout crc32 upload");
 		return 0;
 	}
+	if (str_eq(argv[1], "upload")) return upload_test();
 	if (str_eq(argv[1], "cmdline") && argc == 3) {
 		return ram_storage_args(argv[2]) ? 0 : 1;
 	}

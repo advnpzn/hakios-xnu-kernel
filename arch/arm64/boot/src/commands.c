@@ -1,4 +1,6 @@
 /* Part of the loader (included by loader.c, not compiled alone): the commands taken over USB. */
+#include "upload.h"
+
 static void
 fb_command(char *cmd)
 {
@@ -303,17 +305,8 @@ fb_command(char *cmd)
 				fb_reply("FAIL", "short download");
 			}
 		} else if (starts_with(cmd, "upload")) {
-			uint64_t sent = 0;
 			fb_reply_data(staged_len);
-			while (sent < staged_len) {
-				uint64_t chunk = staged_len - sent > USB_CHUNK ? USB_CHUNK : staged_len - sent;
-				if (usb_tx((const uint8_t *)staged_data + sent, chunk) < 0) {
-					break;
-				}
-				sent += chunk;
-				host_last_cmd = READ_SYSREG(CNTVCT_EL0);
-			}
-			if (sent == staged_len) {
+			if (fb_upload_chunks((const uint8_t *)staged_data, staged_len, busy)) {
 				fb_reply("OKAY", "");
 			} else {
 				fb_reply("FAIL", "upload cut short");

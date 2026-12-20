@@ -444,6 +444,14 @@ flushes, readback and both checksums. These are measurements of the
 installed storage stack. The flash's theoretical bandwidth needs a separate
 link and device measurement.
 
+During a live Data-volume boot the loader checks for one pending UFS
+request between completed 1 MiB USB upload chunks. This keeps a log or
+screen capture from monopolizing the storage service for the whole upload.
+It leaves write verification and both APFS flushes in place. Compare
+`usb_pickup_us` and `max_pickup_us` with the same capture interval.
+`usb_pickup_us` counts pickup time for requests posted while the loader
+was processing USB. It cannot attribute that entire time to USB.
+
 At shutdown `ufs-mailbox` divides each matched request into pickup,
 firmware service and completion observation. `ufs-observe` splits the
 last interval by polling mode and whether a context switch occurred
