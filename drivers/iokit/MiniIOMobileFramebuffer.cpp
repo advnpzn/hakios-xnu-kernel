@@ -529,6 +529,8 @@ public:
 	uint8_t         fSwap[SWAP_QUEUE][SWAP_SIZE];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
 	uint32_t        fSwapFresh[SWAP_QUEUE];         /* ... and the layers each one gave anew (its own SWAP_LAYERS_SET) */
+	A618SwapTrace   fSwapTrace[SWAP_QUEUE];
+	unsigned        fTraceAttempts;
 	/*
 	 * The layers as they stand. A swap gives the layers it sets and takes away those it clears; the others stay as the
 	 * swap before left them -- the window server hands an app's Metal layer (Maps: VectorKit's drawable) to the display
@@ -626,7 +628,7 @@ public:
 	void publishModes(void);
 	MiniIOSurface * defaultSurface(void);
 	void present(const uint8_t * swap);
-	void show(const uint8_t * swap, MiniIOSurface ** surfaces);
+	void show(const uint8_t * swap, MiniIOSurface ** surfaces, const A618SwapTrace &trace);
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
 	void reportFrameTimes(void);
@@ -2151,6 +2153,10 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	if (cx1 <= cx0 || cy1 <= cy0) {
 		return;
 	}
+	/* Native-size rows are copied or alpha-composited directly. Neither
+	 * path reads the scaling tables or needs interpolation scratch space. */
+	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
+	filter = filter && !job.unscaled;
 	/* (blending, a row of the picture mixed from two: room for it, for every one who draws rows) */
 	if (filter && fBlendRowSize < (uint32_t) sw) {
 		if (fBlendRow != NULL) {
@@ -2176,7 +2182,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	}
 	filter = filter && fBlendRow != NULL;
 	/* which pixel of a source row each pixel of a panel row takes: worked out once, not 2.6 million times */
-	for (int32_t x = cx0; x < cx1; x++) {
+	for (int32_t x = cx0; !job.unscaled && x < cx1; x++) {
 		if (filter) {
 			int64_t at = sample_at(x - px0, sw, px1 - px0);
 
@@ -2201,7 +2207,6 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	job.cy0 = cy0;
 	job.cy1 = cy1;
 	job.filter = filter;
-	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
 	job.target = fComposing ? 0 : fScanTarget;      /* (into RAM: no readout to keep pace with until the copy) */
 	job.over = fOver;
 	if (fThreads <= 1 || fDiff || fHelpersStarted + 1 < fThreads) {
@@ -2277,6 +2282,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		hakios_tl("tl: s %u at %llu\n", swapWord(swap, SWAP_ID), micros(now));
 	}
 	IOLockLock(fSwapLock);
+	A618SwapTrace trace = a618ProgressOffer(&gA618Progress, &fTraceAttempts, now);
 	fStatSwapsLate += fSwapTime != 0 && now - fSwapTime > period && now - fSwapTime < pause;
 	fReportLate += fSwapTime != 0 && now - fSwapTime > period && now - fSwapTime < pause;
 	fSwapTime = now;
@@ -2287,6 +2293,10 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 			fStatLost++;                    /* (the GPU has stopped answering: the frame before is waiting for it) */
 			fReportLost++;
 			IOLockUnlock(fSwapLock);
+			if (trace.attempt) {
+				hakios_tl("a618-swap: attempt %u id %u status queue_timeout offer_us %llu end_us %llu\n",
+				    trace.attempt, swapWord(swap, SWAP_ID), micros(now), micros(mach_absolute_time()));
+			}
 			return;
 		}
 	}
@@ -2328,6 +2338,8 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 
 		fSwapSurfaces[slot][layer] = sid != 0 ? MiniIOSurfaceCopy(sid) : NULL;
 	}
+	if (trace.attempt) trace.queued = mach_absolute_time();
+	fSwapTrace[slot] = trace;
 	fSwapsWaiting++;
 	IOLockWakeup(fSwapLock, fSwap, true);
 	IOLockUnlock(fSwapLock);
@@ -2354,12 +2366,13 @@ IOMobileFramebuffer::presenter(void)
 		memcpy(swap, fSwap[fSwapFirst], SWAP_SIZE);
 		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
 		fShowFresh = fSwapFresh[fSwapFirst];
+		const A618SwapTrace trace = fSwapTrace[fSwapFirst];
 		IOLockUnlock(fSwapLock);
 		if (!bound) {
 			bound = true;           /* (at the first frame: every core is up by then) */
 			bindDrawer(0, "the presenter");
 		}
-		show(swap, surfaces);
+		show(swap, surfaces, trace);
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			if (surfaces[layer] != NULL) {
 				MiniIOSurfaceDrop(surfaces[layer]);
@@ -2371,11 +2384,12 @@ IOMobileFramebuffer::presenter(void)
 
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
 void
-IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
+IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const A618SwapTrace &trace)
 {
 	hakios_cpufreq_hint();                  /* (a frame: the interface moves -- board/cpufreq.c GOV_HINT_MS) */
 	uint32_t set = swapWord(swap, SWAP_LAYERS_SET);
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
+	const uint64_t picked = began;
 	uint32_t layers = 0;
 	MiniIOSurface * recorded = NULL;
 	bool report;
@@ -2425,6 +2439,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		++fBootAttempts;
 		if (gFBBootWait > SWAP_GPU_MS) extra = MIN(gFBBootWait, 2000u) - SWAP_GPU_MS;
 	}
+	const uint64_t fenceStart = trace.attempt ? mach_absolute_time() : 0;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		if (!surfaces[layer]) continue;
 		uint32_t waited = SWAP_GPU_MS;
@@ -2453,6 +2468,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			fReportLost++;
 			IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
 			IOLockUnlock(fSwapLock);
+			if (trace.attempt) {
+				hakios_tl("a618-swap: attempt %u id %u status gpu_timeout layer %u offer_us %llu queued_us %llu "
+				    "picked_us %llu fence_us %llu end_us %llu\n", trace.attempt, swapWord(swap, SWAP_ID),
+				    layer, micros(trace.offered), micros(trace.queued), micros(picked), micros(fenceStart),
+				    micros(mach_absolute_time()));
+			}
 			return;
 		}
 	}
@@ -2863,6 +2884,24 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fStatSince = 0;
 	}
 	IOLockUnlock(fLock);
+	/* The presenter still holds these sources. Read only their immutable
+	 * geometry and the copied request, after releasing both driver locks. */
+	if (trace.attempt) {
+		hakios_tl("a618-swap: attempt %u id %u status done offer_us %llu queued_us %llu picked_us %llu "
+		    "fence_us %llu ready_us %llu draw_us %llu composed_us %llu end_us %llu direct %u\n",
+		    trace.attempt, swapWord(swap, SWAP_ID), micros(trace.offered), micros(trace.queued), micros(picked),
+		    micros(fenceStart), micros(ready), micros(shown), micros(composed), micros(drawn), scanned != NULL ? 1u : 0u);
+		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+			const uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
+			if (!sid) continue;
+			const MiniIOSurface *s = surfaces[layer];
+			hakios_tl("a618-layer: attempt %u layer %u sid %u size %ux%u src %dx%d dst %dx%d fresh %u\n",
+			    trace.attempt, layer, sid, s ? s->info.width : 0, s ? s->info.height : 0,
+			    (int32_t)swapWord(swap, SWAP_SOURCE(layer) + 8), (int32_t)swapWord(swap, SWAP_SOURCE(layer) + 12),
+			    (int32_t)swapWord(swap, SWAP_DEST(layer) + 8), (int32_t)swapWord(swap, SWAP_DEST(layer) + 12),
+			    (fShowFresh >> layer) & 1u);
+		}
+	}
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

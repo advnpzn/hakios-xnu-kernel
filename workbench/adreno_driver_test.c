@@ -595,9 +595,21 @@ static void
 display_progress(void)
 {
 	struct A618Progress progress = { 0 };
+	unsigned attempts = 0;
+	struct A618SwapTrace trace = a618ProgressOffer(&progress, &attempts, 1234);
+	CHECK(!attempts && !trace.attempt && !trace.offered && !trace.queued, "no trace before startup");
 	a618ProgressSwap(&progress);
 	CHECK(!a618ProgressVSync(&progress, 60) && !progress.callbacks && !progress.swaps, "off by default");
 	progress.started = 19000000333ull;
+	for (unsigned i = 1; i <= 64; ++i) {
+		trace = a618ProgressOffer(&progress, &attempts, progress.started + i);
+		CHECK(trace.attempt == i && trace.offered == progress.started + i && !trace.queued,
+		    "timestamp for swap attempt %u", i);
+	}
+	trace = a618ProgressOffer(&progress, &attempts, progress.started + 65);
+	CHECK(attempts == 64 && !trace.attempt && !trace.offered && !trace.queued,
+	    "attempt budget applies even to dropped frames");
+	CHECK(!progress.swaps && !progress.callbacks, "an offer does not count as a swap or a callback");
 	for (unsigned i = 60; i <= 100; i += 20) {
 		CHECK(a618ProgressDeadline(progress.started, i) == progress.started + (uint64_t)i * NSEC_PER_SEC,
 		    "absolute deadline at %u seconds", i);

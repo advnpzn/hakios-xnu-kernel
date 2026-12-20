@@ -189,6 +189,18 @@ def boot_line(board, stage='first'):
             'GRAM_SB_IPC=1 requires supervised SpringBoard watchdog tracing')
     if ipc == '1':
         args['sb_ipc'] = 'sb_ipc=1'
+    profile_ui = os.environ.get('GRAM_UI_PROFILE', '0')
+    require(profile_ui in ('0', '1', 'backboardd') and (profile_ui == '0' or trace == '1'),
+            'GRAM_UI_PROFILE requires supervised watchdog tracing and a supported UI target')
+    if profile_ui == '1':
+        require(os.environ.get('GRAM_USTACKS') == 'SpringBoard',
+                'GRAM_UI_PROFILE=1 requires SpringBoard main-thread samples')
+        args.update(prof='hakios_prof=SpringBoard', prof_main='hakios_prof_main=1',
+                    prof_secs='hakios_prof_secs=10')
+    elif profile_ui == 'backboardd':
+        # The compositor runs on worker threads. Leave the independent stack
+        # and slow IPC samples on SpringBoard if they were requested.
+        args.update(prof='hakios_prof=backboardd', prof_secs='hakios_prof_secs=10')
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
         unit_file = os.environ.get('GRAM_UNIT_FILE')
@@ -222,13 +234,6 @@ def boot_line(board, stage='first'):
             args['metal_fps'] = 'metal_fps=draws,mainpass'
             args['bl_trace'] = 'bl_trace=1'
         sample = os.environ.get('GRAM_USTACKS', '')
-        profile_ui = os.environ.get('GRAM_UI_PROFILE', '0')
-        require(profile_ui in ('0', '1') and (profile_ui == '0' or
-                (trace == '1' and manual_boot(stage) and sample == 'SpringBoard')),
-                'GRAM_UI_PROFILE=1 requires supervised SpringBoard watchdog tracing')
-        if profile_ui == '1':
-            args.update(prof='hakios_prof=SpringBoard', prof_main='hakios_prof_main=1',
-                        prof_secs='hakios_prof_secs=10')
         if sample:
             names = sample.split(',')
             require(len(sample) < 32 and len(names) == len(set(names)) and

@@ -226,6 +226,31 @@ class Gram(unittest.TestCase):
                     with patch.dict(os.environ, GRAM_SYSTRACE=invalid), self.assertRaises(ValueError):
                         build.boot_line(self.board, 'darwin_metal')
 
+    def test_backboardd_profile_keeps_springboard_sampling_independent(self):
+        stage = 'darwin_metal'
+        with patch.dict(os.environ, GRAM_MANUAL_BOOT='1', GRAM_WATCHDOG_TRACE='1', GRAM_UI_PROFILE='backboardd'):
+            for samples in ({}, dict(GRAM_USTACKS='SpringBoard', GRAM_SB_IPC='1')):
+                with patch.dict(os.environ, **samples):
+                    args = build.boot_line(self.board, stage).split()
+                    self.assertEqual([arg for arg in args if arg.startswith('hakios_prof')],
+                                     ['hakios_prof=backboardd', 'hakios_prof_secs=10'])
+                    self.assertTrue({'loader_return_after=0', 'hakios_watchdog=120', 'hakios_watchdog_trace=1',
+                                     'th_board=1', 'battery=2', 'thermal=1', 'systrace=0'} <= set(args))
+                    self.assertNotIn('hakios_watchdog_observe=1', args)
+                    self.assertNotIn('hakios_pmu=', ' '.join(args))
+                    if samples:
+                        self.assertTrue({'ustacks=SpringBoard', 'ustacks_threads=1', 'ustacks_ms=2000',
+                                         'sb_ipc=1', 'cputop=20'} <= set(args))
+                    else:
+                        self.assertNotIn('ustacks=', ' '.join(args))
+                    self.assertLess(len(' '.join(args)) + 90, 1024)
+            for invalid in (dict(GRAM_MANUAL_BOOT='0'), dict(GRAM_WATCHDOG_TRACE='0'),
+                            dict(GRAM_UI_PROFILE='all'), dict(GRAM_UI_PROFILE='backboardd thermal=0')):
+                with patch.dict(os.environ, **invalid), self.assertRaises(ValueError):
+                    build.boot_line(self.board, stage)
+            with self.assertRaises(ValueError):
+                build.boot_line(self.board, 'darwin')
+
     def test_sb_ipc_requires_supervised_main_thread_samples(self):
         with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1', GRAM_MANUAL_BOOT='1', GRAM_USTACKS='SpringBoard'):
             self.assertNotIn('sb_ipc=', build.boot_line(self.board, 'darwin_metal'))

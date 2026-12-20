@@ -278,6 +278,19 @@ requests the type 5 notification, this can stay at zero during normal
 swaps. A software timer or a timer aligned to observed readouts measures
 neither notification delivery nor physical panel refresh interrupts.
 
+The same trace records the first 64 framebuffer requests as `a618-swap`,
+including `queue_timeout` or `gpu_timeout` drops. All times are absolute
+Mach microseconds. Compare consecutive `offer_us` values for gaps in
+requests. For each completed swap, `queued_us` marks admission and
+`picked_us` starts presenter work. The presenter checks for a newer
+submission before `fence_us`, then waits for GPU completion until
+`ready_us`. After optional pacing, `draw_us` starts display preparation,
+`composed_us` ends composition, and `end_us` follows copy or flip submission
+and slot release. These timestamps do not measure physical scanout.
+For each referenced layer, match `a618-layer` by `attempt` to see its
+surface ID and size (0x0 if missing), requested source and destination
+sizes, and whether this swap supplied the layer afresh.
+
 The seconds on `cputop` are the configured sampling delay. Check
 `cputop-window` for elapsed time between completed process scans and
 the latest scan duration. When a scan takes several seconds, processes
@@ -298,6 +311,19 @@ second and 96 per boot. The normal Mach path is unchanged.
 Add `GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
 `dprof` records, image addresses and symbols belong in the private log.
 The `cputop-arch` count is cumulative across the whole system.
+
+For a compositor CPU profile, use `GRAM_UI_PROFILE=backboardd` with
+`GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1` on `darwin_metal`. The
+profiler samples all running threads of backboardd, including workers.
+Keep `GRAM_USTACKS=SpringBoard GRAM_SB_IPC=1` to correlate its work
+with the shell's waits. Neither syscall tracing nor a change to watchdog
+policy is required.
+
+Each private `dprof` report covers about ten seconds of sampling.
+Count `u` and `k` as user and kernel instruction samples. Use `l` and
+`c` as caller clues only. A blocked thread does not contribute CPU
+samples. Compare reports with `cputop-window`, framebuffer drops and
+frame timings. Check performance again with the profiler off.
 
 Give a phone with persistent Data a stable unit identity. Run
 `python3 tools/identity.py gram >/dev/null` once, then export
