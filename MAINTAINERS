@@ -321,6 +321,8 @@ F:	drivers/board/ssc.c
 F:	drivers/board/fastrpc.c
 F:	drivers/board/fastrpc_route.h
 F:	include/board/motion.h
+F:	userland/userland/src/hid_ssc_axes.h
+T:	workbench/ssc_test.c
 T:	workbench/imu_driver_test.c
 T:	workbench/orientation_test.c
 T:	workbench/sensor_axes_test.c

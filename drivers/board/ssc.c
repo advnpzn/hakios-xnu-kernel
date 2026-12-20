@@ -180,7 +180,9 @@ milli(uint32_t bits)
 	uint64_t mantissa = (bits & 0x7fffff) | 0x800000;
 	long long value;
 
-	if (((bits >> 23) & 0xff) == 0) {
+	/* Below 2^-10 the integer millivalue always truncates to zero.
+	 * Handle it before a tiny normal value can shift by 64 or more. */
+	if (exponent < -10) {
 		return 0;
 	}
 	if (exponent > 30) {
@@ -643,7 +645,11 @@ sample_event(unsigned s, uint64_t hub_time, const uint8_t *data, size_t length)
 	int32_t accuracy = -1;
 	uint32_t count;
 
-	while (pr_field(&r, &field, &wire, &value, &bytes, &n)) {
+	while (r.at < r.end) {
+		if (!pr_field(&r, &field, &wire, &value, &bytes, &n) || (field == 1 && wire == 2 && n % 4)) {
+			ssc.bad++;
+			return;
+		}
 		if (field == 1 && wire == 5 && k < 3) {
 			v[k++] = (uint32_t)value;
 		} else if (field == 1 && wire == 2) {
@@ -652,6 +658,14 @@ sample_event(unsigned s, uint64_t hub_time, const uint8_t *data, size_t length)
 			}
 		} else if (field == 2 && wire == 0) {
 			accuracy = (int32_t)value;
+		}
+	}
+	/* SSC has already applied the board's mounting. Reject a whole
+	 * sample on NaN or infinity, leaving the last good axes together. */
+	for (unsigned i = 0; i < k; i++) {
+		if ((v[i] & 0x7f800000u) == 0x7f800000u) {
+			ssc.bad++;
+			return;
 		}
 	}
 	if (s == HAKIOS_MOTION_PROXIMITY && k >= 2) {

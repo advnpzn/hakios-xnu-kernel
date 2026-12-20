@@ -57,7 +57,8 @@ struct hakios_motion {
 /*
  * sysctl kern.hakios.motion_ring: the last HAKIOS_MOTION_RING samples of each sensor, every one (the latest alone loses
  * those that come between two reads: a fusion of the gyroscope's and the accelerometer's wants them all, each at its
- * own time). Sample number c of sensor s is in sample[s][c % HAKIOS_MOTION_RING] while count[s] - c < HAKIOS_MOTION_RING.
+ * own time). Sample numbers start at 1. Sample c is in sample[s][(c - 1) % HAKIOS_MOTION_RING] while
+ * count[s] - c < HAKIOS_MOTION_RING.
  */
 #define HAKIOS_MOTION_RING      32
 struct hakios_motion_ring {

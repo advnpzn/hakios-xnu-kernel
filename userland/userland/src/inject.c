@@ -1092,6 +1092,8 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
  * Apple's frame is Android's (x right, y up the screen, z out of it); its acceleration is the opposite of
  * Android's and in g: flat on its back an iPhone reads z = -1 where Android reads +9.8.
  */
+#include "hid_ssc_axes.h"
+
 struct hakios_motion_sample {
 	uint64_t time, hub_time;
 	uint32_t v[3];
@@ -1140,7 +1142,6 @@ extern IOHIDEventRef IOHIDEventCreateProximtyEvent(CFAllocatorRef allocator, uin
 #define PROXIMITY_NEAR                  0x440   /* an object at the top of the display: the receiver's bit (0x40, what an active
 						   detection takes: a call) and the crude one (0x400, what a passive one takes: a pocket) */
 #define ORIENTATION_USAGE_BASE          0x64
-#define STANDARD_GRAVITY                9.80665
 
 static struct {
 	IOHIDServiceClientRef orientation, sensor[3], light, proximity, wake;
@@ -1160,36 +1161,6 @@ static struct {
 	uint32_t changes, sent[3], ticks;
 	int wanted;                     /* what kern.hakios.sensors_wanted was last set to (-1: not yet) */
 } motion = { .wanted = -1, .near = -1 };
-
-static float
-float_of(uint32_t bits)
-{
-	float f;
-
-	memcpy(&f, &bits, sizeof(f));
-	return f;
-}
-
-/*
- * The orientation from the acceleration (Apple's, in g): the axis gravity is most along, held until another is
- * clearly more so -- so that a phone tilted half way does not flap between two.
- */
-static int
-orientation_of(double x, double y, double z, int was)
-{
-	double ax = fabs(x), ay = fabs(y), az = fabs(z);
-
-	if (az > 0.85) {
-		return z < 0 ? 5 : 6;
-	}
-	if (ay > 0.55 && ay > 1.3 * ax) {
-		return y < 0 ? 1 : 2;
-	}
-	if (ax > 0.55 && ax > 1.3 * ay) {
-		return x < 0 ? 3 : 4;
-	}
-	return was;
-}
 
 static void
 send_orientation(int orientation)
@@ -1406,13 +1377,10 @@ motion_tick(void)
 		for (uint32_t c = motion.seen[s] + 1; c <= count && count != motion.seen[s]; c++) {
 			const uint32_t *v = r.sample[s][(c - 1) % MOTION_RING].v;
 			uint64_t time = r.sample[s][(c - 1) % MOTION_RING].time;
-			double x = float_of(v[0]), y = float_of(v[1]), z = float_of(v[2]);
+			double x = ssc_hid_axis(s == 0, v[0]), y = ssc_hid_axis(s == 0, v[1]), z = ssc_hid_axis(s == 0, v[2]);
 			IOHIDEventRef event;
 
 			if (s == 0) {
-				x = -x / STANDARD_GRAVITY;
-				y = -y / STANDARD_GRAVITY;
-				z = -z / STANDARD_GRAVITY;
 				a[0] = x;
 				a[1] = y;
 				a[2] = z;
