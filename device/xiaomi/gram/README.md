@@ -354,6 +354,11 @@ these fields. There is no queue history or message body in these samples.
 Mode 3 adds backboardd main-thread waits. When a sampled wait resolves
 to backboardd, the same pass can also capture its worker stacks.
 These dumps are at least two seconds apart and limited to six per boot.
+In mode 3, each `ustacks-policy` sample records the main thread's
+requested/effective task role and QoS, with the task ceiling and
+scheduler bucket. Compare to `ustacks-cpu` by thread and timestamp.
+Runnable time includes CPU time. Counters update at scheduler events,
+so use several samples with intervening context switches.
 Keep the whole log private.
 If runningboardd ends Setup with code `0x8badf00d`, the same private
 trace captures its termination description. The SpringBoard observation
@@ -828,7 +833,46 @@ compared to 141 before grouping. Workloads varied between boots. To check
 ordering, duplicate writes and error propagation on a host without an
 image, run `bash tools/apfs/build-wtest.sh` and `apfs-work/apfs-wtest io-order`.
 
+#### Checking the display service and Setup
+
+At `44565d92` all six worker snapshots during long UI sends showed
+the same three waits in backboardd. One worker was in
+`EDRGetDefaultMinScalingFactor`, the display thread waited for a mutex
+in `register_libedr_callbacks` and the render server waited in
+`set_next_update`. The first five samples had no pending swap or nearby
+slow GPU fence. The stock job advertises `com.apple.libEDR.Notification`.
+The storage build now starts libEDR for display 1 via the brightness
+client in backboardd, using the same helper as the full Darwin image.
+Do not start the service from both libraries.
+
+These runs used the same installed volumes, Adreno 618 and the diagnostic
+watchdog observation option. Times are approximate seconds since the
+first thermal sample. A successful send only establishes delivery to
+the port. Normal startup enforcement remains unverified on this path.
+
+| Source | First missed ping | First ping queued to SpringBoard's PID | Setup through screen sleep |
+|---|---:|---:|---|
+| `44565d92` | 103.2 | 123.5 | Restarted |
+| `b9418277` with libEDR | 103.2 | 133.3 | Stayed up |
+| `c5ac831d` without stack or draw tracing | 102.2 | 132.4 | Stayed up |
+| `f078c613` with scheduling samples | 102.7 | 132.3 | Stayed up |
+
+An intervening test split GPU mapping and fence waits between connections.
+It reached a timeout with 1,416 submissions and 1,366 retirements. The
+ring advanced later. The split was reverted. The driver now refuses
+new submissions after failed recovery. On the reduced-trace run, the
+driver reported 239 frames in 5.013 s, then four in 7.744 s during
+the greeting. Check the later framebuffer summaries as well as the
+first 64 swap records. Smooth interaction and completion of Setup
+remain unverified.
+
 ### Radio and sensor preflight
+
+At `f078c613` the RAM-only preflight found a valid empty AP/ADSP
+partition. None of the five surveyed SMP2P or GLINK entries was present
+before DSP startup. The modem preflight passed and the loader returned
+to OEM fastboot. This checks the SMEM table boundary on the 16 KiB
+kernel. It cannot establish sensor delivery.
 
 At `3db3c8f9` a separate five-minute combined radio boot completed four
 scans of 38 channel visits each. The configured SSID was absent across
