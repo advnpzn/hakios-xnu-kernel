@@ -1,6 +1,4 @@
 /* Part of the loader (included by loader.c, not compiled alone): the commands taken over USB. */
-#include "upload.h"
-
 static void
 fb_command(char *cmd)
 {

@@ -1,4 +1,4 @@
-/* Upload the staged bytes in fastboot chunks. Run after the DATA reply. */
+/* Part of the loader (included by loader.c, not compiled alone): upload the staged bytes after the DATA reply. */
 #ifndef HAKIOS_LOADER_UPLOAD_H
 #define HAKIOS_LOADER_UPLOAD_H
 
