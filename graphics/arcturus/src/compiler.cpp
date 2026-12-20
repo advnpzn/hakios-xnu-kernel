@@ -1155,6 +1155,38 @@ bool usesSubgroup(nir_shader* nir) {
     return false;
 }
 
+// A sample helper can read the same device constants on every iteration
+// of an inner loop. Limit motion to loads in the header itself. Merely
+// dominating the loop's exit is insufficient when its only break is guarded.
+void hoistLoopHeaderReads(nir_shader* nir) {
+    nir_foreach_function_impl(impl, nir) {
+        bool changed = false;
+        nir_foreach_block(pre, impl) {
+            auto* loop = nir_block_get_following_loop(pre);
+            if (!loop) continue;
+            auto* head = nir_loop_first_block(loop);
+            if (pre->successors[0] != head || pre->successors[1]) continue;
+            nir_foreach_instr_safe(instr, head) {
+                if (instr->type == nir_instr_type_call) break;
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                auto* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_ssbo) {
+                    if (!nir_intrinsic_can_reorder(in)) break;
+                    continue;
+                }
+                if (!nir_src_is_const(in->src[0]) || !nir_src_is_const(in->src[1])) continue;
+                for (unsigned i = 0; i < 2; ++i) {
+                    auto* def = in->src[i].ssa->parent_instr;
+                    if (def->block == head) nir_instr_move(nir_after_block_before_jump(pre), def);
+                }
+                nir_instr_move(nir_after_block_before_jump(pre), instr);
+                changed = true;
+            }
+        }
+        nir_metadata_preserve(impl, changed ? nir_metadata_control_flow : nir_metadata_all);
+    }
+}
+
 // A fragment stage whose device buffers are all input only can read the
 // same glyph record in each inlined helper. Permit CSE to reuse a dominating
 // read at the exact same address. No loads are hoisted out of their guards.
@@ -1169,8 +1201,11 @@ void reuseDeviceLoads(Translation& t) {
         if (r.write || r.ir_write || (r.kind == AIR_RESOURCE_DEVICE_BUFFER && !r.read)) return;
     }
     unsigned loads = 0;
+    bool rolled = false;
     nir_foreach_function_impl(impl, nir) {
         nir_foreach_block(block, impl) {
+            if (const auto* loop = nir_block_get_following_loop(block))
+                rolled |= loop->control == nir_loop_control_dont_unroll;
             nir_foreach_instr(instr, block) {
                 if (instr->type != nir_instr_type_intrinsic) continue;
                 auto* in = nir_instr_as_intrinsic(instr);
@@ -1191,6 +1226,10 @@ void reuseDeviceLoads(Translation& t) {
     nir_copy_prop(nir);
     nir_opt_constant_folding(nir);
     nir_opt_cse(nir);
+    // DONT_UNROLL is set on AIR's four-sample loop. Leave ordinary
+    // fragments alone. Process headers before any nested loops so a read
+    // can move at most one level, into its own loop's preheader.
+    if (rolled) hoistLoopHeaderReads(nir);
     nir_shader_intrinsics_pass(nir, mark, nir_metadata_control_flow, nullptr);
 }
 
