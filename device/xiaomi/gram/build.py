@@ -183,6 +183,12 @@ def boot_line(board, stage='first'):
         args['touch_exit'] = 'touch_exit=0'
     elif first_boot(stage):
         args['loader_return_after'] = 'loader_return_after=900'
+    ipc = os.environ.get('GRAM_SB_IPC', '0')
+    require(ipc in ('0', '1') and (ipc == '0' or
+            (trace == '1' and manual_boot(stage) and os.environ.get('GRAM_USTACKS') == 'SpringBoard')),
+            'GRAM_SB_IPC=1 requires supervised SpringBoard watchdog tracing')
+    if ipc == '1':
+        args['sb_ipc'] = 'sb_ipc=1'
     if stage in DARWIN_STAGES:
         args.pop('-v', None)
         unit_file = os.environ.get('GRAM_UNIT_FILE')

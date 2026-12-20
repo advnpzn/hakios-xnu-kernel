@@ -141,6 +141,18 @@ class Gram(unittest.TestCase):
                     with patch.dict(os.environ, GRAM_SYSTRACE=invalid), self.assertRaises(ValueError):
                         build.boot_line(self.board, 'darwin_metal')
 
+    def test_sb_ipc_requires_supervised_main_thread_samples(self):
+        with patch.dict(os.environ, GRAM_WATCHDOG_TRACE='1', GRAM_MANUAL_BOOT='1', GRAM_USTACKS='SpringBoard'):
+            self.assertNotIn('sb_ipc=', build.boot_line(self.board, 'darwin_metal'))
+            with patch.dict(os.environ, GRAM_SB_IPC='1'):
+                args = set(build.boot_line(self.board, 'darwin_metal').split())
+                self.assertTrue({'sb_ipc=1', 'ustacks_threads=1', 'ustacks=SpringBoard', 'ustacks_ms=2000',
+                                 'hakios_watchdog=120', 'systrace=0'} <= args)
+                for overrides in (dict(GRAM_USTACKS='SpringBoard,backboardd'), dict(GRAM_WATCHDOG_TRACE='0'),
+                                  dict(GRAM_MANUAL_BOOT='0'), dict(GRAM_SB_IPC='2')):
+                    with patch.dict(os.environ, overrides), self.assertRaises(ValueError):
+                        build.boot_line(self.board, 'darwin_metal')
+
     def test_kernel_copy_with_both_configurations_built(self):
         profile = configure.select('darwin_metal')
         obj = self.out / 'BUILD/obj'

@@ -283,6 +283,18 @@ The seconds on `cputop` are the configured sampling delay. Check
 the latest scan duration. When a scan takes several seconds, processes
 may cover substantially different intervals in that report and the next.
 
+Add `GRAM_SB_IPC=1` to that supervised SpringBoard trace for a private
+`sb-ipc` record when the sampled main thread has waited at least 250 ms
+in `mach_msg2_trap`. This covers a combined send and receive on the
+request's reply name or a receive with an explicit sync destination.
+`dest_name` is a numeric name in SpringBoard's namespace. The sample
+resolves its current send right under the port lock. `resolved 0` means
+that lookup failed. `receiver_pid -1` means no user receiver was found.
+A receive-only sample has `id_valid 0`. The trace records no payload or
+kernel address. It skips calls between samples and cannot identify a
+previous owner if the receive right moved. The limit is one record per
+second and 96 per boot. The normal Mach path is unchanged.
+
 Add `GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
 `dprof` records, image addresses and symbols belong in the private log.
 The `cputop-arch` count is cumulative across the whole system.

@@ -33,6 +33,7 @@ struct fake_task {
 	queue_head_t threads;
 	queue_chain_t tasks;
 	vm_map_t map;
+	void *itk_space;
 };
 typedef struct fake_task *task_t;
 typedef struct fake_processor {
@@ -66,9 +67,70 @@ static task_t kernel_task = &kernel_task_itself;
 static task_t get_threadtask(thread_t thread) { return thread == &the_thread ? &the_task : NULL; }
 static const arm_saved_state_t *get_user_regs(thread_t thread) { return thread == &the_thread ? &the_state : NULL; }
 static struct proc *get_bsdtask_info(task_t task) { return task == &the_task ? (struct proc *)(void *)&the_proc : NULL; }
-char *proc_name_address(struct proc *p) { (void)p; return "crashy"; }
-static void task_lock(task_t task) { (void)task; }
-static void task_unlock(task_t task) { (void)task; }
+static char *fake_name = "crashy";
+char *proc_name_address(struct proc *p) { (void)p; return fake_name; }
+/* Host model of the task's send-right lookup and scheduler locking.
+ * Nested scheduler and port locks or logging while locked fail the test. */
+typedef int spl_t;
+typedef int *ipc_port_t;
+#define MACH_SEND_MSG 1
+#define MACH_RCV_MSG 2
+#define MACH_RCV_SYNC_WAIT 0x4000
+#define MACH_PORT_VALID(n) ((n) && (n) != UINT32_MAX)
+static int fake_port;
+static unsigned ipc_lookups, ipc_unlocks, scheduler_locks, ipc_logs;
+static bool at_sched, scheduler_locked, port_locked, task_locked, changed;
+static char ipc_line[256];
+static int get_saved_state_svc_number(const arm_saved_state_t *state) { return (int)state->x[16]; }
+static spl_t splsched(void) { if (at_sched) abort(); at_sched = true; return 0; }
+static void splx(spl_t x) { if (!at_sched || scheduler_locked || x) abort(); at_sched = false; }
+static void thread_lock(thread_t th)
+{
+	if (!at_sched || !task_locked || scheduler_locked || port_locked) abort();
+	scheduler_locked = true;
+	scheduler_locks++;
+	if (changed) th->c_switch++;
+}
+static void thread_unlock(thread_t th)
+{
+	(void)th;
+	if (!at_sched || !scheduler_locked) abort();
+	scheduler_locked = false;
+}
+static int ipc_port_translate_send(void *space, uint32_t name, ipc_port_t *port)
+{
+	if (task_locked || at_sched || scheduler_locked || port_locked || space != &the_task) abort();
+	ipc_lookups++;
+	if (name != 0x123) return KERN_FAILURE;
+	port_locked = true;
+	*port = &fake_port;
+	return KERN_SUCCESS;
+}
+static int ipc_port_get_receiver_task_locked(ipc_port_t port, task_t *owner)
+{
+	if (!port_locked || port != &fake_port || owner) abort();
+	return 65;
+}
+static void ip_mq_unlock(ipc_port_t port)
+{
+	if (!port_locked || port != &fake_port) abort();
+	port_locked = false;
+	ipc_unlocks++;
+}
+void hakios_tl(const char *format, ...) __printflike(1, 2);
+void hakios_tl(const char *format, ...)
+{
+	if (task_locked || at_sched || scheduler_locked || port_locked) abort();
+	ipc_logs++;
+	va_list list;
+	va_start(list, format);
+	vsnprintf(ipc_line, sizeof(ipc_line), format, list);
+	va_end(list);
+}
+
+
+static void task_lock(task_t task) { (void)task; task_locked = true; }
+static void task_unlock(task_t task) { (void)task; task_locked = false; }
 static void task_reference(task_t task) { (void)task; }
 static void task_deallocate(task_t task) { (void)task; }
 static uint64_t thread_tid(thread_t thread) { (void)thread; return 1; }
@@ -181,6 +243,9 @@ console_printf(const char *format, ...)
 
 #define copyin  user_copyin
 #define printf  console_printf
+/* Keep the checked format type independent of the console stub. */
+#undef __printflike
+#define __printflike(a, b) __attribute__((format(__printf__, a, b)))
 /* (a uint64_t is an unsigned long long in the kernel, which prints it so, and an unsigned long here) */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat"
@@ -393,6 +458,110 @@ thread_wait(void)
 }
 
 static void
+ipc_setup(void)
+{
+	static struct fake_map map;
+	thread_with("this should stay outside the report");
+	the_task.itk_space = &the_task;
+	the_task.map = &map;
+	the_task.threads.next = the_task.threads.prev = &the_thread.task_threads;
+	the_thread.task_threads.next = the_thread.task_threads.prev = &the_task.threads;
+	the_thread.state = TH_WAIT;
+	the_thread.block_hint = kThreadWaitPortReceive;
+	the_thread.last_run_time = clock_now - NSEC_PER_SEC;
+	the_state.x[16] = (uint64_t)-47;
+	the_state.x[1] = MACH_SEND_MSG | MACH_RCV_MSG;
+	the_state.x[3] = 0xabc00000123ULL;
+	the_state.x[4] = 0x48deadbeefULL;
+	the_state.x[5] = 0xabc00000004ULL;
+	fake_name = "SpringBoard";
+	strlcpy(ustacks_name, "SpringBoard", sizeof(ustacks_name));
+	ustacks_threads = 1;
+}
+
+static void
+ipc_take(void)
+{
+	ustacks_task(&the_task, get_bsdtask_info(&the_task));
+	CHECK(!at_sched && !scheduler_locked && !task_locked && !port_locked, "unbalanced locks");
+}
+
+static void
+ipc_wait(void)
+{
+	ipc_setup();
+	ipc_take();
+	CHECK(!scheduler_locks && !ipc_logs && !ipc_lookups, "off by default");
+	sb_ipc_enabled = 1;
+	ipc_take();
+	CHECK(ipc_lookups == 1 && ipc_unlocks == 1 && ipc_logs == 1, "one locked lookup");
+	CHECK(!strcmp(ipc_line, "sb-ipc: SpringBoard[321] tid 0x1 at 5000000 port_receive dest_name 0x123 "
+	    "resolved 1 receiver_pid 65 id_valid 1 msg_id 72 off_cpu_us 1000000\n"), "%s", ipc_line);
+	clock_now += NSEC_PER_SEC - 1;
+	ipc_take();
+	CHECK(ipc_lookups == 1 && ipc_logs == 1, "bounded sampling");
+	clock_now++;
+	the_thread.block_hint = kThreadWaitPortSend;
+	ipc_take();
+	CHECK(ipc_logs == 2 && strstr(ipc_line, "port_send dest_name 0x123"), "%s", ipc_line);
+	clock_now += NSEC_PER_SEC;
+	the_thread.block_hint = kThreadWaitPortReceive;
+	the_state.x[1] = MACH_RCV_MSG | MACH_RCV_SYNC_WAIT;
+	the_state.x[3] = 0x456;
+	ipc_take();
+	CHECK(ipc_lookups == 3 && ipc_unlocks == 2 && ipc_logs == 3 && strstr(ipc_line,
+	    "dest_name 0x456 resolved 0 receiver_pid -1 id_valid 0 msg_id 0 "), "%s", ipc_line);
+	CHECK(!strstr(ipc_line, "deadbeef") && !strstr(ipc_line, "this should"), "no voucher or user text");
+	for (unsigned i = 0; i < 150; i++) {
+		clock_now += NSEC_PER_SEC;
+		ipc_take();
+	}
+	CHECK(ipc_logs == 96 && ipc_lookups == 96, "boot quota %u", ipc_logs);
+}
+
+static void
+ipc_filters(void)
+{
+	ipc_setup();
+	sb_ipc_enabled = 1;
+	fake_name = "other";
+	ipc_take();
+	fake_name = "SpringBoard";
+	ustacks_threads = 2;
+	ipc_take();
+	ustacks_threads = 1;
+	the_thread.state = TH_RUN | TH_WAIT;
+	ipc_take();
+	the_thread.state = TH_WAIT;
+	the_thread.block_hint = 10;
+	ipc_take();
+	CHECK(!scheduler_locks, "no scheduler lookup for unrelated samples");
+	the_thread.block_hint = kThreadWaitPortReceive;
+	the_state.x[16] = (uint64_t)-31;
+	ipc_take();
+	the_state.x[16] = (uint64_t)-47;
+	the_state.x[1] = MACH_RCV_MSG;
+	ipc_take();
+	the_state.x[1] = MACH_SEND_MSG;
+	ipc_take();
+	the_state.x[1] = MACH_SEND_MSG | MACH_RCV_MSG;
+	the_state.x[3] = 0xdef00000123ULL;
+	ipc_take();
+	the_state.x[3] = 0xabcffffffffULL;
+	ipc_take();
+	the_state.x[3] = 0xabc00000123ULL;
+	changed = true;
+	ipc_take();
+	changed = false;
+	the_thread.last_run_time = clock_now - 250 * NSEC_PER_MSEC + 1;
+	ipc_take();
+	CHECK(!ipc_logs && !ipc_lookups, "unexpected sample %s", ipc_line);
+	the_thread.last_run_time--;
+	ipc_take();
+	CHECK(ipc_logs == 1 && ipc_unlocks == 1 && strstr(ipc_line, "off_cpu_us 250000"), "%s", ipc_line);
+}
+
+static void
 process_selection(void)
 {
 	strlcpy(ustacks_name, "lsd,backboardd,thermalmonitord", sizeof(ustacks_name));
@@ -410,7 +579,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
 		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
-		{ "thread_wait", thread_wait },
+		{ "thread_wait", thread_wait }, { "ipc_wait", ipc_wait }, { "ipc_filters", ipc_filters },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 
