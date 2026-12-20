@@ -44,6 +44,7 @@
 #include "test.hpp"
 #ifdef ARCTURUS_ENGINE_MESA
 #include "nir.h"
+#include "nir_builder.h"
 #include "nir_air.h"
 #include "util/ralloc.h"
 #endif
@@ -1650,6 +1651,62 @@ TEST(a_stage_that_writes_its_device_buffers_is_told_from_one_that_reads_them) {
 // system image's, from an earlier boot) it is found there, after a seed that does not exist, and nothing is compiled
 // or written into the writable directory -- the window server's first minute without its 66 to 103 compiles
 #ifdef ARCTURUS_ENGINE_MESA
+#ifdef ARCTURUS_ENGINE_TEST_NIR
+namespace arcturus::engine {
+void testReuseDeviceLoads(nir_shader* nir, const air_shader_info& info);
+}
+
+// The only break is inside a conditional. Its read dominates the loop exit
+// but need not run on entry. Generic LICM can mistakenly move that read.
+TEST(only_unconditional_constant_reads_leave_the_sample_loop) {
+    if (!hasCompiler()) return;
+    enum Case { Rolled, Ordinary, Volatile, Ordered, Barrier, Writable, Qualified };
+    for (Case c : {Rolled, Ordinary, Volatile, Ordered, Barrier, Writable, Qualified}) {
+        nir_shader_compiler_options options{};
+        auto b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, &options, "guarded sample");
+        b.shader->info.num_ssbos = 1;
+        air_resource resource{};
+        resource.kind = AIR_RESOURCE_DEVICE_BUFFER;
+        resource.read = true;
+        resource.ir_write = c == Writable;
+        air_shader_info info{};
+        info.resources = &resource;
+        info.num_resources = 1;
+        info.has_volatile_access = c == Volatile;
+        info.raster_order_groups = c == Ordered;
+
+        auto* slot = nir_imm_int(&b, 0);
+        auto* pre = slot->parent_instr->block;
+        auto* loop = nir_push_loop(&b);
+        if (c != Ordinary) loop->control = nir_loop_control_dont_unroll;
+        auto* fixed = nir_load_ssbo(&b, 1, 32, slot, nir_imm_int(&b, 8));
+        auto* head = fixed->parent_instr->block;
+        auto* load = nir_instr_as_intrinsic(fixed->parent_instr);
+        if (c == Qualified) nir_intrinsic_set_access(load, ACCESS_VOLATILE);
+        if (c == Barrier) nir_barrier(&b);
+        auto* dynamic = nir_load_ssbo(&b, 1, 32, slot, fixed);
+        auto* guard = nir_push_if(&b, nir_ine_imm(&b, dynamic, 0));
+        auto* maybe = nir_load_ssbo(&b, 1, 32, slot, nir_imm_int(&b, 12));
+        auto* guarded = maybe->parent_instr->block;
+        auto* done = nir_push_if(&b, nir_ine_imm(&b, maybe, 0));
+        nir_jump(&b, nir_jump_break);
+        nir_pop_if(&b, done);
+        nir_pop_if(&b, guard);
+        nir_pop_loop(&b, loop);
+
+        testReuseDeviceLoads(b.shader, info);
+        CHECK(pre != head && guarded != head);
+        CHECK(fixed->parent_instr->block == (c == Rolled && a6xx::kA618 ? pre : head));
+        CHECK(dynamic->parent_instr->block == head);
+        CHECK(maybe->parent_instr->block == guarded);
+        CHECK_EQ(nir_intrinsic_access(load), c == Qualified ? ACCESS_VOLATILE : gl_access_qualifier(0));
+        CHECK_EQ(nir_intrinsic_access(nir_instr_as_intrinsic(maybe->parent_instr)), 0);
+        CHECK_EQ(loop->control, c == Ordinary ? nir_loop_control_none : nir_loop_control_dont_unroll);
+        ralloc_free(b.shader);
+    }
+}
+#endif
+
 // Run the real AIR translator at a small test threshold. Unroll its loop
 // only in the test and fold each sample independently. Losing, reordering
 // or duplicating an evaluation changes at least one of the four channels.

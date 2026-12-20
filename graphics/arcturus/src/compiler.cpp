@@ -1650,6 +1650,16 @@ const char* className(uint8_t element) { return element == kElemFloat ? "floats"
 
 bool hasCompiler() { return theCompiler() != nullptr; }
 
+#ifdef ARCTURUS_ENGINE_TEST_NIR
+// Host tests feed a synthetic loop directly to the same pass as compileStage.
+void testReuseDeviceLoads(nir_shader* nir, const air_shader_info& info) {
+    Translation t;
+    t.nir = nir;
+    t.info = info;
+    reuseDeviceLoads(t);
+}
+#endif
+
 std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
     if (theCompiler() == nullptr) {
         refuse(why, kNoCompiler);

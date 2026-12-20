@@ -114,7 +114,7 @@ endif
 $(HOSTOUT)/tests: $(HOST) $(TESTS) $(A618_REFS) $(wildcard include/arcturus-engine/*.hpp) $(wildcard validation/fixtures/*.hpp) validation/test.hpp runtime/ca_paths.c runtime/ca_paths.h \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -I$(HOSTOUT) -Ivalidation -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
+	$(CXX) $(CXXFLAGS) -DARCTURUS_ENGINE_TEST_NIR -I$(HOSTOUT) -Ivalidation -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
 
 # the metallib sweep (tools/sweep.cpp): every function of the libraries given through the compiler, the refusals counted;
 # `make sweep MESA=1` builds $(HOSTOUT)/sweep, then run it on the libraries where they lie (relinked when the front end's
