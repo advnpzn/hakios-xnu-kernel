@@ -568,7 +568,9 @@ public:
 	 */
 	IOSimpleReporter * fReporter;
 	uint64_t        fReportLate, fReportLost;
-	uint64_t        fStatWaiting;           /* how long frames waited for the GPU here */
+	uint64_t        fStatWaiting;           /* fence waits for presented frames only */
+	uint64_t        fStatDroppedWait;
+	uint32_t        fStatDroppedGPU;
 	struct {
 		uint32_t sid, drawn;
 	}               fShown[SHOWN_SLOTS];    /* show(): the GPU submission each surface was last shown after */
@@ -2391,6 +2393,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 	uint64_t began = mach_absolute_time(), nanos, ready, shown, composed, drawn;
 	const uint64_t picked = began;
 	uint32_t layers = 0;
+	uint32_t submissions[SWAP_LAYERS] = { 0 };
+	uint32_t stale = 0, staleShown = 0;
 	MiniIOSurface * recorded = NULL;
 	bool report;
 
@@ -2412,22 +2416,18 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		for (slot = 0; slot < SHOWN_SLOTS && fShown[slot].sid != s->sid; slot++) {
 		}
 		if (slot < SHOWN_SLOTS && fShown[slot].drawn == s->drawn && s->drawn != 0) {
-			uint64_t waitedUs = 0;
-
-			while (s->drawn == fShown[slot].drawn && waitedUs < SWAP_NEW_MS * 1000) {
-				delay_for_interval(200, NSEC_PER_USEC);
-				waitedUs += 200;
+			const uint64_t until = mach_absolute_time() + usToAbs(SWAP_NEW_MS * 1000);
+			const uint64_t step = usToAbs(200);
+			uint64_t now;
+			while (s->drawn == fShown[slot].drawn && (now = mach_absolute_time()) < until) {
+				clock_delay_until(MIN(now + step, until));
 			}
-			fStatStale++;
+			stale++;
 			if (s->drawn == fShown[slot].drawn) {
-				fStatStaleShown++;
+				staleShown++;
 			}
 		}
-		if (slot == SHOWN_SLOTS) {
-			slot = fShownNext++ % SHOWN_SLOTS;
-			fShown[slot].sid = s->sid;
-		}
-		fShown[slot].drawn = s->drawn;
+		submissions[layer] = s->drawn;
 	}
 	if (fFlipCount != 0 && fGraphics) {
 		pollFlipSettle();
@@ -2439,7 +2439,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		++fBootAttempts;
 		if (gFBBootWait > SWAP_GPU_MS) extra = MIN(gFBBootWait, 2000u) - SWAP_GPU_MS;
 	}
-	const uint64_t fenceStart = trace.attempt ? mach_absolute_time() : 0;
+	const uint64_t fenceStart = mach_absolute_time();
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		if (!surfaces[layer]) continue;
 		uint32_t waited = SWAP_GPU_MS;
@@ -2459,7 +2459,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 				printf("MiniIOMobileFramebuffer: swap %u: the GPU is not done with surface %u after %u ms; dropped, the "
 				    "frame on the panel stays\n", swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), waited);
 			}
-			fStatWaiting += mach_absolute_time() - began;
+			fStatDroppedWait += mach_absolute_time() - fenceStart;
+			fStatDroppedGPU++;
 			/* nothing of it is read: only its queue slot is given back (the presenter drops its surfaces) */
 			IOLockLock(fSwapLock);
 			fSwapFirst = (fSwapFirst + 1) % SWAP_QUEUE;
@@ -2477,8 +2478,25 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 			return;
 		}
 	}
-	fStatWaiting += mach_absolute_time() - began;
 	began = ready = mach_absolute_time();
+	fStatWaiting += ready - fenceStart;
+	/* A timed-out swap left the old picture on screen. Commit the
+	 * history only after every layer is ready, so a retry of the same
+	 * submission is not held for another SWAP_NEW_MS. */
+	fStatStale += stale;
+	fStatStaleShown += staleShown;
+	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+		MiniIOSurface *s = surfaces[layer];
+		if (!s || !(fShowFresh & (1u << layer))) continue;
+		unsigned slot;
+		for (slot = 0; slot < SHOWN_SLOTS && fShown[slot].sid != s->sid; slot++) {
+		}
+		if (slot == SHOWN_SLOTS) {
+			slot = fShownNext++ % SHOWN_SLOTS;
+			fShown[slot].sid = s->sid;
+		}
+		fShown[slot].drawn = submissions[layer];
+	}
 	if (gOnTheBeat) {
 		uint64_t period, aim, next;
 
@@ -2813,12 +2831,22 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 		absolutetime_to_nanoseconds(fStatDrawing, &drawing);
 		absolutetime_to_nanoseconds(fStatWaiting, &waiting);
 		absolutetime_to_nanoseconds(fStatBeatWait, &beat);
+		IOLockLock(fSwapLock);
+		const uint32_t held = fStatHeld, lost = fStatLost, late = fStatSwapsLate;
+		fStatHeld = fStatLost = fStatSwapsLate = 0;
+		IOLockUnlock(fSwapLock);
 		IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
 		    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
 		    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
 		    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
 		    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
-		    fStatHeld, fStatLost, fStatSwapsLate);
+		    held, lost, late);
+		if (fStatDroppedGPU) {
+			IOLog("MiniIOMobileFramebuffer: %u GPU drops spent %llu us waiting in total\n",
+			    fStatDroppedGPU, micros(fStatDroppedWait));
+			fStatDroppedGPU = 0;
+			fStatDroppedWait = 0;
+		}
 		IOLog("MiniIOMobileFramebuffer: %u swaps came before the GPU work of their surface, %u of them shown without it\n",
 		    fStatStale, fStatStaleShown);
 		if (fFlipCount != 0) {
@@ -2830,7 +2858,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 			IOLog("MiniIOMobileFramebuffer: the last swap's surface %u: its last GPU submission %u (0: none ever named it)\n",
 			    surfaces[0]->sid, surfaces[0]->drawn);
 		}
-		fStatSwapsLate = fStatStale = fStatStaleShown = 0;
+		fStatStale = fStatStaleShown = 0;
 		/*
 		 * The last swap as it came, every five seconds rather than for the first eight: the
 		 * first ones are lost from a long run's log, and with CoreAnimation's GPU renderer the
@@ -2869,7 +2897,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces, const
 			    fStatSurfaces[4], made, making, again, freed, freeing);
 		}
 		bzero(fStatSurfaces, sizeof(fStatSurfaces));
-		fStatHeld = fStatLost = fStatOnBeat = 0;
+		fStatOnBeat = 0;
 		fStatWaiting = fStatBeatWait = 0;
 		reportFrameTimes();
 		if (fDiff) {

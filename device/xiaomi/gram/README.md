@@ -318,6 +318,18 @@ submission before `fence_us`, then waits for GPU completion until
 `ready_us`. After optional pacing, `draw_us` starts display preparation,
 `composed_us` ends composition, and `end_us` follows copy or flip submission
 and slot release. These timestamps do not measure physical scanout.
+The five-second summaries average fence time over presented frames.
+GPU timeouts have their own total wait time and count. Queue timeouts
+are included in the overall drop count but never waited on a fence.
+A dropped swap cannot replace the surface's last presented submission.
+
+On the A618 a long wait backs off from 200 to 500 and then 1000 µs
+between polls while the same retirement value persists. Short waits
+keep the original cadence. Progress restores 200 µs polls. The original
+deadline still bounds each sleep. With the watchdog trace, `a618-poll`
+counts retries and how many used the longer interval. Counts include
+timeouts. The `waits` and `waited_us` fields cover completed waits only.
+
 For each referenced layer, match `a618-layer` by `attempt` to see its
 surface ID and size (0x0 if missing), requested source and destination
 sizes, and whether this swap supplied the layer afresh.
