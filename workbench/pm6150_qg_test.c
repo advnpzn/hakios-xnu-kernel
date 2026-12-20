@@ -40,11 +40,14 @@ void HakiosBatteryReport(const void *state __unused, unsigned size __unused) { o
 static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
     usb = { .id = 0x13 }, adc = { .id = 0x31 };
 static bool stuck, lost, unstable, changing;
+static bool nvm_timeout, pin_mismatch, pin_drop;
 static unsigned pairs;
 static void
 write_pin(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 {
 	if (!held || reg != 0x46 || (v && v != 0x80)) bad++;
+	if (v && pin_mismatch) return;
+	if (v && pin_drop) spmi.drop_reads = 1;
 	p->reg[reg] = v;
 }
 
@@ -57,7 +60,7 @@ write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 		if ((p->id == 0x431 ? (p->reg[0x44] != 0x4d && p->reg[0x44] != 0x4f) :
 		    (p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52)) ||
 		    p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
-		p->reg[8] = stuck ? 2 : 1;
+		p->reg[8] = stuck || (nvm_timeout && p->reg[0x44] == 0x52) ? 2 : 1;
 		return;
 	}
 	p->reg[reg] = v;
@@ -81,7 +84,7 @@ main(int argc, char **argv)
 	if (argc != 2) {
 		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
 		    " invalid_v invalid_i small unstable changing dropped lost_reads silent timeout restore invalid_temp"
-		    " negative no_writer snapshot publish");
+		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault");
 		return 0;
 	}
 	board = "phone-video";
@@ -124,7 +127,8 @@ main(int argc, char **argv)
 	if (TEST("wrong_mux")) cfg.thermistor++;
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
-	if (TEST("nvm") || TEST("snapshot")) {
+	bool inject = TEST("nvm-timeout") || TEST("pin-mismatch") || TEST("pin-drop") || TEST("dual-fault");
+	if (TEST("nvm") || TEST("snapshot") || inject) {
 		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f },
 		    .aux_adc_channel = 188, .nvm_gpio = 0xc0, .nvm_gpio_channel = 179, .cell_band = {151,450} };
 		struct qg_bus aux;
@@ -154,7 +158,7 @@ main(int argc, char **argv)
 		cfg2.aux_adc_channel--;
 		qg_board_open(&bus, &aux, &cfg2);
 		EXPECT(aux.writer && qg_temperature(&aux, 0x4a) == QG_NO_TEMP && !spmi.writes);
-		if (TEST("snapshot")) {
+		if (TEST("snapshot") || inject) {
 			int32_t t[4];
 			uint64_t stamp;
 			battery_local = true;
@@ -163,10 +167,36 @@ main(int argc, char **argv)
 			battery_cooling = &cfg2;
 			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp);
 			aux_adc.reg[0x51] = 0x22;
+			unsigned before = spmi.transfers;
 			battery_qg_poll();
+			EXPECT(spmi.transfers - before == 84 && spmi.writes == 30 && !logged("qg: ADC5 "));
 			EXPECT(hakios_battery_qg_snapshot(t, &stamp) && stamp && hakios_battery_qg_ready());
 			EXPECT(t[0] == qg_ntc(0x2d00) && t[1] == qg_board_ntc(0x2d00));
 			EXPECT(t[2] == qg_board_ntc(0x2200) && t[3] == qg_board_ntc(0x2200));
+			if (inject) {
+				nvm_timeout = TEST("nvm-timeout") || TEST("dual-fault");
+				pin_mismatch = TEST("pin-mismatch") || TEST("dual-fault");
+				pin_drop = TEST("pin-drop");
+				before = spmi.transfers;
+				battery_qg_poll();
+				/* A timeout uses 80 status reads instead of one status and one data read. */
+				EXPECT(spmi.transfers - before == (nvm_timeout ? 162u : 84u) && spmi.writes == 60);
+				EXPECT(battery_qg.adc_fault && !battery_aux.adc_fault);
+				EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
+				for (unsigned i = 0; i < 4; i++) EXPECT(t[i] == QG_NO_TEMP);
+				EXPECT(logged("primary nvm input 0x52 adc-poll reg 0x8 wait: timeout") == nvm_timeout);
+				EXPECT(logged("primary nvm input 0x52 pin-restore reg 0x46 readback: mismatch") == pin_mismatch);
+				EXPECT(logged("primary nvm input 0x52 pin-restore reg 0x46 readback: " SPMI_SAYS_DROPPED) == pin_drop);
+				EXPECT(report.temperature_hundredths == qg_ntc(0x2d00) * 10); /* independent cell */
+				before = spmi.transfers;
+				battery_qg_poll();
+				EXPECT(spmi.transfers - before == 43 && adc.writes == 28 && pin.writes == 4);
+				EXPECT(!battery_qg.issue_count && !hakios_battery_qg_snapshot(t, &stamp) && !stamp);
+				/* BoardBattery.cpp removes the property on this invalidation signal. */
+				EXPECT(reports == 3 && report.temperature_hundredths == QG_NO_TEMP * 10);
+				EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
+				return 0;
+			}
 			uint64_t first = stamp;
 			nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &advance);
 			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
@@ -178,6 +208,8 @@ main(int argc, char **argv)
 			aux_adc.reg[0x51] = 0xff;
 			battery_qg_poll();
 			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
+			EXPECT(logged("secondary quiet input 0x4d adc-data reg 0x50 scale: out of range"));
+			EXPECT(logged("secondary lcd input 0x4f adc-data reg 0x50 scale: out of range"));
 			EXPECT(!bad && !held && !spmi.denied && !spmi.elsewhere);
 			puts("snapshot ok");
 			return 0;
@@ -240,6 +272,7 @@ main(int argc, char **argv)
 		if (TEST("dropped")) spmi.drop_reads = 1;
 		if (TEST("lost_reads")) spmi.drop_reads = QG_MAX_ATTEMPTS + 1;
 		if (TEST("silent")) gauge.silent = true;
+		bus.issue_count = 0;
 		bool ok = qg_sample(&bus, &sample);
 		if (TEST("subtype") || TEST("invalid_i") || TEST("invalid_v") || TEST("small") ||
 		    TEST("unplugged") || changing || TEST("lost_reads") || TEST("silent")) {
@@ -258,6 +291,9 @@ main(int argc, char **argv)
 				EXPECT(adc.reg[0x45] == (lost ? 2 : 1));
 				if (stuck || lost) {
 					EXPECT(bus.adc_fault && sample.tenths == QG_NO_TEMP);
+					battery_qg_issues(&bus);
+					EXPECT(logged(stuck ? "primary cell input 0x4a adc-poll reg 0x8 wait: timeout" :
+					    "primary cell input 0x4a adc-restore reg 0x45 readback: mismatch"));
 					EXPECT(qg_sample(&bus, &sample) && spmi.writes == 7);
 				} else if (!TEST("invalid_temp")) {
 					EXPECT(sample.tenths > 300 && sample.tenths < 360);
