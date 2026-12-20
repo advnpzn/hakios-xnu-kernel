@@ -335,6 +335,11 @@ Add `GRAM_UI_PROFILE=1` to count instruction samples on that thread. The
 `dprof` records, image addresses and symbols belong in the private log.
 The `cputop-arch` count is cumulative across the whole system.
 
+For a supervised Setup launch trace, use
+`GRAM_USTACKS=SpringBoard,backboardd,Setup GRAM_SB_IPC=1` with
+`GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1`. This samples one thread per
+process every two seconds. Only SpringBoard gets Mach destination tracing.
+
 For a compositor CPU profile, use `GRAM_UI_PROFILE=backboardd` with
 `GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1` on `darwin_metal`. The
 profiler samples all running threads of backboardd, including workers.
@@ -499,6 +504,12 @@ antialiased greeting in SetupAssistantSupportUI. The builder checks
 both libraries against the local restore before packaging the stages.
 This targets cold compilation. All four antialiasing samples still run
 on the GPU.
+
+Add `--springboard` for logs with successful SpringBoard, Setup or iconservicesagent
+pipeline links from the opt-in hardware check. The tool accepts known
+RenderBox and SiriUICore entry points with the full observed constants.
+Include the original backboardd profile as well. Incomplete requests
+are ignored. The compiler and every included library must still match.
 
 ### MPSS, QMI LOC and WCN3990
 

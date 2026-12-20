@@ -501,6 +501,13 @@ ipc_wait(void)
 	ipc_take();
 	CHECK(ipc_lookups == 1 && ipc_logs == 1, "bounded sampling");
 	clock_now++;
+	strlcpy(ustacks_name, "SpringBoard,backboardd,Setup", sizeof(ustacks_name));
+	fake_name = "Setup";
+	ipc_take();
+	fake_name = "backboardd";
+	ipc_take();
+	CHECK(ipc_lookups == 1 && ipc_logs == 1, "only SpringBoard in a multi-process capture");
+	fake_name = "SpringBoard";
 	the_thread.block_hint = kThreadWaitPortSend;
 	ipc_take();
 	CHECK(ipc_logs == 2 && strstr(ipc_line, "port_send dest_name 0x123"), "%s", ipc_line);

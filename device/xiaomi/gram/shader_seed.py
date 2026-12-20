@@ -22,7 +22,7 @@ STAGE = re.compile(r'([vf]s) ([A-Za-z_]\w{0,255}) \([^()\s]*\) (\d{1,2})((?: \d{
 
 # Only the observed, unlinked SpringBoard and Setup pairs. The same function name
 # can appear in more than one library. Aliases aren't stage keys.
-SB_LINK = re.compile(r'ArcturusEngine\[(SpringBoard|Setup) (\d+)\]: link (\d+) (.*)', re.ASCII)
+SB_LINK = re.compile(r'ArcturusEngine\[(SpringBoard|Setup|iconservicesagent) (\d+)\]: link (\d+) (.*)', re.ASCII)
 SB_REQUEST = re.compile(r'request target (\d+) samples ([124]) linked 0 bytes [1-9]\d*/[1-9]\d*', re.ASCII)
 SB_STAGE = re.compile(r'([vf]s) ([A-Za-z_]\w{0,255}) \([^()\s]+\) '
                       r'(?:0|1 0=([a-f0-9]{1,16})(?:\+1=([a-f0-9]{1,16}))?)', re.ASCII)

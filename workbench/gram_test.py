@@ -258,6 +258,11 @@ class Gram(unittest.TestCase):
                 args = set(build.boot_line(self.board, 'darwin_metal').split())
                 self.assertTrue({'sb_ipc=1', 'ustacks_threads=1', 'ustacks=SpringBoard', 'ustacks_ms=2000',
                                  'hakios_watchdog=120', 'systrace=0'} <= args)
+                with patch.dict(os.environ, GRAM_USTACKS='SpringBoard,backboardd,Setup'):
+                    line = build.boot_line(self.board, 'darwin_metal')
+                    self.assertTrue({'sb_ipc=1', 'ustacks_threads=1', 'ustacks=SpringBoard,backboardd,Setup',
+                                     'ustacks_ms=2000', 'ustacks_count=0'} <= set(line.split()))
+                    self.assertLess(len(line), 1024)
                 for overrides in (dict(GRAM_USTACKS='SpringBoard,backboardd'), dict(GRAM_WATCHDOG_TRACE='0'),
                                   dict(GRAM_MANUAL_BOOT='0'), dict(GRAM_SB_IPC='2')):
                     with patch.dict(os.environ, overrides), self.assertRaises(ValueError):
@@ -690,6 +695,15 @@ class Gram(unittest.TestCase):
             self.assertFalse(list(shader_seed.jobs([first + bad, first + vs, first + fs])))
 
     def test_springboard_requires_complete_successful_specializations(self):
+        for process in ('iconservicesagent', 'Setup'):
+            prefix = f'ArcturusEngine[{process} 8]: link 1 '
+            lines = [prefix + line for line in (
+                'request target 115 samples 1 linked 0 bytes 128/256',
+                'vs uber_vertex (uber_vertex) 0',
+                'fs uber_fragment (alias) 1 0=0+1=22',
+                'ok target 115 samples 1 linked 0 in 83.4 ms')]
+            self.assertEqual(list(shader_seed.springboard_jobs(lines)),
+                             [('renderbox_sha256', ('uber_vertex', '-', 'uber_fragment', '0=0:22', '1'))])
         first = 'ArcturusEngine[SpringBoard 4]: link 7 '
         second = first.replace('d 4', 'd 5')
         request = 'request target 115 samples 4 linked 0 bytes 24/50'

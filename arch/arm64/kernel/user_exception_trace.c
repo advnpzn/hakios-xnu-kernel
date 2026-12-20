@@ -225,6 +225,7 @@ extern lck_mtx_t tasks_threads_lock;
 #define USTACKS_MAX_FRAMES  14
 
 static char ustacks_name[32];
+static bool ustacks_selected(const char *name);
 static uint32_t ustacks_every;
 static uint32_t ustacks_threads = USTACKS_MAX_THREADS;  /* boot-arg ustacks_threads=N: only the first N (1: the main thread) */
 /*
@@ -354,7 +355,7 @@ ustacks_task(task_t task, struct proc *proc)
 	uint64_t first_off_cpu = 0;
 	struct sb_ipc_sample rpc = { 0 };
 	bool sample_ipc = sb_ipc_enabled == 1 && ustacks_threads == 1 &&
-	    !strcmp(ustacks_name, "SpringBoard") && !strcmp(proc_name_address(proc), "SpringBoard");
+	    !strcmp(proc_name_address(proc), "SpringBoard") && ustacks_selected("SpringBoard");
 
 	task_lock(task);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {

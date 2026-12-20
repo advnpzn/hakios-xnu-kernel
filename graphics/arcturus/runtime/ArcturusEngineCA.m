@@ -4629,7 +4629,8 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, arcturus_engine_li
 #ifdef HM_A618_PROFILE
 		static unsigned jobs;
 		const char *process = getprogname();
-		const BOOL profile = hm_window_server() || (process && !strcmp(process, "SpringBoard"));
+		const BOOL profile = hm_window_server() || (process && (!strcmp(process, "SpringBoard") ||
+		    !strcmp(process, "Setup") || !strcmp(process, "iconservicesagent")));
 		const unsigned job = profile ? __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) : 0;
 		const BOOL sample = job && (job <= 128 || !(job & (job - 1)));
 		if (sample) {

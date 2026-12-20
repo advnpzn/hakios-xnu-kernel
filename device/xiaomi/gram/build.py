@@ -32,6 +32,7 @@ from configure import (BENCH_CPUS, DARWIN_STAGES, DISK_STAGES, GPU_STAGES, LOCAL
 DEFAULT_OUT = ROOT / 'out/target/product' / NAME
 FRAGMENTS = 'bringup ' + str(HERE / 'diagnostic.config')
 HEADERS = ('board_table.h', 'platforms.h', 'user_boards.h', 'kconfig.h')
+SETUP_TRACE = 'SpringBoard,backboardd,Setup'
 
 
 def selection(profile):
@@ -185,7 +186,7 @@ def boot_line(board, stage='first'):
         args['loader_return_after'] = 'loader_return_after=900'
     ipc = os.environ.get('GRAM_SB_IPC', '0')
     require(ipc in ('0', '1') and (ipc == '0' or
-            (trace == '1' and manual_boot(stage) and os.environ.get('GRAM_USTACKS') == 'SpringBoard')),
+            (trace == '1' and manual_boot(stage) and os.environ.get('GRAM_USTACKS') in ('SpringBoard', SETUP_TRACE))),
             'GRAM_SB_IPC=1 requires supervised SpringBoard watchdog tracing')
     if ipc == '1':
         args['sb_ipc'] = 'sb_ipc=1'
@@ -236,12 +237,17 @@ def boot_line(board, stage='first'):
         sample = os.environ.get('GRAM_USTACKS', '')
         if sample:
             names = sample.split(',')
+            allowed = {'backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator', 'chronod'}
             require(len(sample) < 32 and len(names) == len(set(names)) and
-                    set(names) <= {'backboardd', 'SpringBoard', 'lsd', 'thermalmonitord', 'datamigrator', 'chronod'},
+                    (sample == SETUP_TRACE or set(names) <= allowed),
                     'unsupported Gram stack sample target')
             args.update(ustacks='ustacks=' + sample, at='ustacks_at=124', interval='ustacks_ms=13000',
                         snapshots='ustacks_count=5', threads='ustacks_tname=*')
-            if len(names) > 1:
+            if sample == SETUP_TRACE:
+                require(trace == '1', 'Setup samples require supervised watchdog tracing')
+                args.update(at='ustacks_at=25', interval='ustacks_ms=2000', snapshots='ustacks_count=0',
+                            limit='ustacks_threads=1', cpu='cputop=20')
+            elif len(names) > 1:
                 args.update(at='ustacks_at=75', interval='ustacks_ms=30000', snapshots='ustacks_count=10',
                             cpu='cputop=20')
                 if manual_boot(stage):
