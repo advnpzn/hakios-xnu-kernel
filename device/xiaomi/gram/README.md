@@ -206,6 +206,16 @@ services. They cannot confirm actual touch response. A first dispatched
 digitizer event and a first button event are logged separately, without
 coordinates. An idle FT8756 may return `ff ff` on periodic polls. Check
 the controller's final report and contact counts after physical input.
+The return log splits reads by interrupt, active contact and idle poll.
+It also counts repeated active scans and scans with multiple moving
+fingers. None of these counters proves that a contact was deliberate.
+
+The FT8756 publishes new contacts and movements from one scan in a
+single queue transaction. The standalone reader walks each batch once
+in reverse to find redundant positions, then delivers events in order.
+Adjacent movements with one scan timestamp can share a HID hand, with
+one position update per moving finger. A key, landing, lift or short
+read ends the group. No timer holds input waiting for another record.
 
 The GPU shares system RAM. The IOVA window describes addresses available
 for mappings. It does not reserve that much RAM on startup. Live allocations,
@@ -547,7 +557,10 @@ For 24B119 add `--setup-text` to the seed command to include the
 antialiased greeting in SetupAssistantSupportUI. The builder checks
 both libraries against the local restore before packaging the stages.
 This targets cold compilation. All four antialiasing samples still run
-on the GPU.
+on the GPU. For read-only A618 fragments with a rolled sample loop,
+the compiler can reuse constant-address buffer reads from a loop
+header. Conditional and dynamic-address reads stay inside their guard.
+The Mesa host tests exercise these cases on both chip profiles.
 
 Add `--springboard` for logs with successful SpringBoard, Setup or iconservicesagent
 pipeline links from the opt-in hardware check. The tool accepts known
@@ -885,6 +898,14 @@ driver reported 239 frames in 5.013 s, then four in 7.744 s during
 the greeting. Check the later framebuffer summaries as well as the
 first 64 swap records. Smooth interaction and completion of Setup
 remain unverified.
+
+In a supervised boot with the same installed volumes, the longest UFS
+mailbox pickup during live captures fell from 354 to 37 ms for reads
+and 333 to 34 ms for writes after interleaving the uploads. These are
+maxima from separate boots, with different request counts. Neither is
+a measure of flash bandwidth. The later boot completed 54,056 reads
+and 11,223 writes with no unmatched requests or UFS errors. The first
+SpringBoard ping still missed its deadline.
 
 ### Radio and sensor preflight
 
