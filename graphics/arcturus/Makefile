@@ -73,6 +73,16 @@ CORE      = src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.
 HOST      = $(CORE) src/fake_gpu.cpp
 TESTS     = $(wildcard validation/*_test.cpp) validation/main.cpp
 
+# Exercise the real IOKit transport without a device. Keep mock headers out of the library.
+.PHONY: check-iokit
+check-iokit: $(HOSTOUT)/iokit-tests
+	$<
+
+IOKIT_TEST = src/iokit_transport.cpp src/gpu.cpp validation/iokit/transport_test.cpp validation/main.cpp
+$(HOSTOUT)/iokit-tests: $(IOKIT_TEST) $(wildcard include/arcturus-engine/*.hpp) validation/test.hpp $(wildcard validation/iokit/*/*.h)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -Ivalidation/iokit -Ivalidation -pthread -o $@ $(IOKIT_TEST)
+
 # Build the fixed fixture encoder without invoking the generator or a test.
 ifeq ($(CHIP),618)
 .PHONY: a618-draw a618-check a618-qemu

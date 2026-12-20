@@ -966,11 +966,25 @@ spareStart(void)
 	}
 }
 
+/* The optional A618 fence connection. A wait holds its IOKit client read
+ * lock, whereas mapping or unmapping an unrelated buffer needs a writer.
+ * Keep both locks intact and let the waiter have its own connection.
+ * The parameter and open type are the same tag ("HKFW"). */
+static const uint32_t kHakiosFenceClient = 0x484b4657;
+
+static bool
+gpuFenceClientAvailable(void)
+{
+	uint64_t chip;
+	return hakios_gpu_parameter(3, &chip) && ((uint32_t)chip & 0xffffff00U) == 0x06010800U;
+}
+
 class HakiosGPUUserClient : public IOUserClient
 {
 	OSDeclareDefaultStructors(HakiosGPUUserClient);
 
 	task_t                  fTask;
+	bool                    fFenceOnly;
 	struct gpu_buffer *     fBuffers;               /* handle n is fBuffers[n - 1] */
 	bool                    fClosed;                /* clientClose() gives everything back: nothing more is made (under gGPULock) */
 	uint32_t                fNextQueue;
@@ -1231,6 +1245,7 @@ HakiosGPUUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 t
 	if (!IOUserClient::initWithTask(owningTask, securityID, type, properties)) {
 		return false;
 	}
+	fFenceOnly = type == kHakiosFenceClient;
 	/* (held: the requests that wire its pages name it, and a request from whoever has the connection may come after it is gone) */
 	fTask = owningTask;
 	task_reference(fTask);
@@ -1242,6 +1257,14 @@ HakiosGPUUserClient::start(IOService * provider)
 {
 	if (!hakios_gpu_ready() || !IOUserClient::start(provider)) {
 		return false;
+	}
+	if (fFenceOnly) {
+		/* No buffer handles, trim-list slot, queues or pending allocations. */
+		if (!gpuFenceClientAvailable()) return false;
+		if (hakios_watchdog_trace == 1) {
+			hakios_tl("a618-fence: separate wait client for pid %d\n", proc_selfpid());
+		}
+		return true;
 	}
 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
 	fLeft = IONewZero(struct gpu_left, GPU_LEFT);
@@ -1423,7 +1446,11 @@ HakiosGPUUserClient::giveBack(void)
 IOReturn
 HakiosGPUUserClient::clientClose(void)
 {
-	if (fBuffers != NULL) {
+	if (fFenceOnly) {
+		IOLockLock(gGPULock);
+		fClosed = true;
+		IOLockUnlock(gGPULock);
+	} else if (fBuffers != NULL) {
 		IOLockLock(gGPULock);
 		for (unsigned i = 0; i < GPU_CLIENTS; i++) {
 			if (gGPUClients[i] == this) {
@@ -2541,6 +2568,9 @@ HakiosGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, IO
 	struct gpu_buffer * b;
 	IOReturn ret = kIOReturnBadArgument;
 
+	if (fFenceOnly || !fBuffers) {
+		return kIOReturnUnsupported;
+	}
 	IOLockLock(gGPULock);
 	b = fClosed ? NULL : buffer(type);
 	if (b != NULL && !readOnlyHost(b)) {
@@ -2581,7 +2611,11 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	IOReturn ret = kIOReturnSuccess;
 	uint64_t zero = 0, patience, waitBegan;
 
-	if (args->structureInput == NULL || size > sizeof(r) || fBuffers == NULL) {
+	if (fFenceOnly && selector != kMsmWaitFence) {
+		return kIOReturnUnsupported;
+	}
+	if (args->structureInput == NULL || size > sizeof(r) ||
+	    (fFenceOnly ? size != sizeof(r.waitFence) : fBuffers == NULL)) {
 		return kIOReturnBadArgument;
 	}
 	if (fClosed) {
@@ -2597,6 +2631,10 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 
 	switch (selector) {
 	case kMsmGetParam:
+		if (r.param.param == kHakiosFenceClient && gpuFenceClientAvailable()) {
+			r.param.value = kHakiosFenceClient;
+			break;
+		}
 		ret = hakios_gpu_parameter(r.param.param, &r.param.value) ? kIOReturnSuccess : kIOReturnBadArgument;
 		break;
 	case kMsmSetParam:                              /* the program's name, for Linux's lists of who uses the GPU */
