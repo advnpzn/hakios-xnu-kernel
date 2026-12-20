@@ -344,7 +344,7 @@ class Gram(unittest.TestCase):
                     self.assertIn(f'sm7125_radio={level}', args)
                     self.assertIn(f'-DRAM_RADIO_STAGE={level}', flags)
                     self.assertIn(f'-DRAM_RADIO_SECONDS={seconds}', flags)
-                    if stage == 'wifi_gnss':
+                    if stage in ('radio_preflight', 'wifi_gnss'):
                         self.assertTrue({'th_board=1', 'th_period_ms=100', 'battery=2'} <= set(args))
                 else:
                     self.assertNotIn('-DRAM_RADIO', flags)
@@ -355,7 +355,7 @@ class Gram(unittest.TestCase):
                     self.assertFalse(any(a.startswith('a618_draw=') for a in args))
                 self.assertTrue({f'cpus={count}', 'vtimer_intid=19', 'bootcpu=7', 'rd=md0', 'thermal=1',
                                  ('ufs=2' if access else 'ufs=0'),
-                                 'cpufreq=2' if stage in (configure.METAL_STAGE, 'wifi_gnss') else 'cpufreq=0',
+                                 'cpufreq=2' if stage in (configure.METAL_STAGE, 'radio_preflight', 'wifi_gnss') else 'cpufreq=0',
                                  'wifi=0', f'gpu={int(gpu)}',
                                  f'loader_return_after={seconds}'} <= set(args))
                 self.assertIn('touchscreen=1' if gpu or stage in ('touch', 'touch_live') else 'touchscreen=0', args)
