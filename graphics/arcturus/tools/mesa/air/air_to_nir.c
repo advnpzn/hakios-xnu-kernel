@@ -7837,7 +7837,28 @@ air_decode_sampler_state(uint64_t w)
    return s;
 }
 
-/* Does this value, or any constant built out of it, name that global?
+/* Global values normally come first in the module's value table. Check
+ * identity before using the number: e.g. a function record may precede a
+ * global, or the value can belong to a linked module. */
+static unsigned
+fold_global_index(const struct air_module *m, const struct air_value *v)
+{
+   if (v->id < m->num_globals && &m->globals[v->id]->base == v)
+      return v->id;
+   for (unsigned i = 0; i < m->num_globals; i++)
+      if (&m->globals[i]->base == v)
+         return i;
+   return m->num_globals;
+}
+
+enum fold_state {
+   FOLD_INELIGIBLE,
+   FOLD_CANDIDATE,
+   FOLD_STORED,
+};
+
+/* Reject all globals named in this constant in a single walk. Only a
+ * global's own initializer is exempt.
  *
  * A constant expression is where a global's address escapes without any
  * instruction mentioning it: `getelementptr (%struct, ptr @g, 0, 3)` is a
@@ -7847,17 +7868,21 @@ air_decode_sampler_state(uint64_t w)
  * is reached through exactly that shape -- a global nothing but whole loads
  * touch, and folded a byte of it over the struct the shader actually reads.
  */
-static bool
-const_mentions(const struct air_value *v, const struct air_value *target,
-               unsigned depth)
+static void
+reject_escaped_globals(const struct air_module *m, enum fold_state *state,
+                       const struct air_value *v, unsigned except, unsigned depth)
 {
    if (!v || depth == 0)
-      return false;
-   if (v == target)
-      return true;
+      return;
+   if (v->kind == AIR_VALUE_GLOBAL) {
+      unsigned i = fold_global_index(m, v);
+      if (i < m->num_globals && i != except)
+         state[i] = FOLD_INELIGIBLE;
+      return;
+   }
    const struct air_constant *k = air_value_as_constant(v);
    if (!k)
-      return false;
+      return;
    /* ON THE KIND, and not on whichever count happens to be non-zero.
     * air_constant shares `num_elems` between an AGGREGATE, whose members are
     * in `elems`, and DATA, whose numbers are in `data` and whose `elems` is
@@ -7870,17 +7895,14 @@ const_mentions(const struct air_value *v, const struct air_value *target,
    switch (k->ckind) {
    case AIR_CONST_AGGREGATE:
       for (unsigned i = 0; i < k->num_elems; i++)
-         if (const_mentions(k->elems[i], target, depth - 1))
-            return true;
-      return false;
+         reject_escaped_globals(m, state, k->elems[i], except, depth - 1);
+      break;
    case AIR_CONST_EXPR:
       for (unsigned i = 0; i < k->num_operands; i++)
-         if (const_mentions(k->operands[i], target, depth - 1))
-            return true;
-      return false;
+         reject_escaped_globals(m, state, k->operands[i], except, depth - 1);
+      break;
    default:
-      /* INT, FLOAT, NULL, UNDEF, POISON, DATA: numbers, and no value in them */
-      return false;
+      break;
    }
 }
 
@@ -8025,76 +8047,74 @@ air_null_texture_slot(struct air_ctx *c)
 static void
 plan_global_folding(struct air_ctx *c)
 {
-   for (unsigned i = 0; i < c->m->num_globals; i++) {
-      struct air_global_plan *pl = &c->global_plan[i];
-      const struct air_global *g = c->m->globals[i];
-      if (pl->skip || pl->class != AIR_PTR_SCRATCH)
-         continue;
-
-      const struct air_type *t = g->value_type;
-      if (!t || t->kind != AIR_TYPE_INT ||
+   /* Walk each instruction once, not once per candidate. Disqualification
+    * is permanent. Only one matching static initializer store can move a
+    * candidate to FOLD_STORED. A second store disqualifies it too. */
+   const struct air_module *m = c->m;
+   enum fold_state *state = NULL;
+   for (unsigned i = 0; i < m->num_globals; i++) {
+      const struct air_global_plan *pl = &c->global_plan[i];
+      const struct air_type *t = m->globals[i]->value_type;
+      if (pl->skip || pl->class != AIR_PTR_SCRATCH || !t || t->kind != AIR_TYPE_INT ||
           (t->bits != 8 && t->bits != 16 && t->bits != 32 && t->bits != 64))
          continue;
-
-      bool ok = true;
-      unsigned stores = 0;
-
-      /* (llvm.used and llvm.compiler.used, which plan_globals skips, list the
-       * global to keep it and are no access to it: VideoToolbox's implicit
-       * location expressions are all in llvm.compiler.used) */
-      for (unsigned k = 0; ok && k < c->m->num_globals; k++) {
-         if (k != i && !c->global_plan[k].skip && const_mentions(c->m->globals[k]->init, &g->base, 8))
-            ok = false;
+      if (!state) {
+         state = rzalloc_array(c->mem_ctx, enum fold_state, m->num_globals);
+         if (!state)
+            return; /* No folding. */
       }
+      state[i] = FOLD_CANDIDATE;
+   }
+   if (!state)
+      return;
 
-      for (unsigned fi = 0; ok && fi < c->m->num_functions; fi++) {
-         const struct air_function *f = c->m->functions[fi];
-         bool is_init = f->section && !strcmp(f->section, "air.static_init");
-         for (unsigned bi = 0; ok && bi < f->num_blocks; bi++) {
-            const struct air_block *blk = &f->blocks[bi];
-            for (unsigned ii = 0; ok && ii < blk->num_insts; ii++) {
-               const struct air_inst *in = blk->insts[ii];
-               for (unsigned oi = 0; ok && oi < in->num_operands; oi++) {
-                  const struct air_value *v = in->operands[oi];
-                  if (v == &g->base) {
-                     if (in->op == AIR_OP_LOAD && oi == 0 &&
-                         in->base.type == t) {
-                        continue;
-                     }
-                     if (in->op == AIR_OP_STORE && oi == 1 &&
-                         in->operands[0]->type == t && is_init) {
-                        stores++;
-                        continue;
-                     }
-                     ok = false;
-                  } else if (const_mentions(v, &g->base, 8)) {
-                     ok = false;
-                  }
+   /* The skipped linker lists such as llvm.compiler.used are not accesses. */
+   for (unsigned i = 0; i < m->num_globals; i++)
+      if (!c->global_plan[i].skip)
+         reject_escaped_globals(m, state, m->globals[i]->init, i, 8);
+
+   for (unsigned fi = 0; fi < m->num_functions; fi++) {
+      const struct air_function *f = m->functions[fi];
+      bool is_init = f->section && !strcmp(f->section, "air.static_init");
+      for (unsigned bi = 0; bi < f->num_blocks; bi++) {
+         const struct air_block *blk = &f->blocks[bi];
+         for (unsigned ii = 0; ii < blk->num_insts; ii++) {
+            const struct air_inst *in = blk->insts[ii];
+            for (unsigned oi = 0; oi < in->num_operands; oi++) {
+               const struct air_value *v = in->operands[oi];
+               if (!v || v->kind != AIR_VALUE_GLOBAL) {
+                  if (air_value_as_constant(v))
+                     reject_escaped_globals(m, state, v, m->num_globals, 8);
+                  continue;
                }
+               unsigned i = fold_global_index(m, v);
+               if (i == m->num_globals || state[i] == FOLD_INELIGIBLE)
+                  continue;
+               const struct air_type *t = m->globals[i]->value_type;
+               if (in->op == AIR_OP_LOAD && oi == 0 && in->base.type == t)
+                  continue;
+               if (in->op == AIR_OP_STORE && oi == 1 && in->operands[0]->type == t &&
+                   is_init && state[i] == FOLD_CANDIDATE)
+                  state[i] = FOLD_STORED;
+               else
+                  state[i] = FOLD_INELIGIBLE;
             }
          }
       }
-
-      if (ok && stores == 1)
-         pl->fold = true;
    }
+   for (unsigned i = 0; i < m->num_globals; i++)
+      c->global_plan[i].fold = state[i] == FOLD_STORED;
+   ralloc_free(state);
 }
 
-/* The global this operand IS -- not one it points into. Only a global used
- * directly as a load's or a store's pointer can be folded, and
- * plan_global_folding has already refused every other shape, so a linear scan
- * over the module's globals answers it exactly.
- */
+/* A folded load or store always names the whole global directly. */
 static struct air_global_plan *
 foldable_global_plan(struct air_ctx *c, const struct air_value *v)
 {
    if (!c->global_plan || !v || v->kind != AIR_VALUE_GLOBAL)
       return NULL;
-   for (unsigned i = 0; i < c->m->num_globals; i++) {
-      if (&c->m->globals[i]->base == v)
-         return c->global_plan[i].fold ? &c->global_plan[i] : NULL;
-   }
-   return NULL;
+   unsigned i = fold_global_index(c->m, v);
+   return i < c->m->num_globals && c->global_plan[i].fold ? &c->global_plan[i] : NULL;
 }
 
 /* A constant's bytes as the module lays the type out (air_type_alloc_size, member

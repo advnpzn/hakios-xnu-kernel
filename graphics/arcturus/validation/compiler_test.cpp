@@ -1130,6 +1130,18 @@ TEST(compiler_specialises_conditional_framebuffer_fetch) {
     CHECK(why.find("air.render_target output 8") != std::string::npos);
 }
 
+// The target selector escapes through the second ptrtoint in another
+// global's aggregate initializer. It cannot be specialized from its store.
+TEST(compiler_keeps_aliased_render_target_in_memory) {
+    if (!hasCompiler()) return;
+    auto bc = bitcodeOf("tri_escape_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    CHECK(compileStage(bc.data(), bc.size(), &why) == nullptr);
+    CHECK(why.find("air.render_target output with unresolved target") != std::string::npos);
+}
+
 // clz: the front end's uclz, which ir3 cannot translate -- it reported "Unhandled ALU op: uclz" and ended the process,
 // this test binary with it. Compiled now through 31 - ufind_msb, and the words carry no uclz left for ir3 to meet.
 TEST(a_kernel_counting_leading_zeros_compiles) {
