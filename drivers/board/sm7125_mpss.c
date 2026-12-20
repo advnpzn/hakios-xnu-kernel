@@ -6114,7 +6114,7 @@ atoll_glink_poll(void)
 }
 
 static bool
-atoll_smem_find_part(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_t *out_size)
+atoll_smem_lookup(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_t *out_size, uint64_t *table_start)
 {
 	volatile uint8_t *pt_win = (volatile uint8_t *)ml_io_map_unmappable(SMEM_MEMORY + SMEM_SIZE - PAGE_SIZE, PAGE_SIZE, WIMG_WCOMB);
 	if (!pt_win) return false;
@@ -6131,6 +6131,10 @@ atoll_smem_find_part(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_
 		return false;
 	}
 
+	/* The table can start inside the last XNU page. Return its observed
+	 * physical boundary, never the end of the page containing it. */
+	if (table_start) *table_start = SMEM_MEMORY + SMEM_SIZE - PAGE_SIZE +
+	    ((const volatile uint8_t *)ptable - pt_win);
 	bool found = false;
 	for (uint32_t i = 0; i < ptable->num_entries; i++) {
 		if (ptable->entry[i].size == 0) continue;
@@ -6146,6 +6150,12 @@ atoll_smem_find_part(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_
 	}
 	ml_io_unmap((vm_offset_t)pt_win, PAGE_SIZE);
 	return found;
+}
+
+static bool
+atoll_smem_find_part(uint16_t host0, uint16_t host1, uint64_t *out_phys, uint32_t *out_size)
+{
+	return atoll_smem_lookup(host0, host1, out_phys, out_size, NULL);
 }
 
 #include "sm7125_preflight.h"

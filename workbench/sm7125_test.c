@@ -47,14 +47,18 @@ enum { LP_OFFSET = 32, LP_SIZE = 512, LP_STEP = 40 };
 static uint8_t lp_page[PAGE_SIZE];
 static uint64_t lp_pa = SMEM_MEMORY + PAGE_SIZE + LP_OFFSET;
 static uint32_t lp_size = LP_SIZE;
+static const uint64_t lp_last_page = SMEM_MEMORY + SMEM_SIZE - PAGE_SIZE;
+static uint64_t lp_table = SMEM_MEMORY + SMEM_SIZE - SMEM_TABLE_SIZE;
 static unsigned lp_lookups, lp_maps, lp_unmaps, lp_peeks, lp_change;
 static bool lp_bad, lp_fail_map;
 
 static bool
-atoll_smem_find_part(uint16_t a, uint16_t b, uint64_t *pa, uint32_t *size)
+atoll_smem_lookup(uint16_t a, uint16_t b, uint64_t *pa, uint32_t *size, uint64_t *table)
 {
 	lp_lookups++;
 	if (a || b != 2) lp_bad = true;
+	if (!lp_table) return false;
+	*table = lp_table;
 	*pa = lp_pa;
 	*size = lp_size;
 	return lp_pa != 0;
@@ -64,7 +68,7 @@ static vm_offset_t
 ml_io_map_unmappable(vm_offset_t pa, vm_size_t size, unsigned flags)
 {
 	lp_maps++;
-	if (pa != SMEM_MEMORY + PAGE_SIZE || size != PAGE_SIZE || flags != WIMG_WCOMB) lp_bad = true;
+	if (pa != lp_pa - LP_OFFSET || size != PAGE_SIZE || flags != WIMG_WCOMB) lp_bad = true;
 	return lp_fail_map ? 0 : (vm_offset_t)lp_page;
 }
 
@@ -142,14 +146,22 @@ lpass(void)
 		lp_change = i ? reads : 3;
 		lp_peeks = 0;
 		sm7125_lpass_survey(1);
-		CHECK(strstr(socinfo_line, "unavailable"));
+		CHECK(strstr(socinfo_line, i ? "header changed" : "entry changed"));
 	}
 	lp_change = 0;
+	memset(part, 0, sizeof(h));
+	unsigned peeks = lp_peeks;
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "zero header") && lp_peeks == peeks + 2);
 	h.host0 = 0; h.host1 = 2;
 	h.free_uncached = sizeof(h);
 	memcpy(part, &h, sizeof(h));
 	sm7125_lpass_survey(1);
-	CHECK(strstr(socinfo_line, "443=0 429=0 478=0 479=0 480=0"));
+	CHECK(strstr(socinfo_line, "443=0 429=0 478=0 479=0 480=0") && !strstr(socinfo_line, "partition empty"));
+	h.free_cached = LP_SIZE;
+	memcpy(part, &h, sizeof(h));
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "partition empty"));
 	for (unsigned i = 0; i < 9; i++) {
 		memcpy(part, saved, LP_SIZE);
 		memcpy(&h, part, sizeof(h));
@@ -168,12 +180,26 @@ lpass(void)
 		memcpy(part, &h, sizeof(h));
 		memcpy(part + sizeof(h), &e, sizeof(e));
 		sm7125_lpass_survey(1);
-		CHECK(strstr(socinfo_line, "unavailable"));
+		const char *reasons[] = { "host pair", "partition bounds", "entry bounds", "partition bounds",
+		    "entry header", "entry bounds", "entry header", "entry bounds", "duplicate item" };
+		CHECK(strstr(socinfo_line, reasons[i]));
 	}
 	CHECK(!lp_bad && lp_maps == lp_unmaps);
+	/* XNU has 16 KiB pages. A valid slice can precede the 4 KiB table
+	 * on the very same page. Only the returned table boundary counts. */
+	memcpy(part, saved, LP_SIZE);
+	lp_pa = lp_last_page + LP_OFFSET;
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "443=24") && !lp_bad && lp_maps == lp_unmaps);
+	uint64_t normal_table = lp_table;
+	lp_table = lp_last_page;
+	unsigned before = lp_maps;
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "table bounds") && lp_maps == before);
+	lp_table = normal_table;
 	lp_fail_map = true;
 	sm7125_lpass_survey(1);
-	CHECK(strstr(socinfo_line, "unavailable") && lp_maps == lp_unmaps + 1);
+	CHECK(strstr(socinfo_line, "mapping failed") && lp_maps == lp_unmaps + 1);
 	unsigned maps = lp_maps;
 	lp_size = ~0u;
 	sm7125_lpass_survey(1);
@@ -182,6 +208,10 @@ lpass(void)
 	sm7125_lpass_survey(1);
 	lp_pa = 0;
 	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "no usable table entry"));
+	lp_table = 0;
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "table unavailable"));
 	CHECK(lp_maps == maps && !lp_bad);
 	return 0;
 }
