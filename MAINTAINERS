@@ -292,6 +292,7 @@ K:	cpufreq-epss, ddr-rpmh; cpufreq=, ddr=, membench=, cpuload=, cputop=
 MODEM
 F:	drivers/board/mpss.c
 F:	drivers/board/sm7125_mpss.c
+F:	drivers/board/sm7125_lpass.h
 F:	drivers/board/sm7125_preflight.h
 F:	drivers/board/sm7125_socinfo.h
 F:	drivers/board/sm7125_glink.h
