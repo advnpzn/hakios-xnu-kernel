@@ -179,10 +179,24 @@ qg_unavailable(struct qg_bus *bus, uint8_t reg, const char *stage, const char *o
 	return QG_NO_TEMP;
 }
 
-/* The single existing readback, never a retry. The conversion trigger
- * (0x47) has no readback. Retain the arbiter's specific error if any. */
+/* The arbiter can drop a read after GPIO1 is released. Until ADC5 is
+ * enabled, the peripheral ID, handoff, channel and delay controls are
+ * stable. Repeat only a dropped read, never a write or a mismatch. */
+static const char *
+qg_preflight(struct qg_bus *bus, uint8_t reg, uint8_t *bytes, unsigned count)
+{
+	for (unsigned attempt = 1; ; attempt++) {
+		const char *err = qg_read(bus->adc, reg, bytes, count);
+		if (!err || attempt == QG_MAX_ATTEMPTS || strcmp(err, SPMI_SAYS_DROPPED)) return err;
+		bus->preflight_retries++;
+	}
+}
+
+/* The trigger has no readback. The enable, restore and GPIO paths
+ * retain their single read, and a write error is always final. */
 static bool
-qg_verify(struct qg_bus *bus, vm_offset_t channel, uint8_t reg, uint8_t value, const char *stage, const char *err)
+qg_verify(struct qg_bus *bus, vm_offset_t channel, uint8_t reg, uint8_t value, const char *stage, const char *err,
+    bool preflight)
 {
 	uint8_t check;
 	if (err) {
@@ -190,7 +204,7 @@ qg_verify(struct qg_bus *bus, vm_offset_t channel, uint8_t reg, uint8_t value, c
 		return false;
 	}
 	if (reg == 0x47) return true;
-	err = qg_read(channel, reg, &check, 1);
+	err = preflight ? qg_preflight(bus, reg, &check, 1) : qg_read(channel, reg, &check, 1);
 	if (!err && check == value) return true;
 	qg_unavailable(bus, reg, stage, "readback", err ? err : "mismatch");
 	return false;
@@ -213,20 +227,7 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value, bool restore)
 	hakios_spmi_lock();
 	err = hakios_spmi_write(bus->writer, reg, value);
 	hakios_spmi_unlock();
-	return qg_verify(bus, bus->adc, reg, value, stage, err);
-}
-
-/* The PMIC arbiter sometimes drops the peripheral ID read just after
- * releasing GPIO1. Only repeat dropped, read-only preflight operations.
- * No write, write verification, trigger or conversion is replayed. */
-static const char *
-qg_preflight(struct qg_bus *bus, uint8_t reg, uint8_t *bytes, unsigned count)
-{
-	for (unsigned attempt = 1; ; attempt++) {
-		const char *err = qg_read(bus->adc, reg, bytes, count);
-		if (!err || attempt == QG_MAX_ATTEMPTS || strcmp(err, SPMI_SAYS_DROPPED)) return err;
-		bus->preflight_retries++;
-	}
+	return qg_verify(bus, bus->adc, reg, value, stage, err, !restore && (reg == 0x44 || reg == 0x45));
 }
 
 /* Only use an idle ADC5 user peripheral in the recorded handoff state for
@@ -290,7 +291,7 @@ qg_pin_enable(struct qg_bus *bus, bool on)
 	hakios_spmi_lock();
 	const char *err = hakios_spmi_write(bus->nvm_writer, 0x46, value);
 	hakios_spmi_unlock();
-	return qg_verify(bus, bus->nvm_pin, 0x46, value, on ? "pin-restore" : "pin-release", err);
+	return qg_verify(bus, bus->nvm_pin, 0x46, value, on ? "pin-restore" : "pin-release", err, false);
 }
 
 static int

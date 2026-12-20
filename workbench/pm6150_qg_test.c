@@ -41,6 +41,8 @@ static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
     usb = { .id = 0x13 }, adc = { .id = 0x31 };
 static bool stuck, lost, unstable, changing;
 static bool nvm_timeout, pin_mismatch, pin_drop;
+static unsigned setup_drops, triggers;
+static bool setup_mismatch, enable_drop, restore_drop;
 static unsigned pairs;
 static void
 write_pin(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
@@ -55,8 +57,15 @@ static void
 write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 {
 	if (!held || reg < 0x44 || reg > 0x47) bad++;
+	if (reg == 0x45 && v == 2 && p->reg[0x44] == 0x52) {
+		spmi.drop_reads = setup_drops;
+		if (setup_mismatch) return;
+	}
+	if (enable_drop && reg == 0x46 && v == 0x80) spmi.drop_reads = 1;
+	if (restore_drop && reg == 0x45 && v == 1) spmi.drop_reads = 1;
 	if (lost && reg == 0x45 && v == 1) return;
 	if (reg == 0x47) {
+		triggers++;
 		if ((p->id == 0x431 ? (p->reg[0x44] != 0x4d && p->reg[0x44] != 0x4f) :
 		    (p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52)) ||
 		    p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
@@ -84,7 +93,8 @@ main(int argc, char **argv)
 	if (argc != 2) {
 		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
 		    " invalid_v invalid_i small unstable changing dropped lost_reads silent timeout restore invalid_temp"
-		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault adc-drop adc-lost");
+		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault adc-drop adc-lost"
+		    " setup-drop setup-lost setup-mismatch enable-drop restore-drop setup-write-drop");
 		return 0;
 	}
 	board = "phone-video";
@@ -143,7 +153,16 @@ main(int argc, char **argv)
 		return 0;
 	}
 	bool inject = TEST("nvm-timeout") || TEST("pin-mismatch") || TEST("pin-drop") || TEST("dual-fault");
-	if (TEST("nvm") || TEST("snapshot") || inject) {
+	bool verify = TEST("setup-drop") || TEST("setup-lost") || TEST("setup-mismatch") ||
+	    TEST("enable-drop") || TEST("restore-drop");
+	if (TEST("setup-write-drop")) {
+		spmi.drop_writes = 1;
+		EXPECT(opened && !qg_set(&bus, 0x45, 2, false));
+		EXPECT(!bus.preflight_retries && !triggers && !adc.writes && bus.issue_count == 1);
+		EXPECT(!strcmp(bus.issues[0].operation, "write") && !strcmp(bus.issues[0].reason, SPMI_SAYS_DROPPED));
+		return 0;
+	}
+	if (TEST("nvm") || TEST("snapshot") || inject || verify) {
 		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f },
 		    .aux_adc_channel = 188, .nvm_gpio = 0xc0, .nvm_gpio_channel = 179, .cell_band = {151,450} };
 		struct qg_bus aux;
@@ -173,6 +192,32 @@ main(int argc, char **argv)
 		cfg2.aux_adc_channel--;
 		qg_board_open(&bus, &aux, &cfg2);
 		EXPECT(aux.writer && qg_temperature(&aux, 0x4a) == QG_NO_TEMP && !spmi.writes);
+		if (verify) {
+			/* Start a fresh sweep after the deliberate unavailable-route probe above. */
+			EXPECT(bus.issue_count == 1 && !strcmp(bus.issues[0].operation, "route"));
+			bus.issue_count = 0;
+			bool success = TEST("setup-drop");
+			setup_mismatch = TEST("setup-mismatch");
+			enable_drop = TEST("enable-drop");
+			restore_drop = TEST("restore-drop");
+			setup_drops = success ? 2 : TEST("setup-lost") ? 3 : 0;
+			int value = qg_nvm_temperature(&bus, 0x52);
+			EXPECT(bus.preflight_retries == (setup_drops ? 2 : 0) && !spmi.drop_reads);
+			EXPECT(value == (success ? qg_board_ntc(0x2d00) : QG_NO_TEMP));
+			EXPECT(bus.adc_fault == !success && bus.issue_count == (success ? 0u : 1u));
+			EXPECT(triggers == (success || restore_drop ? 1u : 0u));
+			EXPECT(adc.writes == (triggers ? 7u : enable_drop ? 6u : 5u));
+			EXPECT(adc.reg[0x44] == 0x4b && adc.reg[0x45] == 1 && !adc.reg[0x46]);
+			EXPECT(pin.reg[0x46] == 0x80 && pin.writes == 2);
+			if (!success) {
+				EXPECT(!strcmp(bus.issues[0].operation, "readback"));
+				EXPECT(!strcmp(bus.issues[0].reason, setup_mismatch ? "mismatch" : SPMI_SAYS_DROPPED));
+				unsigned before = spmi.transfers;
+				EXPECT(qg_nvm_temperature(&bus, 0x52) == QG_NO_TEMP && spmi.transfers == before);
+			}
+			EXPECT(!held && !bad && !spmi.denied && !spmi.elsewhere);
+			return 0;
+		}
 		if (TEST("snapshot") || inject) {
 			int32_t t[4];
 			uint64_t stamp;

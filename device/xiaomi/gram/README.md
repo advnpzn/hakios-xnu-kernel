@@ -272,6 +272,13 @@ periodic HID dictionary. Unavailable measurements stay unavailable.
 The daemon checks the readings, and the kernel still enforces the board's
 independent cooling policy. Keep the generated profile and library local.
 
+The ADC5 preflight count includes dropped SPMI reads of the channel
+and settling delay before enable. Each gets at most three attempts.
+A retry reads the same register and must still match the written value.
+Writes, mismatches, enable, triggers, conversions, GPIO and restore
+verification are never replayed. An invalid board sample still prevents
+GPU startup and stops a supervised boot.
+
 For the first UI commit, combine `GRAM_MANUAL_BOOT=1`,
 `GRAM_WATCHDOG_TRACE=1` and `GRAM_USTACKS=SpringBoard`. This samples just
 the first thread every two seconds starting at 25 seconds.
