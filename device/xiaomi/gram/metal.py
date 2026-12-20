@@ -12,6 +12,11 @@ import zlib
 from configure import require
 
 SETUP_LIBRARY = 'rootfs/System/Library/PrivateFrameworks/SetupAssistantSupportUI.framework/default.metallib'
+OPTIONAL_LIBRARIES = {
+    'setup_sha256': SETUP_LIBRARY,
+    'renderbox_sha256': 'rootfs/System/Library/PrivateFrameworks/RenderBox.framework/default.metallib',
+    'siri_sha256': 'rootfs/System/Library/PrivateFrameworks/SiriUICore.framework/default.metallib',
+}
 
 
 def preflight(source):
@@ -144,12 +149,13 @@ def stage_seed(seed, destination, binary, library_hash, source=None):
             'missing or oversized Metal seed manifest')
     info = json.loads(path.read_bytes())
     required = {'compiler', 'generation', 'quartzcore_sha256', 'files'}
-    require(isinstance(info, dict) and set(info) in (required, required | {'setup_sha256'}),
+    require(isinstance(info, dict) and required <= set(info) <= required | OPTIONAL_LIBRARIES.keys(),
             'unexpected Metal seed manifest')
-    if 'setup_sha256' in info:
-        require(source is not None and
-                info['setup_sha256'] == hashlib.sha256(shader_library(source / SETUP_LIBRARY)).hexdigest(),
-                'different SetupAssistantSupportUI shader library')
+    for key, library in OPTIONAL_LIBRARIES.items():
+        if key in info:
+            require(source is not None and
+                    info[key] == hashlib.sha256(shader_library(source / library)).hexdigest(),
+                    f'different {Path(library).parent.stem} shader library')
     compiler, generation, files = info['compiler'], info['generation'], info['files']
     require(isinstance(compiler, str) and re.fullmatch('[0-9a-f]{24}-a618', compiler) and
             compiler.encode() + b'\0' in binary and info['quartzcore_sha256'] == library_hash,

@@ -689,6 +689,31 @@ class Gram(unittest.TestCase):
                     request.replace('/24', '/0')):
             self.assertFalse(list(shader_seed.jobs([first + bad, first + vs, first + fs])))
 
+    def test_springboard_requires_complete_successful_specializations(self):
+        first = 'ArcturusEngine[SpringBoard 4]: link 7 '
+        second = first.replace('d 4', 'd 5')
+        request = 'request target 115 samples 4 linked 0 bytes 24/50'
+        vs = 'vs uber_vertex (uber_vertex) 0'
+        fs = 'fs uber_fragment (alias) 1 0=0+1=abc'
+        ok = 'ok target 115 samples 4 linked 0 in 93.1 ms'
+        log = [first + request, second + request, first + vs, second + 'vs siriChipVert (a) 1 0=0',
+               second + 'fs siriChipFrag (b) 0', first + fs, second + ok, first + ok]
+        self.assertEqual(list(shader_seed.springboard_jobs(log)), [
+            ('siri_sha256', ('siriChipVert', '0=0', 'siriChipFrag', '-', '4')),
+            ('renderbox_sha256', ('uber_vertex', '-', 'uber_fragment', '0=0:abc', '4'))])
+        setup = first.replace('SpringBoard', 'Setup')
+        combined = [first + request, setup + request, first + vs, setup + vs, first + fs,
+                    setup + fs.replace('abc', 'ff'), setup + ok, first + ok]
+        self.assertEqual([v[3] for k, v in shader_seed.springboard_jobs(combined)], ['0=0:ff', '0=0:abc'])
+        for changed in ([request, vs, fs], [request, vs, fs, ok.replace('ok', 'failed')],
+                        [request, vs, fs, ok.replace('115', '80')], [request, vs, fs, ok.replace('4', '1')],
+                        [request.replace('linked 0', 'linked 2'), vs, fs, ok], [request, vs, vs, fs, ok],
+                        [request, vs, fs, fs, ok], [request, vs.replace(' 0', ' 1 0=1'), fs, ok]):
+            self.assertFalse(list(shader_seed.springboard_jobs(first + line for line in changed)))
+        for bad in (fs.replace('0=0', '1=0'), fs.replace(' 1 ', ' 2 '), fs + '+2=1', fs + '+1=a',
+                    fs.replace('abc', 'f' * 17), fs.replace('uber_fragment', 'bad_fragment')):
+            self.assertFalse(list(shader_seed.springboard_jobs([first + request, first + vs, first + bad, first + ok])))
+
     def test_metal_seed_is_private_and_build_specific(self):
         compiler = 'a' * 24 + '-a618'
         binary = compiler.encode() + b'\0'
@@ -710,6 +735,17 @@ class Gram(unittest.TestCase):
         self.assertEqual(metal.stage_seed(self.out, self.out / 'both', binary, 'c' * 64, self.out), extra)
         with self.assertRaisesRegex(ValueError, 'SetupAssistant'):
             metal.stage_seed(self.out, self.out / 'unknown', binary, 'c' * 64)
+        for key in ('renderbox_sha256', 'siri_sha256'):
+            library = self.out / metal.OPTIONAL_LIBRARIES[key]
+            library.parent.mkdir(parents=True)
+            library.write_bytes(struct.pack('<4s12xQ64x', b'MTLB', 88))
+            extra[key] = hashlib.sha256(library.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps(extra))
+            self.assertEqual(metal.stage_seed(self.out, self.out / key, binary, 'c' * 64, self.out), extra)
+            library.write_bytes(struct.pack('<4s12xQ65x', b'MTLB', 89))
+            with self.assertRaisesRegex(ValueError, library.parent.stem):
+                metal.stage_seed(self.out, self.out / ('bad-' + key), binary, 'c' * 64, self.out)
+            library.write_bytes(struct.pack('<4s12xQ64x', b'MTLB', 88))
         setup.write_bytes(struct.pack('<4s12xQ65x', b'MTLB', 89))
         with self.assertRaisesRegex(ValueError, 'SetupAssistant'):
             metal.stage_seed(self.out, self.out / 'different', binary, 'c' * 64, self.out)
