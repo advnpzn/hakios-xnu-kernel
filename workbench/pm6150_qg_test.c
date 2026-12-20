@@ -42,6 +42,8 @@ static struct spmi_peripheral gauge = { .id = 0x48 }, charger = { .id = 0x10 },
 static bool stuck, lost, unstable, changing;
 static bool nvm_timeout, pin_mismatch, pin_drop;
 static unsigned setup_drops, triggers;
+static unsigned poll_drops;
+static bool conversion_fault;
 static bool setup_mismatch, enable_drop, restore_drop;
 static unsigned pairs;
 static void
@@ -70,6 +72,8 @@ write_adc(struct spmi_peripheral *p, uint8_t reg, uint8_t v)
 		    (p->reg[0x44] != 0x4a && p->reg[0x44] != 0x52)) ||
 		    p->reg[0x45] != 2 || p->reg[0x46] != 0x80 || v != 0x80) bad++;
 		p->reg[8] = stuck || (nvm_timeout && p->reg[0x44] == 0x52) ? 2 : 1;
+		if (conversion_fault) p->reg[8] |= 0x80;
+		spmi.drop_reads = poll_drops;
 		return;
 	}
 	p->reg[reg] = v;
@@ -94,7 +98,8 @@ main(int argc, char **argv)
 		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
 		    " invalid_v invalid_i small unstable changing dropped lost_reads silent timeout restore invalid_temp"
 		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault adc-drop adc-lost"
-		    " setup-drop setup-lost setup-mismatch enable-drop restore-drop setup-write-drop");
+		    " setup-drop setup-lost setup-mismatch enable-drop restore-drop setup-write-drop"
+		    " poll-drop poll-lost poll-timeout poll-fault");
 		return 0;
 	}
 	board = "phone-video";
@@ -137,6 +142,29 @@ main(int argc, char **argv)
 	if (TEST("wrong_mux")) cfg.thermistor++;
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
+	if (TEST("poll-drop") || TEST("poll-lost") || TEST("poll-timeout") || TEST("poll-fault")) {
+		bool success = TEST("poll-drop");
+		poll_drops = TEST("poll-lost") ? 3 : 2;
+		conversion_fault = TEST("poll-fault");
+		stuck = TEST("poll-timeout");
+		unsigned before = spmi.transfers;
+		int value = qg_temperature(&bus, 0x4a);
+		EXPECT(value == (success ? qg_ntc(0x2d00) : QG_NO_TEMP));
+		EXPECT(bus.poll_retries == 2 && !spmi.drop_reads && !bus.preflight_retries);
+		EXPECT(triggers == 1 && adc.writes == 7 && bus.adc_fault == !success);
+		/* 3 preflight reads, 7 writes and 6 checks, status polls,
+		 * one result read only after verified completion. */
+		EXPECT(spmi.transfers - before == 16u + (stuck ? 80u : 3u) + (unsigned)success);
+		EXPECT(adc.reg[0x44] == 0x4b && adc.reg[0x45] == 1 && !adc.reg[0x46]);
+		EXPECT(bus.issue_count == (success ? 0u : 1u));
+		if (!success) {
+			EXPECT(!strcmp(bus.issues[0].stage, "adc-poll"));
+			EXPECT(!strcmp(bus.issues[0].reason, stuck ? "timeout" :
+			    conversion_fault ? "conversion fault" : SPMI_SAYS_DROPPED));
+		}
+		EXPECT(!held && !bad && !spmi.denied && !spmi.elsewhere);
+		return 0;
+	}
 	if (TEST("adc-drop") || TEST("adc-lost")) {
 		bool fail = TEST("adc-lost");
 		EXPECT(opened && bus.writer);

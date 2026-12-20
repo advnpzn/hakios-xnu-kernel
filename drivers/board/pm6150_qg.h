@@ -12,6 +12,7 @@
 
 #define QG_NO_TEMP (-2730)
 #define QG_MAX_ATTEMPTS 3
+#define QG_STATUS_POLLS 80
 
 struct qg_issue {
 	const char *stage, *operation, *reason;
@@ -24,7 +25,7 @@ struct qg_bus {
 	bool adc_fault, board_adc, secondary;
 	/* One sweep: two inputs, three ADC restores and one GPIO restore.
 	 * Log only after the controls and pin have been restored. */
-	uint8_t input, issue_count, preflight_retries;
+	uint8_t input, issue_count, preflight_retries, poll_retries;
 	struct qg_issue issues[6];
 };
 
@@ -232,7 +233,7 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value, bool restore)
 
 /* Only use an idle ADC5 user peripheral in the recorded handoff state for
  * that PMIC. Restore all changed controls even on failure.
- * A failed transfer or timeout during a conversion disables further writes. */
+ * A conversion failure or timeout disables further writes. */
 static int
 qg_temperature(struct qg_bus *bus, uint8_t input)
 {
@@ -254,11 +255,23 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 		return qg_unavailable(bus, 8, "adc-idle", "read", err ? err : "busy");
 	if (qg_set(bus, 0x44, input, false) && qg_set(bus, 0x45, 2, false) && qg_set(bus, 0x46, 0x80, false) &&
 	    qg_set(bus, 0x47, 0x80, false)) {
-		unsigned j;
-		for (j = 0; j < 80; j++) {
+		unsigned j, drops = 0;
+		for (j = 0; j < QG_STATUS_POLLS; j++) {
 			delay(200);
 			if ((err = qg_read(bus->adc, 8, &status, 1))) {
+				/* A dropped observer transaction supplied no status.
+				 * Spend the next scheduled poll, never replay the trigger
+				 * or extend this conversion's original polling budget. */
+				if (!strcmp(err, SPMI_SAYS_DROPPED) && ++drops < QG_MAX_ATTEMPTS &&
+				    j + 1 < QG_STATUS_POLLS) {
+					bus->poll_retries++;
+					continue;
+				}
 				qg_unavailable(bus, 8, "adc-poll", "read", err);
+				break;
+			}
+			if (status & 0x80) { /* ADC5_USR_STATUS1_CONV_FAULT */
+				qg_unavailable(bus, 8, "adc-poll", "status", "conversion fault");
 				break;
 			}
 			if ((status & 3) == 1) {
@@ -268,7 +281,7 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 				break;
 			}
 		}
-		if (j == 80) qg_unavailable(bus, 8, "adc-poll", "wait", "timeout");
+		if (j == QG_STATUS_POLLS) qg_unavailable(bus, 8, "adc-poll", "wait", "timeout");
 	}
 	restored = qg_set(bus, 0x46, 0, true);
 	restored = qg_set(bus, 0x45, control[3], true) && restored;

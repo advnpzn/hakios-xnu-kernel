@@ -284,6 +284,9 @@ independent cooling policy. Keep the generated profile and library local.
 The ADC5 preflight count includes dropped SPMI reads of the channel
 and settling delay before enable. Each gets at most three attempts.
 A retry reads the same register and must still match the written value.
+After the trigger, up to two dropped status reads can use the next
+scheduled poll within the original 80 polls. A conversion fault takes
+precedence over the completion bit and invalidates the sample.
 Writes, mismatches, enable, triggers, conversions, GPIO and restore
 verification are never replayed. An invalid board sample still prevents
 GPU startup and stops a supervised boot.
