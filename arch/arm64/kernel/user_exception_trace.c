@@ -242,13 +242,13 @@ static thread_call_t ustacks_call;
 extern void bsd_getthreadname(void *uth, char *buffer);
 extern void loader_log_line(const char *line);
 
-/* Boot-arg sb_ipc=1 augments a slow SpringBoard main-thread stack sample
- * with the Mach destination. Nothing runs on the message path. */
+/* Boot-arg sb_ipc=1 traces slow SpringBoard Mach waits, sb_ipc=2 also samples Setup.
+ * Nothing runs on the message path. */
 static TUNABLE(uint32_t, sb_ipc_enabled, "sb_ipc", 0);
 struct sb_ipc_sample {
 	uint32_t destination;
 	int32_t message_id;
-	bool combined;
+	bool id_valid;
 };
 
 /* mach/syscall_sw.h: arm64 mach_msg2_trap is -47. Use only the scalar
@@ -268,12 +268,17 @@ sb_ipc_read(thread_t thread, const arm_saved_state_t *state, unsigned switches, 
 		uint64_t ports = get_saved_state_reg(state, 3);
 		uint32_t destination = (uint32_t)ports, reply = (uint32_t)(ports >> 32);
 		uint32_t receive = (uint32_t)(get_saved_state_reg(state, 5) >> 32);
-		if ((options & MACH_RCV_MSG) && MACH_PORT_VALID(destination) && MACH_PORT_VALID(receive)) {
+		if (hint == kThreadWaitPortSend && (options & MACH_SEND_MSG) && MACH_PORT_VALID(destination)) {
+			/* A send can wait for space without asking for a reply. */
+			sample.destination = destination;
+			sample.message_id = (int32_t)(get_saved_state_reg(state, 4) >> 32);
+			sample.id_valid = true;
+		} else if ((options & MACH_RCV_MSG) && MACH_PORT_VALID(destination) && MACH_PORT_VALID(receive)) {
 			if ((options & MACH_SEND_MSG) && reply == receive) {
 				/* Request and receive on its reply right in one trap. */
 				sample.destination = destination;
 				sample.message_id = (int32_t)(get_saved_state_reg(state, 4) >> 32);
-				sample.combined = true;
+				sample.id_valid = true;
 			} else if (!(options & MACH_SEND_MSG) && (options & MACH_RCV_SYNC_WAIT) &&
 			    hint == kThreadWaitPortReceive) {
 				/* Explicit sync destination only. No outgoing message ID. */
@@ -291,35 +296,40 @@ sb_ipc_read(thread_t thread, const arm_saved_state_t *state, unsigned switches, 
  * retaining the port. Ownership is current at lookup, not a send history. */
 static void
 sb_ipc_report(task_t task, int pid, uint64_t tid, uint64_t at, uint64_t off_cpu,
-    unsigned hint, struct sb_ipc_sample sample)
+    unsigned hint, struct sb_ipc_sample sample, bool setup)
 {
 	extern void hakios_tl(const char *format, ...) __printflike(1, 2);
-	static uint64_t previous;
-	static unsigned reports;
+	static uint64_t previous[2];
+	static unsigned reports[2];
 	uint64_t off_cpu_ns;
 	absolutetime_to_nanoseconds(off_cpu, &off_cpu_ns);
 	if (off_cpu_ns < 250 * NSEC_PER_MSEC) return;
 	lck_spin_lock(&user_trace_lock);
-	bool allowed = reports < 96 && (!reports || (at > previous && at - previous >= NSEC_PER_SEC));
+	bool allowed = reports[setup] < 96 && (!reports[setup] ||
+	    (at > previous[setup] && at - previous[setup] >= NSEC_PER_SEC));
 	if (allowed) {
-		previous = at;
-		reports++;
+		previous[setup] = at;
+		reports[setup]++;
 	}
 	lck_spin_unlock(&user_trace_lock);
 	if (!allowed) return;
 
 	ipc_port_t port;
 	int receiver = -1;
+	unsigned depth = 0, limit = 0;
 	bool resolved = ipc_port_translate_send(task->itk_space, sample.destination, &port) == KERN_SUCCESS;
 	if (resolved) {
 		receiver = ipc_port_get_receiver_task_locked(port, NULL);
+		depth = port->ip_messages.imq_msgcount;
+		limit = port->ip_messages.imq_qlimit;
 		ip_mq_unlock(port);
 	}
-	hakios_tl("sb-ipc: SpringBoard[%d] tid 0x%llx at %llu %s dest_name 0x%x resolved %u "
-	    "receiver_pid %d id_valid %u msg_id %d off_cpu_us %llu\n", pid, (unsigned long long)tid,
+	hakios_tl("sb-ipc: %s[%d] tid 0x%llx at %llu %s dest_name 0x%x resolved %u "
+	    "receiver_pid %d id_valid %u msg_id %d off_cpu_us %llu queue %u/%u\n",
+	    setup ? "Setup" : "SpringBoard", pid, (unsigned long long)tid,
 	    (unsigned long long)(at / 1000), hint == kThreadWaitPortSend ? "port_send" : "port_receive",
-	    sample.destination, (unsigned)resolved, receiver, (unsigned)sample.combined, sample.message_id,
-	    (unsigned long long)(off_cpu_ns / 1000));
+	    sample.destination, (unsigned)resolved, receiver, (unsigned)sample.id_valid, sample.message_id,
+	    (unsigned long long)(off_cpu_ns / 1000), depth, limit);
 }
 
 static void
@@ -354,8 +364,9 @@ ustacks_task(task_t task, struct proc *proc)
 	uint32_t first_hint = 0;
 	uint64_t first_off_cpu = 0;
 	struct sb_ipc_sample rpc = { 0 };
-	bool sample_ipc = sb_ipc_enabled == 1 && ustacks_threads == 1 &&
-	    !strcmp(proc_name_address(proc), "SpringBoard") && ustacks_selected("SpringBoard");
+	bool setup = sb_ipc_enabled == 2 && !strcmp(proc_name_address(proc), "Setup") && ustacks_selected("Setup");
+	bool sample_ipc = ustacks_threads == 1 && (setup || ((sb_ipc_enabled == 1 || sb_ipc_enabled == 2) &&
+	    !strcmp(proc_name_address(proc), "SpringBoard") && ustacks_selected("SpringBoard")));
 
 	task_lock(task);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
@@ -431,7 +442,7 @@ ustacks_task(task_t task, struct proc *proc)
 	clock_get_system_microtime(&secs, &usecs);
 	absolutetime_to_nanoseconds(mach_absolute_time(), &nanos);
 	if (rpc.destination) {
-		sb_ipc_report(task, proc_pid(proc), snap[0].tid, nanos, first_off_cpu, first_hint, rpc);
+		sb_ipc_report(task, proc_pid(proc), snap[0].tid, nanos, first_off_cpu, first_hint, rpc, setup);
 	}
 	snprintf(line, sizeof(line), "ustacks: %s[%d] %u threads, shared cache slide 0x%x, uptime %lu.%03u, at %llu\n",
 	    proc_name_address(proc), proc_pid(proc), count, slide, (unsigned long)secs, (unsigned)usecs / 1000, nanos / 1000);

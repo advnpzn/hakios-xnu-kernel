@@ -72,12 +72,14 @@ char *proc_name_address(struct proc *p) { (void)p; return fake_name; }
 /* Host model of the task's send-right lookup and scheduler locking.
  * Nested scheduler and port locks or logging while locked fail the test. */
 typedef int spl_t;
-typedef int *ipc_port_t;
+typedef struct fake_ipc_port {
+	struct { uint16_t imq_msgcount, imq_qlimit; } ip_messages;
+} *ipc_port_t;
 #define MACH_SEND_MSG 1
 #define MACH_RCV_MSG 2
 #define MACH_RCV_SYNC_WAIT 0x4000
 #define MACH_PORT_VALID(n) ((n) && (n) != UINT32_MAX)
-static int fake_port;
+static struct fake_ipc_port fake_port = { { 4, 5 } };
 static unsigned ipc_lookups, ipc_unlocks, scheduler_locks, ipc_logs;
 static bool at_sched, scheduler_locked, port_locked, task_locked, changed;
 static char ipc_line[256];
@@ -496,7 +498,7 @@ ipc_wait(void)
 	ipc_take();
 	CHECK(ipc_lookups == 1 && ipc_unlocks == 1 && ipc_logs == 1, "one locked lookup");
 	CHECK(!strcmp(ipc_line, "sb-ipc: SpringBoard[321] tid 0x1 at 5000000 port_receive dest_name 0x123 "
-	    "resolved 1 receiver_pid 65 id_valid 1 msg_id 72 off_cpu_us 1000000\n"), "%s", ipc_line);
+	    "resolved 1 receiver_pid 65 id_valid 1 msg_id 72 off_cpu_us 1000000 queue 4/5\n"), "%s", ipc_line);
 	clock_now += NSEC_PER_SEC - 1;
 	ipc_take();
 	CHECK(ipc_lookups == 1 && ipc_logs == 1, "bounded sampling");
@@ -524,6 +526,29 @@ ipc_wait(void)
 		ipc_take();
 	}
 	CHECK(ipc_logs == 96 && ipc_lookups == 96, "boot quota %u", ipc_logs);
+}
+
+static void
+ipc_setup_send(void)
+{
+	ipc_setup();
+	strlcpy(ustacks_name, "SpringBoard,backboardd,Setup", sizeof(ustacks_name));
+	sb_ipc_enabled = 2;
+	the_thread.block_hint = kThreadWaitPortSend;
+	the_state.x[1] = MACH_SEND_MSG;
+	the_state.x[3] = 0x123;
+	the_state.x[5] = 0;
+	fake_port.ip_messages.imq_msgcount = 5;
+	fake_name = "backboardd";
+	ipc_take();
+	CHECK(!ipc_lookups && !ipc_logs, "no backboardd send samples");
+	fake_name = "Setup";
+	ipc_take();
+	CHECK(ipc_logs == 1 && strstr(ipc_line, "Setup[321]") && strstr(ipc_line, "port_send dest_name 0x123") &&
+	    strstr(ipc_line, "receiver_pid 65 id_valid 1 msg_id 72") && strstr(ipc_line, "queue 5/5"), "%s", ipc_line);
+	fake_name = "SpringBoard";
+	ipc_take();
+	CHECK(ipc_logs == 2 && ipc_unlocks == 2 && strstr(ipc_line, "SpringBoard[321]"), "independent limits");
 }
 
 static void
@@ -587,6 +612,7 @@ main(int argc, char **argv)
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
 		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
 		{ "thread_wait", thread_wait }, { "ipc_wait", ipc_wait }, { "ipc_filters", ipc_filters },
+		{ "ipc_setup_send", ipc_setup_send },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 

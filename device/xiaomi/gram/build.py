@@ -185,11 +185,12 @@ def boot_line(board, stage='first'):
     elif first_boot(stage):
         args['loader_return_after'] = 'loader_return_after=900'
     ipc = os.environ.get('GRAM_SB_IPC', '0')
-    require(ipc in ('0', '1') and (ipc == '0' or
-            (trace == '1' and manual_boot(stage) and os.environ.get('GRAM_USTACKS') in ('SpringBoard', SETUP_TRACE))),
-            'GRAM_SB_IPC=1 requires supervised SpringBoard watchdog tracing')
-    if ipc == '1':
-        args['sb_ipc'] = 'sb_ipc=1'
+    if ipc != '0':
+        targets = os.environ.get('GRAM_USTACKS')
+        require(ipc in ('1', '2') and trace == '1' and manual_boot(stage) and
+                (targets == SETUP_TRACE or (ipc == '1' and targets == 'SpringBoard')),
+                'GRAM_SB_IPC requires supervised SpringBoard tracing, mode 2 also requires the Setup group')
+        args['sb_ipc'] = 'sb_ipc=' + ipc
     profile_ui = os.environ.get('GRAM_UI_PROFILE', '0')
     require(profile_ui in ('0', '1', 'backboardd') and (profile_ui == '0' or trace == '1'),
             'GRAM_UI_PROFILE requires supervised watchdog tracing and a supported UI target')

@@ -766,7 +766,7 @@ beside the code, so the file named in each heading has the full explanation.
 
 | Argument | What the source says |
 | --- | --- |
-| `sb_ipc` | sb_ipc=1 augments a slow SpringBoard main-thread stack sample with the Mach destination. |
+| `sb_ipc` | sb_ipc=1 traces slow SpringBoard Mach waits, sb_ipc=2 also samples Setup. |
 | `systrace` | Bring-up aid: with boot-arg systrace set, describe every fatal-looking exception a user thread takes, before it is delivered. |
 | `ustacks` | ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of the named processes is -- pc, lr and the return addresses up the stack. |
 | `ustacks_at` | ustacks=NAME[,NAME...] ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot (and then periodically) print where every thread of the named processes is -- pc, lr and the return addresses up the stack. |

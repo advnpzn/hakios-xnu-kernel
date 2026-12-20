@@ -347,6 +347,10 @@ For a supervised Setup launch trace, use
 `GRAM_USTACKS=SpringBoard,backboardd,Setup GRAM_SB_IPC=1` with
 `GRAM_MANUAL_BOOT=1 GRAM_WATCHDOG_TRACE=1`. This samples one thread per
 process every two seconds. Only SpringBoard gets Mach destination tracing.
+Use `GRAM_SB_IPC=2` with the same three targets to include Setup sends
+and replies. The rate and boot limits apply independently to each client.
+`queue` shows depth and limit at lookup. Check `resolved` before using
+these fields. There is no queue history or message body in these samples.
 If runningboardd ends Setup with code `0x8badf00d`, the same private
 trace captures its termination description. The SpringBoard observation
 setting leaves all runningboardd decisions in force.
