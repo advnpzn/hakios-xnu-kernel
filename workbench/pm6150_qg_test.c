@@ -226,11 +226,13 @@ main(int argc, char **argv)
 			battery_aux = aux;
 			battery_cooling = &cfg2;
 			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp);
+			EXPECT(hakios_battery_qg_usb() == -1);
 			aux_adc.reg[0x51] = 0x22;
 			unsigned before = spmi.transfers;
 			battery_qg_poll();
 			EXPECT(spmi.transfers - before == 84 && spmi.writes == 30 && !logged("qg: ADC5 "));
 			EXPECT(hakios_battery_qg_snapshot(t, &stamp) && stamp && hakios_battery_qg_ready());
+			EXPECT(hakios_battery_qg_usb() == 1 && !battery_charging);
 			EXPECT(t[0] == qg_ntc(0x2d00) && t[1] == qg_board_ntc(0x2d00));
 			EXPECT(t[2] == qg_board_ntc(0x2200) && t[3] == qg_board_ntc(0x2200));
 			if (inject) {
@@ -259,10 +261,14 @@ main(int argc, char **argv)
 			}
 			uint64_t first = stamp;
 			nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &advance);
+			EXPECT(hakios_battery_qg_usb() == -1);
 			EXPECT(!hakios_battery_qg_snapshot(t, &stamp) && !stamp && !hakios_battery_qg_ready());
 			for (unsigned i = 0; i < 4; i++) EXPECT(t[i] == QG_NO_TEMP);
 			adc.reg[0x51] = 0x18; /* fresh, but too warm to pass the readiness check */
+			usb.reg[0x10] = 0;
 			battery_qg_poll();
+			EXPECT(hakios_battery_qg_usb() == 0);
+			usb.reg[0x10] = 0x10;
 			EXPECT(hakios_battery_qg_snapshot(t, &stamp) && stamp > first && t[0] > 450);
 			EXPECT(!hakios_battery_qg_ready());
 			aux_adc.reg[0x51] = 0xff;

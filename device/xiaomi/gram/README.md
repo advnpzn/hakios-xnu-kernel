@@ -206,7 +206,8 @@ services. They cannot confirm actual touch response. A first dispatched
 digitizer event and a first button event are logged separately, without
 coordinates. An idle FT8756 may return `ff ff` on periodic polls. Check
 the controller's final report and contact counts after physical input.
-The return log splits reads by interrupt, active contact and idle poll.
+The return log splits reads by pending interrupt (edge or asserted
+line), active contact and idle poll.
 It also counts repeated active scans and scans with multiple moving
 fingers. None of these counters proves that a contact was deliberate.
 
@@ -216,6 +217,14 @@ in reverse to find redundant positions, then delivers events in order.
 Adjacent movements with one scan timestamp can share a HID hand, with
 one position update per moving finger. A key, landing, lift or short
 read ends the group. No timer holds input waiting for another record.
+
+As in Xiaomi's `gram-q-oss` FT8756 driver, the controller's USB mode
+follows cable presence even when the battery supplies net current.
+The touch thread uses a fresh PM6150 gauge sample after firmware startup
+and checks again between gestures. It verifies register `0x8b` before
+and after a change. A missing sample leaves the controller alone. Look
+for `ft8756: USB mode 1 verified` on the tethered phone. This controls
+only the panel's touch firmware. It never programs the charger.
 
 The GPU shares system RAM. The IOVA window describes addresses available
 for mappings. It does not reserve that much RAM on startup. Live allocations,

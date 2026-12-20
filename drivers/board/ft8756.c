@@ -269,6 +269,39 @@ fts_read(uint8_t address, uint8_t *data, uint32_t length)
 	return false;
 }
 
+/* MiCode gram-q-oss ft8756_spi/focaltech_ex_mode.c, MODE_CHARGER.
+ * This is a volatile setting in the touch controller. After loading
+ * firmware, or on USB changes, read it before writing and verify it.
+ * Unknown states leave the controller alone. */
+struct ft_usb_mode {
+	int requested;
+	unsigned remaining;
+};
+
+static void
+sync_usb_mode(struct ft_usb_mode *state, int usb, bool (*read_reg)(uint8_t, uint8_t *, uint32_t),
+    bool (*write_reg)(const uint8_t *, uint32_t))
+{
+	if (usb != 0 && usb != 1) return;
+	if (state->requested != usb) {
+		state->requested = usb;
+		state->remaining = 3;
+	}
+	if (!state->remaining) return;
+	state->remaining--;
+	const uint8_t cmd[] = { 0x8b, (uint8_t)usb };
+	uint8_t current;
+	if (read_reg(cmd[0], &current, 1) && current <= 1) {
+		bool changed = current != cmd[1];
+		if (!changed || (write_reg(cmd, sizeof(cmd)) && read_reg(cmd[0], &current, 1) && current == cmd[1])) {
+			state->remaining = 0;
+			printf("ft8756: USB mode %u verified (%s)\n", current, changed ? "updated" : "unchanged");
+			return;
+		}
+	}
+	if (!state->remaining) printf("ft8756: USB mode %d unconfirmed\n", usb);
+}
+
 static bool
 fts_chip_id(uint8_t *high, uint8_t *low)
 {
@@ -578,6 +611,7 @@ static void
 touch_thread(__unused void *arg, __unused wait_result_t result)
 {
 	uint32_t code, constants;
+	struct ft_usb_mode mode = { .requested = -1 };
 
 	firmware = hakios_image_file("fw", wiring->firmware, &firmware_length, NULL);
 	if (!fw_layout(firmware, firmware_length, &code, &constants)) {
@@ -597,9 +631,13 @@ touch_thread(__unused void *arg, __unused wait_result_t result)
 	interrupt_catch();
 	printf("ft8756: touch screen ready (%u x %u)\n", SCREEN_WIDTH, SCREEN_HEIGHT);
 	__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
-	for (unsigned tick = 1; begin_transfer(); tick++) {
+	for (unsigned tick = 1; !exiting(); tick++) {
 		bool active = false;
 		for (unsigned id = 0; id < MAX_POINTS; id++) active |= contact[id].down;
+		/* Never hold a transfer open while acquiring the battery lock.
+		 * Defer changes until contacts are up and there is no IRQ. */
+		int usb = !active && tick % 100 == 1 ? hakios_battery_qg_usb() : -1;
+		if (!begin_transfer()) break;
 		/* A periodic idle poll also checks that the controller is still
 		 * responding, independently of the interrupt routing. */
 		bool pending = interrupt_pending();
@@ -611,7 +649,12 @@ touch_thread(__unused void *arg, __unused wait_result_t result)
 			else reads_idle++;
 
 			bool read_ok = fts_read(0x01, packet, sizeof(packet));
-			if (!report_decode(read_ok ? packet : NULL) && !chip_ready()) break;
+			if (!report_decode(read_ok ? packet : NULL)) {
+				if (!chip_ready()) break;
+				mode.requested = -1;
+			}
+		} else if (usb >= 0) {
+			sync_usb_mode(&mode, usb, fts_read, fts_write);
 		}
 		__atomic_store_n(&busy, false, __ATOMIC_SEQ_CST);
 		sleep_ms(4);

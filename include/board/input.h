@@ -80,6 +80,7 @@ void hakios_ufs_report(const char *when); /* where reading the storage has spent
 bool hakios_ufs_dev(dev_t dev);           /* one of the storage's devices */
 int hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes); /* for drivers */
 bool hakios_battery_qg_ready(void);    /* a recent, in-range local voltage and thermistor reading */
+int hakios_battery_qg_usb(void);       /* USB present (1), absent (0), no fresh local sample (-1) */
 bool hakios_battery_board_temps(int32_t *nvm, int32_t *quiet);
 /* Cell, NVM, quiet and LCD in tenths of a degree C at one gauge poll. */
 bool hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at);

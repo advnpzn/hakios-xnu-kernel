@@ -19,6 +19,29 @@ static unsigned mapped, writes, bad, events, last_type, last_finger, last_x, las
 static unsigned fingers, most_fingers;
 static uint32_t registers[6][4];
 
+int hakios_battery_qg_usb(void) { return -1; }
+static unsigned mode_reads, mode_writes;
+static bool ignore_write, no_read, no_write;
+static uint8_t usb_mode;
+
+static bool
+mode_read(uint8_t reg, uint8_t *data, uint32_t len)
+{
+	if (reg != 0x8b || len != 1) bad++;
+	mode_reads++;
+	*data = usb_mode;
+	return !no_read;
+}
+
+static bool
+mode_write(const uint8_t *data, uint32_t len)
+{
+	if (len != 2 || data[0] != 0x8b || data[1] > 1) bad++;
+	mode_writes++;
+	if (!no_write && !ignore_write) usb_mode = data[1];
+	return !no_write;
+}
+
 vm_offset_t
 ml_io_map(vm_offset_t phys, vm_size_t size)
 {
@@ -97,11 +120,46 @@ main(int argc, char **argv)
 {
 	if (argc != 2) {
 		puts("tiles overlap missing bad_frequency bad_geometry bounds pins report multi lost invalid firmware crc "
-		    "stale malformed terminator replace frame");
+		    "stale malformed terminator replace frame usb-mode usb-fault");
 		return 0;
 	}
 	struct hakios_board b = test_board;
 	struct hakios_tiled_pins *pins = &b.tiled_pins;
+	if (TEST("usb-mode") || TEST("usb-fault")) {
+		struct ft_usb_mode state = { .requested = -1 };
+		sync_usb_mode(&state, -1, mode_read, mode_write);
+		sync_usb_mode(&state, 2, mode_read, mode_write);
+		EXPECT(!mode_reads && !mode_writes);
+		if (TEST("usb-fault")) {
+			no_read = true;
+			sync_usb_mode(&state, 1, mode_read, mode_write);
+			no_read = false;
+			usb_mode = 0xff;
+			sync_usb_mode(&state, 1, mode_read, mode_write);
+			EXPECT(!mode_writes && state.remaining == 1);
+			usb_mode = 0;
+			no_write = true;
+			for (unsigned i = 0; i < 8; i++) sync_usb_mode(&state, 1, mode_read, mode_write);
+			EXPECT(mode_writes == 1 && !state.remaining && mode_reads == 3);
+			no_write = false;
+			state.requested = -1;
+			ignore_write = true;
+			sync_usb_mode(&state, 1, mode_read, mode_write);
+			EXPECT(state.remaining == 2 && mode_reads == 5 && !usb_mode);
+			ignore_write = false;
+		}
+		sync_usb_mode(&state, 1, mode_read, mode_write);
+		EXPECT(usb_mode == 1 && !state.remaining);
+		unsigned before = mode_writes, reads = mode_reads;
+		sync_usb_mode(&state, 1, mode_read, mode_write);
+		EXPECT(mode_writes == before && mode_reads == reads);
+		state.requested = -1; /* controller recovery */
+		sync_usb_mode(&state, 1, mode_read, mode_write);
+		EXPECT(mode_writes == before && mode_reads == reads + 1);
+		sync_usb_mode(&state, 0, mode_read, mode_write);
+		EXPECT(!usb_mode && mode_writes == before + 1 && !bad);
+		return 0;
+	}
 	if (TEST("tiles")) {
 		EXPECT(hakios_tiled_gpio(pins, 0) == 0x100000 && hakios_tiled_gpio(pins, 5) == 0x905000);
 		EXPECT(!hakios_tiled_gpio(pins, 256) && !hakios_tiled_gpio(pins, 7));

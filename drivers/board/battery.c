@@ -475,6 +475,17 @@ battery_qg_fresh_locked(void)
 	       now >= fresh && now - fresh < max_age ? fresh : 0;
 }
 
+/* USB presence is independent of the sign of the battery current. Use
+ * the last complete gauge sample without issuing any PMIC commands. */
+int
+hakios_battery_qg_usb(void)
+{
+	lck_mtx_lock(&battery_report_lock);
+	int usb = battery_qg_fresh_locked() ? !!battery_charger_present : -1;
+	lck_mtx_unlock(&battery_report_lock);
+	return usb;
+}
+
 /* One ADC sweep, in tenths C. Fresh readings outside the charging or
  * cooling bands are important to consumers and must still be reported. */
 bool
@@ -615,6 +626,12 @@ battery_qg_poll(void)
 	}
 }
 #else
+int
+hakios_battery_qg_usb(void)
+{
+	return -1;
+}
+
 bool
 hakios_battery_qg_snapshot(int32_t temperatures[4], uint64_t *sampled_at)
 {
