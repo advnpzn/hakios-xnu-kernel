@@ -2971,6 +2971,54 @@ a618_clock_khz(uint32_t cycles, uint32_t ticks)
 	return ticks ? (uint32_t)(((uint64_t)cycles * 19200 + ticks / 2) / ticks) : 0;
 }
 
+/* Keep looking for slow submissions after the short startup check. The
+ * governor already knows the oldest pending fence and wakes on its own.
+ * Time only observations of the SAME head (later submissions may queue
+ * behind it), never the interval from submission to first observation.
+ * This is a lower bound on time at the head, not the time of a draw. */
+struct a618_head {
+	uint64_t first_us, last_us;
+	uint32_t fence, behind, attempts;
+	struct a618_sample previous;
+	uint32_t requested, khz, ticks;
+};
+
+/* Under a618_clock_lock. A few samples at the governor's existing cadence,
+ * no extra worker, clock selection or register access on the submit path.
+ * One accepted busy window is a spot measurement, not a rate for the
+ * entire submission. Do not substitute the requested rate if none pass. */
+static bool
+a618_slow_head(struct a618_head *head, uint32_t retired, uint32_t sent, uint64_t us, struct a618_head *report)
+{
+	if (a618_clock_check != 1) return false;
+	uint32_t fence = (int32_t)(sent - retired) > 0 ? retired + 1 : 0;
+	if (!fence || head->fence != fence) {
+		bool show = head->fence && head->last_us - head->first_us >= 100000;
+		if (show) *report = *head;
+		*head = (struct a618_head){ .fence = fence, .first_us = us, .last_us = us };
+		return show;
+	}
+
+	uint64_t gap = us - head->last_us;
+	head->last_us = us;
+	head->behind = MAX(head->behind, sent - fence);
+	if (us - head->first_us < 100000 || head->khz || head->attempts >= 8) return false;
+	head->attempts++;
+	struct a618_sample now;
+	uint32_t idle = 0;
+	if (!a618_snapshot(&now, &idle) || now.fence != fence) {
+		head->previous.fence = 0;
+		return false;
+	}
+	if (gap <= 12000 && a618_busy_window(&head->previous, &now)) {
+		head->ticks = now.xo - head->previous.xo;
+		head->khz = a618_clock_khz(now.cycles - head->previous.cycles, head->ticks);
+		head->requested = gpu_speeds[now.row].khz;
+	}
+	head->previous = now;
+	return false;
+}
+
 /* No timestamp packets, locks on submission, or debug mux transactions.
  * Report adjacent accepted windows together, after dropping the clock lock. */
 static void
@@ -3071,7 +3119,8 @@ static void
 a618_govern(void)
 {
 	struct a618_load load = { .row = gpu_speed };
-	uint32_t reports = 0;
+	struct a618_head head = {}, report;
+	uint32_t reports = 0, slow = 0;
 	if (a618_clock_check == 1 && a618_dvfs == 1) {
 		thread_t thread;
 		a618_clock_row = gpu_speed;
@@ -3095,10 +3144,12 @@ a618_govern(void)
 		}
 		volatile uint32_t *retired = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
 		to_memory((vm_offset_t)retired, sizeof(*retired));
-		bool pending = (int32_t)(*retired - fence) < 0;
+		uint32_t done = *retired;
+		bool pending = (int32_t)(done - fence) < 0;
 		if (!pending) load.retired = fence;
 		uint64_t ns;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+		bool show = slow < 16 && a618_slow_head(&head, done, fence, ns / 1000, &report);
 		uint32_t ceiling = hakios_thermal_gpu_ceiling();
 		uint32_t next = a618_target_row(&load, ns / 1000, pending, ticks, ceiling);
 		if (next != load.row) {
@@ -3118,6 +3169,13 @@ a618_govern(void)
 			}
 		}
 		lck_mtx_unlock(&a618_clock_lock);
+		if (show) {
+			slow++;
+			hakios_say("adreno: A618 slow fence %u first %llu us head observed %llu us queued behind %u "
+			    "busy window xo %u requested %u kHz measured %u kHz (0 unavailable)\n",
+			    report.fence, report.first_us, report.last_us - report.first_us, report.behind,
+			    report.ticks, report.requested, report.khz);
+		}
 	}
 }
 #endif

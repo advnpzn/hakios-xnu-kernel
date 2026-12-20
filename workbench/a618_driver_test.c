@@ -75,7 +75,8 @@ static uint32_t *reg(vm_offset_t addr)
 	return reg_space + addr / 4;
 }
 
-uint32_t hakios_test_rd(vm_offset_t addr) { return *reg(addr); }
+static unsigned reads;
+uint32_t hakios_test_rd(vm_offset_t addr) { reads++; return *reg(addr); }
 static void process_ring(uint32_t end);
 void hakios_test_wr(vm_offset_t addr, uint32_t n)
 {
@@ -191,7 +192,7 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce dvfs clocks");
+		puts("tile pixel guard fence faults activate denied timeout during_fence after_fence registry quiesce dvfs clocks slow");
 		return 0;
 	}
 #define CASE(s) (!strcmp(argv[1], (s)))
@@ -205,7 +206,53 @@ main(int argc, char **argv)
 	} else {
 		EXPECT(a618_blit_check() && a618_gpu_ready == 1);
 		EXPECT(blits == 4 && fences == 2 && a618_report.request_mhz == 267);
-		if (CASE("clocks")) {
+		if (CASE("slow")) {
+			struct a618_head head = {}, report = {};
+			uint32_t *retired = scratch + GPU_FENCE_AT / 4;
+			uint32_t *cp = reg(gpu.base + A618_CP_CYCLES), *busy = reg(gpu.base + A618_RBBM_CYCLES);
+			uint32_t *xo = reg(gmu.base + GMU_ALWAYS_ON_COUNTER_L);
+			*reg(gpu.base + A618_RBBM_SELECT) = A618_MASKED_BUSY;
+			*reg(gpu.base + RBBM_STATUS) = RBBM_STATUS_BUSY;
+			a618_metal_state = 2;
+			a618_clock_row = gpu_speed;
+			*retired = 17;
+			a618_submitted(21, 0);
+			unsigned before = reads;
+			EXPECT(!a618_slow_head(&head, 17, 18, 1, &report) && !head.fence); /* off */
+			a618_clock_check = 1;
+			EXPECT(!a618_slow_head(&head, 17, 18, 100, &report));
+			EXPECT(!a618_slow_head(&head, 17, 19, 100099, &report) && !head.attempts);
+			EXPECT(reads == before);
+			*cp = *busy = *xo = UINT32_MAX - 100;
+			EXPECT(!a618_slow_head(&head, 17, 20, 100100, &report) && head.attempts == 1);
+			*cp += 6000000; *busy += 6000000; *xo += 153600;
+			a618_clock_epoch++;
+			EXPECT(!a618_slow_head(&head, 17, 21, 108100, &report) && !head.khz);
+			*cp += 6000000; *busy += 6000000; *xo += 153600;
+			EXPECT(!a618_slow_head(&head, 17, 21, 116100, &report) && head.khz == 750000);
+			EXPECT(!a618_slow_head(&head, 17, 21, 3000100, &report) && head.attempts == 3);
+			/* The three buffers waiting behind a long head aren't charged its time. */
+			*retired = 18;
+			EXPECT(a618_slow_head(&head, 18, 21, 3008100, &report));
+			EXPECT(report.fence == 18 && report.behind == 3 && report.last_us - report.first_us == 3000000);
+			EXPECT(report.requested == 267000 && report.khz == 750000 && report.ticks == 153600);
+			EXPECT(head.fence == 19 && !head.khz && !head.attempts);
+			*retired = 21;
+			EXPECT(!a618_slow_head(&head, 21, 21, 3016100, &report) && !head.fence);
+			/* A transition between reading the head and sampling, then quiesce.
+			 * Never carry a window across the change or report the vote as a reading. */
+			a618_submitted(24, 0);
+			EXPECT(!a618_slow_head(&head, 21, 24, 3020000, &report));
+			*retired = 22;
+			EXPECT(!a618_slow_head(&head, 21, 24, 3120000, &report) && !head.previous.fence);
+			a618_quiesce();
+			before = reads;
+			for (int i = 1; i <= 10; i++)
+				EXPECT(!a618_slow_head(&head, 21, 24, 3120000 + 8000 * i, &report));
+			EXPECT(a618_slow_head(&head, 24, 24, 3220000, &report));
+			EXPECT(reads == before);
+			EXPECT(report.attempts == 8 && !report.khz && !report.requested && !report.ticks);
+		} else if (CASE("clocks")) {
 			struct a618_sample a, b;
 			uint32_t idle = 0;
 			uint32_t *retired = scratch + GPU_FENCE_AT / 4;
