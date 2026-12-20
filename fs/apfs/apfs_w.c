@@ -1287,34 +1287,86 @@ apfs_w_take_io(struct apfs_w *w)
 	return l;
 }
 
+/*
+ * Only the copies before the first flush may be grouped by address. Merge
+ * them stably (an earlier write to the same block must still go first).
+ * Leave the caller's list alone. Two arrays, at most 64 KiB on arm64 and
+ * eleven passes. Large or already ordered transactions need no scratch.
+ */
+static const struct apfs_wio *
+io_order(const struct apfs_wiolist *l, struct apfs_wio **scratch)
+{
+	const uint32_t n = l->super_from;
+	const struct apfs_wio *src = l->v;
+	struct apfs_wio *dst;
+	uint32_t i;
+
+	if (n > l->n || n > 2048) {
+		return src;
+	}
+	for (i = 1; i < n && src[i - 1].addr <= src[i].addr; i++) {
+	}
+	if (i >= n || (*scratch = apfs_alloc(2 * n * sizeof(*dst))) == NULL) {
+		return src;
+	}
+	dst = *scratch;
+	for (uint32_t width = 1; width < n; width *= 2) {
+		for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+			uint32_t mid = lo + width < n ? lo + width : n;
+			uint32_t end = mid + width < n ? mid + width : n;
+			uint32_t a = lo, b = mid;
+
+			for (uint32_t k = lo; k < end; k++) {
+				if (b == end || (a < mid && src[a].addr <= src[b].addr)) {
+					dst[k] = src[a++];
+				} else {
+					dst[k] = src[b++];
+				}
+			}
+		}
+		src = dst;
+		dst = dst == *scratch ? *scratch + n : *scratch;
+	}
+	return src;
+}
+
 /* The blocks before the superblock, a flush, the superblock's, a flush: the order that keeps the last checkpoint whole */
 int
 apfs_w_io_write(const struct apfs_dev *dev, uint32_t bs, const struct apfs_wiolist *l)
 {
 	const uint32_t most = 64;       /* blocks one write takes, when they lie one after another */
 	uint8_t *run = apfs_alloc((size_t)most * bs);
+	struct apfs_wio *scratch = NULL;
+	const struct apfs_wio *v;
 	int err = 0;
 
 	if (run == NULL) {
 		return ENOMEM;
 	}
+	v = io_order(l, &scratch);
 	for (uint32_t i = 0; i < l->n && err == 0;) {
 		uint32_t j = i + 1;
 
-		if (i == l->super_from && dev->flush != NULL && (err = dev->flush(dev->ctx)) != 0) {
-			break;
+		if (i == l->super_from) {
+			v = l->v;
+			if (dev->flush != NULL && (err = dev->flush(dev->ctx)) != 0) {
+				break;
+			}
 		}
-		while (j < l->n && j != l->super_from && j - i < most && l->v[j].addr == l->v[j - 1].addr + 1) {
+		while (j < l->n && j != l->super_from && j - i < most && v[j].addr == v[j - 1].addr + 1) {
 			j++;
 		}
 		for (uint32_t k = i; k < j; k++) {
-			memcpy(run + (size_t)(k - i) * bs, l->v[k].data, bs);
+			memcpy(run + (size_t)(k - i) * bs, v[k].data, bs);
 		}
-		err = dev->write(dev->ctx, l->v[i].addr * bs, run, (size_t)(j - i) * bs);
+		err = dev->write(dev->ctx, v[i].addr * bs, run, (size_t)(j - i) * bs);
 		i = j;
 	}
 	if (err == 0 && dev->flush != NULL) {
 		err = dev->flush(dev->ctx);
+	}
+	if (scratch != NULL) {
+		apfs_free(scratch, 2 * l->super_from * sizeof(*scratch));
 	}
 	apfs_free(run, (size_t)most * bs);
 	return err;

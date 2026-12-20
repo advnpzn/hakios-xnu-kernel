@@ -1,6 +1,7 @@
 /*
  * Tests of the APFS write path's pieces on the build machine, against images that apfsck (apfsprogs) then judges.
  *
+ *   apfs-wtest io-order        deferred write runs, duplicate blocks and both flushes (no image)
  *   apfs-wtest queues IMAGE     free-queue pressure at mount and after one small allocation, no writeback
  *   apfs-wtest commit IMAGE [N] N transactions (1) that change nothing: the checkpoint machinery alone
  *   apfs-wtest mkdirs IMAGE N   N directories (and as many empty files) made under the root, one transaction
@@ -142,6 +143,74 @@ cmd_repack(const char *path)
 	printf("repack: %llu nodes, %llu written back changed, %llu failed\n", (unsigned long long)nodes,
 	    (unsigned long long)changed, (unsigned long long)failed);
 	return failed != 0;
+}
+
+/* Each digit identifies a block's contents by its index in the input list.
+ * A flush has no contents. Block 13 is contiguous but across the barrier. */
+static const struct {
+	uint64_t addr;
+	const char *contents;
+} io_expected[] = {
+	{ 7, "520" }, { 9, "4316" }, { 0, "" }, { 13, "7" }, { 0, "8" }, { 0, "" }
+};
+static unsigned io_step, io_fail;
+
+static int
+io_check(void *ctx, uint64_t off, const void *buf, size_t len)
+{
+	unsigned i = io_step++;
+
+	if (i >= sizeof(io_expected) / sizeof(io_expected[0]) ||
+	    off != io_expected[i].addr * BS || len != strlen(io_expected[i].contents) * BS ||
+	    (buf == NULL) != (len == 0)) {
+		return EINVAL;
+	}
+	for (size_t k = 0; k < len; k += BS) {
+		if (((const uint8_t *)buf)[k] != io_expected[i].contents[k / BS]) {
+			return EINVAL;
+		}
+	}
+	return io_step == io_fail ? EIO : 0;
+}
+
+static int
+io_flush(void *ctx)
+{
+	return io_check(ctx, 0, NULL, 0);
+}
+
+static int
+cmd_io_order(void)
+{
+	const unsigned steps = sizeof(io_expected) / sizeof(io_expected[0]);
+	const struct apfs_dev dev = { .write = io_check, .flush = io_flush };
+	const uint64_t addr[] = { 9, 11, 8, 10, 9, 7, 12, 13, 0 };
+	enum { n = sizeof(addr) / sizeof(addr[0]) };
+	uint8_t data[n][BS] = {0};
+	struct apfs_wio v[n];
+	struct apfs_wiolist l = { .v = v, .n = n, .room = n, .super_from = n - 2 };
+
+	for (unsigned i = 0; i < n; i++) {
+		data[i][0] = '0' + i;
+		v[i] = (struct apfs_wio){ addr[i], data[i] };
+	}
+	/* First succeed, then fail each write and flush. No later callback may run. */
+	for (io_fail = 0; io_fail <= steps; io_fail++) {
+		io_step = 0;
+		if (apfs_w_io_write(&dev, BS, &l) != (io_fail ? EIO : 0) ||
+		    io_step != (io_fail ? io_fail : steps)) {
+			fprintf(stderr, "io-order: unexpected step %u (fault at %u)\n", io_step, io_fail);
+			return 1;
+		}
+		for (unsigned i = 0; i < n; i++) {
+			if (v[i].addr != addr[i] || v[i].data != data[i]) {
+				fprintf(stderr, "io-order: input changed at %u\n", i);
+				return 1;
+			}
+		}
+	}
+	puts("io-order: stable runs, barriers and error propagation passed");
+	return 0;
 }
 
 static int fd_dev;
@@ -1392,6 +1461,9 @@ cmd_purge(const char *path)
 int
 main(int argc, char **argv)
 {
+	if (argc == 2 && strcmp(argv[1], "io-order") == 0) {
+		return cmd_io_order();
+	}
 	if (argc == 3 && strcmp(argv[1], "queues") == 0) {
 		return cmd_queues(argv[2]);
 	}
@@ -1416,6 +1488,6 @@ main(int argc, char **argv)
 	if (argc == 3 && strcmp(argv[1], "repack") == 0) {
 		return cmd_repack(argv[2]);
 	}
-	fprintf(stderr, "usage: apfs-wtest commit IMAGE [N] | repack IMAGE\n");
+	fprintf(stderr, "usage: apfs-wtest io-order | commit IMAGE [N] | repack IMAGE\n");
 	return 2;
 }

@@ -2645,6 +2645,7 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 	bool again;
 	uint64_t commits, usec, longest, ops, fsyncs, start = mach_absolute_time(), ns;
 	uint64_t payload, pressure;
+	uint64_t writes = 0, write_us = 0, flushes = 0, flush_us = 0;
 	struct rw_commit_times phases = {0};
 
 	do {
@@ -2659,7 +2660,13 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 		fsyncs = rm->rm_fsyncs;
 		payload = rm->rm_write_payload;
 		pressure = rm->rm_pressure;
-		if (rm->rm_trace_writers) phases = rm->rm_phases;
+		if (rm->rm_trace_writers) {
+			phases = rm->rm_phases;
+			writes = rm->rm_n_dwrite;
+			write_us = rm->rm_t_dwrite;
+			flushes = rm->rm_n_flush;
+			flush_us = rm->rm_t_flush;
+		}
 		rw_unlock_shared(rm);
 		lck_mtx_unlock(&rm->rm_cmtx);
 	} while (again);
@@ -2673,6 +2680,9 @@ rw_sync_on_return(mount_t mp, __unused void *arg)
 		    (unsigned long long)commits, (unsigned long long)rw_elapsed_us(phases.prepare),
 		    (unsigned long long)rw_elapsed_us(phases.io), (unsigned long long)rw_elapsed_us(phases.relock),
 		    (unsigned long long)rw_elapsed_us(phases.finish));
+		printf("apfs-rw: transaction writes %llu write_us %llu flushes %llu flush_us %llu\n",
+		    (unsigned long long)writes, (unsigned long long)write_us,
+		    (unsigned long long)flushes, (unsigned long long)flush_us);
 	}
 	printf("apfs-rw: payload %llu bytes, strategy %llu bytes, transaction %llu bytes, pressure %llu\n",
 	    (unsigned long long)payload, (unsigned long long)os_atomic_load(&rm->rm_strategy_bytes, relaxed),
