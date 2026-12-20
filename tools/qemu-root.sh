@@ -136,7 +136,7 @@ if [ "$disk" = --disk-darwin ] || [ "$disk" = --disk-metal ]; then
 				install -d -m 755 "$W/root/ThermalMonitor"
 				install -m 644 "$metadata/N104AP-Info.plist" "$W/root/ThermalMonitor/"
 			fi
-			for f in libhakios-backlight.dylib libhakios-brightness.dylib; do
+			for f in libhakios-backlight.dylib libhakios-brightness.dylib libhakios-input.dylib; do
 				test -s "$metadata/$f" && test ! -L "$metadata/$f" || exit 2
 				install -m 755 "$metadata/$f" "$W/root/lib/"
 			done

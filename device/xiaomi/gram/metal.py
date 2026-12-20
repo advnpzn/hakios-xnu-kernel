@@ -67,8 +67,9 @@ def check_native(binary, expected_kind):
 
 
 def build_display(directory, env):
-    """Build the two shared display libraries with Arcturus's native arm64e toolchain."""
-    source = Path(__file__).resolve().parents[3] / 'components/brightness'
+    """Build the input and display libraries with Arcturus's native arm64e toolchain."""
+    root = Path(__file__).resolve().parents[3]
+    source = root / 'components/brightness'
     theos = Path(env['THEOS'])
     tools = theos / 'toolchain/linux/iphone/bin'
     sdk = env.get('DARWIN_SDK') or theos / 'sdks/iPhoneOS16.5.sdk'
@@ -78,7 +79,7 @@ def build_display(directory, env):
     flags = [compiler, '-arch', 'arm64e', '-isysroot', sdk, '-O1', '-mios-version-min=16.0',
              f'--ld-path={linker}', '-fblocks', '-dynamiclib', '-framework', 'CoreFoundation', '-lobjc']
     hashes = {}
-    modules = ['backlight', 'brightness']
+    modules = ['backlight', 'brightness', 'input']
     if env.get('GRAM_THERMAL_BRIDGE') == '1':
         modules.append('thermal')
     for module in modules:
@@ -87,11 +88,18 @@ def build_display(directory, env):
         install = '/private/preboot/lib/' + name
         options = ['-DHAKIOS_NATIVE_IDLE=1'] if module == 'backlight' else []
         client = Path(__file__).with_name('thermal_client.c') if module == 'thermal' else source / f'inject_{module}.c'
+        if module == 'input':
+            client = root / 'userland/userland/src/inject_input.c'
+            options = ['-framework', 'IOKit']
         subprocess.run([*flags, *options, '-install_name', install, client,
                         '-o', output], env=env, check=True)
         subprocess.run([ldid, '-S', output], env=env, check=True)
         binary = output.read_bytes()
         check_native(binary, 6)  # MH_DYLIB
+        if module == 'input':
+            require(all(marker in binary for marker in (b'/dev/hakios-touch\0',
+                    b'_IOHIDVirtualServiceClientDispatchEvent\0', b'_IOHIDEventCreateDigitizerFingerEvent\0',
+                    b'_IOHIDEventCreateKeyboardEvent\0')), 'missing hardware input bridge')
         require(install.encode() + b'\0' in binary, 'wrong install name for ' + name)
         hashes['lib/' + name] = hashlib.sha256(binary).hexdigest()
     return hashes

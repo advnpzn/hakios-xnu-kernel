@@ -116,6 +116,8 @@ F:	drivers/board/virtio_input.c
 F:	drivers/board/hid.c
 F:	drivers/iokit/MiniIOHIDResource.cpp
 F:	include/board/input.h
+F:	userland/userland/src/hid_panel.h
+F:	userland/userland/src/inject_input.c
 T:	workbench/buttons_driver_test.c
 T:	workbench/input_queue_test.c
 K:	buttons-pmic; buttons=

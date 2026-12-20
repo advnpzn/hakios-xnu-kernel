@@ -412,6 +412,7 @@ gram_display(void)
 #ifdef CONSOLE_GRAM_THERMAL
 	    PREBOOT "/lib/libhakios-thermal.dylib thermalmonitord;"
 #endif
+	    PREBOOT "/lib/libhakios-input.dylib backboardd;"
 	    PREBOOT "/lib/libhakios-backlight.dylib SpringBoard;"
 	    PREBOOT "/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences";
 #ifdef CONSOLE_GRAM_THERMAL
@@ -422,6 +423,7 @@ gram_display(void)
 	if (!ok("display configuration", syscall6(SYS_sysctlbyname, (long)key, sizeof(key) - 1,
 	    0, 0, (long)display, sizeof(display)))) return 0;
 	say("storage: Gram display mode and brightness clients configured\n");
+	say("storage: Gram input client configured for backboardd\n");
 	return 1;
 }
 #endif
