@@ -51,6 +51,7 @@
  *   bl_min= bl_max=    the panel's numbers for the lowest and the highest brightness
  *   bl_bytes=1|2       how many bytes the panel's 0x51 takes; bl_le=1: least significant first
  *   bl_level=N         the level at boot (default 600)
+ *   bl_trace=1         log up to 64 panel power requests and backend results
  *   bl_auto=1          automatic brightness from the start
  *   bl_floor=N         backend soft: what is kept of a pixel at level 0, of 256 (default 24)
  *
