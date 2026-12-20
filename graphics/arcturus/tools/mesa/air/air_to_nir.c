@@ -5020,6 +5020,8 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       return true;
    }
    case AIR_OP_LOAD: {
+      if (in->is_volatile)
+         c->info->has_volatile_access = true;
       /* A program-scope variable whose single static-initialiser store turned
        * out to be a constant: the load IS that constant, rebuilt in whatever
        * builder is asking. Rebuilt and not shared, because a nir_def belongs
@@ -5132,6 +5134,8 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       return true;
    }
    case AIR_OP_STORE: {
+      if (in->is_volatile)
+         c->info->has_volatile_access = true;
       struct air_val *p = air_get(c, in->operands[1]);
       if (!p)
          return false;

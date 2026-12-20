@@ -1154,6 +1154,45 @@ bool usesSubgroup(nir_shader* nir) {
     return false;
 }
 
+// A fragment stage whose device buffers are all input only can read the
+// same glyph record in each inlined helper. Permit CSE to reuse a dominating
+// read at the exact same address. No loads are hoisted out of their guards.
+// Clear the temporary flag before ir3, where CAN_REORDER can instead select
+// the texture path for SSBOs, requiring different descriptor bindings.
+void reuseDeviceLoads(Translation& t) {
+    nir_shader* nir = t.nir;
+    if (!a6xx::kA618 || nir->info.stage != MESA_SHADER_FRAGMENT || !nir->info.num_ssbos ||
+        t.info.has_volatile_access || t.info.raster_order_groups) return;
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        const air_resource& r = t.info.resources[i];
+        if (r.write || r.ir_write || (r.kind == AIR_RESOURCE_DEVICE_BUFFER && !r.read)) return;
+    }
+    unsigned loads = 0;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                auto* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic == nir_intrinsic_barrier) return;
+                if (in->intrinsic != nir_intrinsic_load_ssbo) continue;
+                if (nir_intrinsic_access(in)) return;
+                loads++;
+            }
+        }
+    }
+    if (loads < 2) return;
+    auto mark = [](nir_builder*, nir_intrinsic_instr* in, void* enable) {
+        if (in->intrinsic != nir_intrinsic_load_ssbo) return false;
+        nir_intrinsic_set_access(in, enable ? ACCESS_CAN_REORDER : gl_access_qualifier(0));
+        return true;
+    };
+    nir_shader_intrinsics_pass(nir, mark, nir_metadata_control_flow, nir);
+    nir_copy_prop(nir);
+    nir_opt_constant_folding(nir);
+    nir_opt_cse(nir);
+    nir_shader_intrinsics_pass(nir, mark, nir_metadata_control_flow, nullptr);
+}
+
 bool compileVariant(Translation& t, PassOrder order, std::string* why) {
     ir3_compiler* compiler = theCompiler();
     nir_shader* nir = t.nir;
@@ -2451,6 +2490,7 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     OutputClasses classes;
     if (!walkOutputClasses(t.nir, classes, why)) return nullptr;
     out->writesMemory = writesMemoryOf(t.nir);
+    if (!out->writesMemory) reuseDeviceLoads(t);
     if (!nullTextures(t, out->stage.k, true, why)) return nullptr;
     if (!inlineSamplersOf(t, &out->inlineSamplers, why)) return nullptr;
     // a fragment stage's device buffers past the vertex stage's in the one IBO table: every SSBO index the front end

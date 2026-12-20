@@ -1644,6 +1644,29 @@ TEST(a_stage_that_writes_its_device_buffers_is_told_from_one_that_reads_them) {
 // filed in the writable directory and comes back word for word; filed instead in a read-only seed directory (the
 // system image's, from an earlier boot) it is found there, after a seed that does not exist, and nothing is compiled
 // or written into the writable directory -- the window server's first minute without its 66 to 103 compiles
+TEST(only_ordinary_fragment_buffer_reads_are_shared) {
+    if (!hasCompiler() || !a6xx::kA618) return;
+    const auto bc = bitcodeOf("tri_device_reads_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    for (uint64_t special : {0u, 1u}) {
+        std::string why;
+        auto fs = compileStage(bc.data(), bc.size(), &why, {{0, special}});
+        CHECK(fs != nullptr);
+        if (!fs) {
+            std::printf("       tri_device_reads_fs: %s\n", why.c_str());
+            continue;
+        }
+        CHECK(!fs->writesMemory);
+        CHECK_EQ(fs->stage.k.numSsbos, 1u);
+        CHECK_EQ(fs->stage.k.numTextureSlots, 0u);
+        auto first = fs->listing.find("ldib");
+        CHECK(first != std::string::npos);
+        if (first != std::string::npos)
+            CHECK((fs->listing.find("ldib", first + 1) != std::string::npos) == bool(special));
+    }
+}
+
 // A stage that calls a visible function it only declares (linked_fs: `custom_fn.MTL_VISIBLE_FN_REF`, as RenderBox's
 // custom effects do) compiles with the function linked by its name, and is refused without it -- by that name, or
 // with only a function of another name linked. (components/metal/tools/air/linked_fs.ll runs it on softpipe with air_run.)

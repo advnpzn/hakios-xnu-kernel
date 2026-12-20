@@ -421,6 +421,7 @@ struct air_shader_info {
     * gives the dispatch threadgroup_arg_base + that length.
     */
    bool has_threadgroup_arg;
+   bool has_volatile_access;
    unsigned threadgroup_arg_base;
 
    /* More than one: [[threadgroup(n)]] for n up to num_threadgroup_args - 1, each
