@@ -724,6 +724,50 @@ launchd when the first check-in window expired. A request from watchdogd
 to panic triggers an ordered return. Record this as a failed startup
 even if the Data sync and GPU shutdown succeed.
 
+### Supervised setup screen on 24B119
+
+The following RAM boots used the installed System, OS and App cryptex
+containers and the existing writable Data. They retained the stock
+watchdog service and the Gram thermal profile. All three used
+`GRAM_WATCHDOG_OBSERVE=1`. They demonstrate the setup screen under
+diagnostic conditions. Normal watchdog enforcement still needs a
+faster startup.
+
+| Source | First SpringBoard timeout | First observed ping queued to SpringBoard's own PID | Display evidence |
+| --- | ---: | ---: | --- |
+| `766163db` | 102.7 s | 162.5 s | Swipe prompt and greeting with SpringBoard syscall tracing |
+| `b31d2c1c` | 102.6 s | 162.3 s | Swipe prompt and greeting over wallpaper |
+| `9958095c` | 104.2 s | 184.1 s | Wallpaper and successive greetings |
+
+Times start at the first thermal sample. At the first deadline the
+service queue was full (6/6) and launchd held its receive right.
+SpringBoard kept its PID after the observed timeout. CPU samples show
+it building views and waiting on interprocess calls, including Core
+Animation commits to backboardd. An earlier 2,048-byte selector 2
+report identified SpringBoard as missing its initial check-ins. Port
+ownership and queue depth come from the separate Mach trace.
+
+At `9958095c` the A618 counters showed 14/14, 14/14 and 17/17 jobs
+submitted/retired at 60, 80 and 100 seconds after GPU service startup.
+These include the hardware probe. No client requested the measured
+timer callback. This gives no physical vsync rate. Later, 52 of 61
+traced frame requests completed and nine timed out on the GPU wait.
+Draw timestamps put one greeting text draw above three seconds.
+backboardd imported read-only 32, 112 and 128 KiB buffers successfully.
+The UI reported zero remaining battery while the local gauge supplied
+voltage, current and temperature only. Treat capacity as unknown.
+
+### Radio and sensor preflight
+
+At `3db3c8f9` a separate five-minute combined radio boot completed four
+scans of 38 channel visits each. The configured SSID was absent across
+both bands, so association and DHCP remain unverified on this branch.
+The receiver reported 289 satellite lists indoors with no measured
+signals or satellite fix. Saved board fields from SMEM validated the
+private sensor package with 31 DSP payloads and 301 vendor and registry
+files. This checks packaging only. It does not exercise DSP startup,
+calibration or sensor delivery to Darwin.
+
 ### Console and input
 
 On 2026-12-19 the gram product at `be23a4e4` booted from USB, mounted
@@ -751,8 +795,8 @@ accuracy separately on each panel.
 
 ### Earlier lab runs on this handset
 
-These observations predate the migration to `gram-ios27`. The new
-packages have been built. The hardware runs have not been repeated.
+These observations predate the migration to `gram-ios27`. Use the
+measurements above for this branch.
 
 * **Wi-Fi** covered 38 channel visits and joined a WPA2-CCMP network.
   DHCP, gateway echo replies and a DNS response were verified through
