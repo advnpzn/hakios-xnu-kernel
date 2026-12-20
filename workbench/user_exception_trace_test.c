@@ -34,6 +34,8 @@ struct fake_task {
 	queue_head_t threads;
 	vm_map_t map;
 	void *itk_space;
+	struct { unsigned trp_role, trp_apptype, trp_qos_clamp; } requested_policy;
+	struct { unsigned tep_role, tep_qos_clamp, tep_qos_ceiling; } effective_policy;
 };
 typedef struct fake_task *task_t;
 typedef struct fake_processor {
@@ -52,6 +54,9 @@ struct fake_thread {
 	uint32_t block_hint;
 	uint64_t last_run_time;
 	struct recount_times_mach times;
+	struct { unsigned thrp_qos, thrp_qos_override; } requested_policy;
+	struct { unsigned thep_qos, thep_qos_ui_is_urgent, thep_qos_promote; } effective_policy;
+	unsigned th_sched_bucket, sched_mode;
 };
 #define TH_WAIT                 0x01
 #define TH_RUN                  0x04
@@ -159,8 +164,16 @@ typedef struct vm_shared_region {
 static struct vm_shared_region the_region = { 0x1234000 };
 static vm_shared_region_t vm_shared_region_get(task_t task) { return task == &the_task ? &the_region : NULL; }
 static void vm_shared_region_deallocate(vm_shared_region_t region) { (void)region; }
-static struct recount_times_mach recount_thread_times(thread_t thread) { return thread->times; }
-static uint64_t timer_grab(const uint64_t *timer) { return *timer; }
+static struct recount_times_mach recount_thread_times(thread_t thread)
+{
+	if (scheduler_locked || at_sched) abort();
+	return thread->times;
+}
+static uint64_t timer_grab(const uint64_t *timer)
+{
+	if (scheduler_locked || at_sched) abort();
+	return *timer;
+}
 static struct recount_times_mach recount_task_times(task_t task) { (void)task; return (struct recount_times_mach){ 0, 0 }; }
 queue_head_t tasks = { &tasks, &tasks };
 lck_mtx_t tasks_threads_lock = { PTHREAD_MUTEX_INITIALIZER };
@@ -244,6 +257,7 @@ static size_t console_length;
 static void __printflike(1, 2)
 console_printf(const char *format, ...)
 {
+	if (scheduler_locked || at_sched || port_locked || task_locked) abort();
 	va_list args;
 
 	va_start(args, format);
@@ -588,6 +602,7 @@ ipc_workers(void)
 		clock_now += NSEC_PER_SEC;
 		ustacks_fire(NULL, NULL);
 		CHECK(!refs && lines("ustacks:  thread 0x2") == (i < 6 ? 1 + i / 2 : 3), "worker cadence %u", i);
+		CHECK(lines("ustacks-policy: backboardd[65]") == i + 2, "only mains get policy samples");
 	}
 	fake_name = "Setup";
 	for (unsigned i = 0; i < 4; i++) {
@@ -596,6 +611,41 @@ ipc_workers(void)
 	}
 	CHECK(!refs && lines("ustacks:  thread 0x2") == 6 && lines("ustacks-cpu: backboardd[65]") == 13,
 	    "Setup reserve, worker quota, one main sample per tick");
+}
+
+static void
+ipc_policy(void)
+{
+	ipc_setup();
+	fake_name = "Setup";
+	strlcpy(ustacks_name, "SpringBoard,backboardd,Setup", sizeof(ustacks_name));
+	the_thread.state = TH_RUN;
+	the_task.requested_policy.trp_role = 6;
+	the_task.effective_policy.tep_role = 6;
+	the_task.requested_policy.trp_apptype = 5;
+	the_task.effective_policy.tep_qos_ceiling = 4;
+	the_thread.requested_policy.thrp_qos = 6;
+	the_thread.effective_policy.thep_qos = 4;
+	the_thread.th_sched_bucket = 3;
+	the_thread.sched_mode = 3;
+	for (sb_ipc_enabled = 0; sb_ipc_enabled < 3; sb_ipc_enabled++) ipc_take();
+	CHECK(!lines("ustacks-policy:") && !scheduler_locks, "modes 0-2 unchanged");
+	ipc_take();
+	CHECK(scheduler_locks == 1 && !ipc_logs && strstr(console,
+	    "ustacks-policy: Setup[321] tid 0x1 at 5000000 role 6/6 app 5 clamp 0/0 ceiling 4 "
+	    "qos 6/4 urgent 0 override 0 promote 0 bucket 3 mode 3\n"), "non-UI clamp: %s", console);
+	the_thread.state = TH_WAIT;
+	the_task.requested_policy.trp_role = the_task.effective_policy.tep_role = 1;
+	the_task.effective_policy.tep_qos_ceiling = 0;
+	the_thread.effective_policy.thep_qos = 6;
+	the_thread.effective_policy.thep_qos_ui_is_urgent = 1;
+	the_thread.th_sched_bucket = 1;
+	ipc_take();
+	CHECK(scheduler_locks == 3 && ipc_logs == 1 && lines("ustacks-policy:") == 2 &&
+	    strstr(console, "role 1/1 app 5 clamp 0/0 ceiling 0 qos 6/6 urgent 1"), "policy and IPC");
+	fake_name = "unselected";
+	ipc_take();
+	CHECK(scheduler_locks == 3 && lines("ustacks-policy:") == 2, "no unselected thread");
 }
 
 static void
@@ -659,7 +709,7 @@ main(int argc, char **argv)
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
 		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
 		{ "thread_wait", thread_wait }, { "ipc_wait", ipc_wait }, { "ipc_filters", ipc_filters },
-		{ "ipc_setup_send", ipc_setup_send }, { "ipc_workers", ipc_workers },
+		{ "ipc_policy", ipc_policy }, { "ipc_setup_send", ipc_setup_send }, { "ipc_workers", ipc_workers },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 

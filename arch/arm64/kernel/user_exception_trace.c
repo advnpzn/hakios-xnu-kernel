@@ -366,6 +366,11 @@ ustacks_sample(task_t task, struct proc *proc, bool workers)
 	uint32_t first_hint = 0;
 	uint64_t first_off_cpu = 0;
 	struct sb_ipc_sample rpc = { 0 };
+	struct {
+		bool valid;
+		unsigned role, effective_role, apptype, clamp, effective_clamp, ceiling;
+		unsigned qos, effective_qos, urgent, override, promote, bucket, mode;
+	} policy = { 0 };
 	unsigned limit = workers ? USTACKS_MAX_THREADS : ustacks_threads;
 	int receiver = -1;
 	const char *name = proc_name_address(proc);
@@ -404,11 +409,38 @@ ustacks_sample(task_t task, struct proc *proc, bool workers)
 		/* With a single-thread sample, distinguish CPU time from waiting.
 		 * The processor is only the last placement, not residency. */
 		if (limit == 1) {
+			/* Mode 3: correlate each selected main thread's priority with
+			 * its role and QoS, even when runnable. Use the task lock we
+			 * already hold and the thread policy spinlock. Keep accounting,
+			 * IPC inspection and output outside this critical section. */
+			spl_t level = 0;
+			if (main_ipc && sb_ipc_enabled == 3) {
+				level = splsched();
+				thread_lock(thread);
+				policy.valid = true;
+				policy.role = task->requested_policy.trp_role;
+				policy.effective_role = task->effective_policy.tep_role;
+				policy.apptype = task->requested_policy.trp_apptype;
+				policy.clamp = task->requested_policy.trp_qos_clamp;
+				policy.effective_clamp = task->effective_policy.tep_qos_clamp;
+				policy.ceiling = task->effective_policy.tep_qos_ceiling;
+				policy.qos = thread->requested_policy.thrp_qos;
+				policy.effective_qos = thread->effective_policy.thep_qos;
+				policy.urgent = thread->effective_policy.thep_qos_ui_is_urgent;
+				policy.override = thread->requested_policy.thrp_qos_override;
+				policy.promote = thread->effective_policy.thep_qos_promote;
+				policy.bucket = thread->th_sched_bucket;
+				policy.mode = thread->sched_mode;
+			}
 			processor_t last = thread->last_processor;
 			first_cpu = last ? (int)last->cpu_id : -1;
 			first_base = thread->base_pri;
 			first_priority = thread->sched_pri;
 			first_switches = thread->c_switch;
+			if (policy.valid) {
+				thread_unlock(thread);
+				splx(level);
+			}
 			/* Same cumulative runnable counter as thread_read_times().
 			 * It includes time on CPU, updated at scheduler events. */
 			first_runnable = timer_grab(&thread->runnable_timer);
@@ -496,6 +528,15 @@ ustacks_sample(task_t task, struct proc *proc, bool workers)
 		    (unsigned long long)snap[0].tid, nanos / 1000, first_cpu, first_base, first_priority,
 		    first_switches, runnable / 1000, user / 1000, sys / 1000);
 		ustacks_say(line);
+		if (policy.valid) {
+			snprintf(line, sizeof(line), "ustacks-policy: %s[%d] tid 0x%llx at %llu role %u/%u app %u "
+			    "clamp %u/%u ceiling %u qos %u/%u urgent %u override %u promote %u bucket %u mode %u\n",
+			    proc_name_address(proc), proc_pid(proc), (unsigned long long)snap[0].tid, nanos / 1000,
+			    policy.role, policy.effective_role, policy.apptype, policy.clamp, policy.effective_clamp,
+			    policy.ceiling, policy.qos, policy.effective_qos, policy.urgent, policy.override,
+			    policy.promote, policy.bucket, policy.mode);
+			ustacks_say(line);
+		}
 		if (first_off_cpu) {
 			uint64_t off_cpu;
 			const char *kind = first_hint == kThreadWaitPortSend ? "port_send" :
