@@ -289,6 +289,14 @@ retired fence sequence numbers include the initial driver probe. A busy
 queue lock can delay a sample by up to a second of retries or leave it
 unavailable (`queue_busy`). Swaps count framebuffer presentations.
 
+`GRAM_METAL_CHECK=1` also records up to 16 `A618 slow fence` lines.
+The same fence must remain at the head of the queue for at least
+100 ms of observations. `head observed` is a lower bound. `measured`
+uses a short busy interval from the existing governor samples. Zero
+means no valid measurement. It is independent of the requested rate.
+Use the GPU command timestamps to measure a draw. Several submissions
+can wait behind a single slow draw.
+
 During the same trace, `a618-import` reports up to 24 host buffer errors
 or read-only imports. `first` is the original VM wire result and `result`
 is the final status. `stage read_only` means VM allowed reading whole
@@ -779,6 +787,27 @@ voltage, current and temperature only. Treat capacity as unknown.
 On new Gram Metal Data volumes the initial preferences leave percentage
 display at the OS default. Existing preferences are preserved. The
 status icon or a low battery alert may still use zero as a fallback.
+
+#### Setup and frame timing
+
+On `bca642ca` the precompiled welcome text linked in 6.5 ms, but a
+453 × 252 greeting draw took 2.061 seconds on the GPU. During the
+corresponding slow fence a short busy window measured 750 MHz.
+Clocking and compilation time alone do not explain that frame.
+
+On `da65d9c4` three SpringBoard RenderBox links took 20.4 ms combined
+with the new seed, down from 26.1 seconds on the preceding boot. The
+first ping to SpringBoard's PID was queued at 143.2 seconds. The greeting
+appeared, then runningboardd terminated Setup repeatedly with code
+`0x8badf00d`. SpringBoard aborted during scene invalidation. This
+deadline is independent of watchdogd's first check-in.
+
+The same boot grouped APFS transaction writes before the checkpoint
+barrier. There were 8,286 transaction writes and 1,346 flush calls for
+673 commits. Across the Data volume UFS averaged 69 calls per MiB written,
+compared to 141 before grouping. Workloads varied between boots. To check
+ordering, duplicate writes and error propagation on a host without an
+image, run `bash tools/apfs/build-wtest.sh` and `apfs-work/apfs-wtest io-order`.
 
 ### Radio and sensor preflight
 
