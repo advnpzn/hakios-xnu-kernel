@@ -57,6 +57,8 @@ struct hakios_hid_record {
 
 #ifdef KERNEL
 /* For drivers; not from interrupt context. */
+/* One hardware scan: one timestamp, same individual records and order. */
+void hakios_touch_post_frame(const struct hakios_touch *changes, unsigned count);
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 void hakios_drivers_init(void);         /* every driver started, in order: bsd_init() calls it (bsd/dev/board/drivers.c) */
 void hakios_input_init(void);          /* /dev/hakios-touch */

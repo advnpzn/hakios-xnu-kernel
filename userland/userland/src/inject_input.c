@@ -121,9 +121,10 @@ consume(IOHIDServiceClientRef screen, IOHIDServiceClientRef buttons, const struc
     unsigned count, uint64_t since)
 {
 	static bool dispatched_touch, dispatched_key;
+	const uint64_t skip = panel_superseded(batch, count, since);
 	for (unsigned k = 0; k < count; k++) {
 		const struct hakios_touch *t = &batch[k];
-		if (t->time < since || later_move(batch, k, count)) continue;
+		if (t->time < since || (count <= PANEL_BATCH ? (skip >> k) & 1 : later_move(batch, k, count))) continue;
 		if (t->type == HAKIOS_BUTTON_DOWN || t->type == HAKIOS_BUTTON_UP) {
 			uint32_t usage = t->finger == HAKIOS_BUTTON_LOCK ? HID_USAGE_POWER :
 			    t->finger == HAKIOS_BUTTON_VOLUME_UP ? HID_USAGE_VOLUME_UP :
@@ -144,7 +145,23 @@ consume(IOHIDServiceClientRef screen, IOHIDServiceClientRef buttons, const struc
 			 * side key remains available, including when the display sleeps. */
 			int mode = __atomic_load_n(&touch_mode, __ATOMIC_RELAXED) & 0xff;
 			if ((mode == 0xff || mode == 0xfe) && t->type != HAKIOS_TOUCH_UP) continue;
-			if (send_touch(screen, t) && !dispatched_touch) {
+			/* Fingers that moved in the same hardware scan belong to
+			 * one HID hand. Never span a key, landing, lift or timestamp.
+			 * Preserve the final hand position and every changed child. */
+			uint32_t moved = 0;
+			while (count <= PANEL_BATCH && t->type == HAKIOS_TOUCH_MOVE && k + 1 < count && t->finger < MAX_FINGERS &&
+			    fingers[t->finger].touching) {
+				const struct hakios_touch *next = &batch[k + 1];
+				if (next->type != HAKIOS_TOUCH_MOVE || next->time != t->time || next->finger >= MAX_FINGERS ||
+				    !fingers[next->finger].touching || next->finger == t->finger ||
+				    (moved & (1u << next->finger)) || ((skip >> (k + 1)) & 1)) break;
+				fingers[t->finger].x = t->x / 65535.0;
+				fingers[t->finger].y = t->y / 65535.0;
+				moved |= 1u << t->finger;
+				t = &batch[++k];
+			}
+			bool sent = moved ? send_position_changes(screen, t, moved) : send_touch(screen, t);
+			if (sent && !dispatched_touch) {
 				dispatched_touch = true;
 				say("first digitizer event dispatched\n");
 			}
@@ -192,7 +209,7 @@ input_thread(void *arg)
 		/* Ignore queued events from before the services were ready. */
 		uint64_t since = mach_absolute_time();
 		for (;;) {
-			struct hakios_touch batch[64];
+			struct hakios_touch batch[PANEL_BATCH];
 			ssize_t got = read(fd, batch, sizeof(batch));
 			if (got < 0 && errno == EINTR) continue;
 			if (got <= 0 || (size_t)got % sizeof(batch[0])) break;

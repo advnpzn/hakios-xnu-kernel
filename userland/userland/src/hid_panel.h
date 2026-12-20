@@ -80,7 +80,7 @@ number(int value)
 
 /* One frame of the touch screen: the hand, and under it every finger that is down or has just lifted. */
 static bool
-send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
+send_position_changes(IOHIDServiceClientRef screen, const struct hakios_touch *t, uint32_t moved)
 {
 	uint32_t change = t->type == HAKIOS_TOUCH_MOVE ? DIGITIZER_POSITION : DIGITIZER_RANGE | DIGITIZER_TOUCH;
 	IOHIDEventRef hand, finger;
@@ -110,8 +110,9 @@ send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 		if (!fingers[i].touching && i != f) {
 			continue;
 		}
+		uint32_t mask = (i == f || (moved & (1u << i))) ? change : 0;
 		finger = IOHIDEventCreateDigitizerFingerEvent(NULL, t->time, i + 1, i + 2,
-		    (i == f ? change : 0) | (fingers[i].edge ? DIGITIZER_FROM_EDGE_TIP : 0), fingers[i].x, fingers[i].y, 0,
+		    mask | (fingers[i].edge ? DIGITIZER_FROM_EDGE_TIP : 0), fingers[i].x, fingers[i].y, 0,
 		    fingers[i].touching ? 1.0 : 0.0, 0, fingers[i].touching, fingers[i].touching, 0);
 		if (!finger) {
 			CFRelease(hand);
@@ -124,6 +125,12 @@ send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 	Boolean dispatched = IOHIDVirtualServiceClientDispatchEvent(screen, hand);
 	CFRelease(hand);
 	return dispatched;
+}
+
+static bool
+send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
+{
+	return send_position_changes(screen, t, 0);
 }
 
 
@@ -174,11 +181,33 @@ later_move(const struct hakios_touch *batch, unsigned k, unsigned n)
 {
 	if (batch[k].type != HAKIOS_TOUCH_MOVE) return false;
 	for (unsigned j = k + 1; j < n; j++) {
-		if (batch[j].type <= HAKIOS_TOUCH_UP && batch[j].finger == batch[k].finger) {
-			return batch[j].type == HAKIOS_TOUCH_MOVE;
-		}
+		if (batch[j].type != HAKIOS_TOUCH_MOVE) break;
+		if (batch[j].finger == batch[k].finger) return true;
 	}
 	return false;
+}
+
+/* The standalone reader takes at most 64 records. One backward pass
+ * marks moves replaced by a later position in the same run of moves.
+ * A button, landing or lift must see the positions as of that event. */
+#define PANEL_BATCH 64
+static inline uint64_t
+panel_superseded(const struct hakios_touch *batch, unsigned count, uint64_t since)
+{
+	uint32_t seen = 0;
+	uint64_t skip = 0;
+	if (count > PANEL_BATCH) return 0;
+	while (count) {
+		const struct hakios_touch *t = &batch[--count];
+		if (t->type != HAKIOS_TOUCH_MOVE || t->finger >= MAX_FINGERS || t->time < since) {
+			seen = 0;
+			continue;
+		}
+		uint32_t bit = 1u << t->finger;
+		if (seen & bit) skip |= 1ull << count;
+		seen |= bit;
+	}
+	return skip;
 }
 
 /*

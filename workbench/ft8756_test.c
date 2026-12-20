@@ -55,6 +55,18 @@ hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 	if (most_fingers < fingers) most_fingers = fingers;
 }
 
+static unsigned scans, last_scan;
+void
+hakios_touch_post_frame(const struct hakios_touch *changes, unsigned count)
+{
+	scans++;
+	last_scan = count;
+	for (unsigned i = 0; i < count; i++) {
+		const struct hakios_touch *t = &changes[i];
+		hakios_touch_post(t->type, t->finger, t->x, t->y);
+	}
+}
+
 static void
 points(uint8_t *packet, unsigned first, unsigned count)
 {
@@ -85,7 +97,7 @@ main(int argc, char **argv)
 {
 	if (argc != 2) {
 		puts("tiles overlap missing bad_frequency bad_geometry bounds pins report multi lost invalid firmware crc "
-		    "stale malformed terminator replace");
+		    "stale malformed terminator replace frame");
 		return 0;
 	}
 	struct hakios_board b = test_board;
@@ -137,6 +149,20 @@ main(int argc, char **argv)
 			unsigned before = writes;
 			hakios_ft8756_quiesce();
 			EXPECT(writes == before && !begin_transfer());
+		} else if (TEST("frame")) {
+			uint8_t packet[REPORT_LENGTH];
+			points(packet, 0, MAX_POINTS);
+			EXPECT(report_decode(packet) && scans == 1 && last_scan == MAX_POINTS && events == MAX_POINTS);
+			for (unsigned i = 0; i < 64; i++) EXPECT(report_decode(packet));
+			EXPECT(scans == 1 && events == MAX_POINTS && repeated_scans == 64 && !movement_scans);
+			for (unsigned i = 0; i < MAX_POINTS; i++) packet[3 + 6*i]++;
+			EXPECT(report_decode(packet) && scans == 2 && last_scan == MAX_POINTS && contacts_move == MAX_POINTS);
+			packet[3]++;
+			EXPECT(report_decode(packet) && scans == 3 && last_scan == 1 && last_finger == 0);
+			EXPECT(movement_scans == 2 && multiple_moves == 1 && repeated_scans == 64);
+			packet[1]--;
+			packet[2 + 6 * (MAX_POINTS - 1)] = 0x40;
+			EXPECT(report_decode(packet) && contacts_up == 1 && repeated_scans == 64);
 		} else if (TEST("stale")) {
 			uint8_t packet[REPORT_LENGTH], empty[REPORT_LENGTH];
 			memset(empty, 0xff, sizeof(empty));
@@ -149,6 +175,7 @@ main(int argc, char **argv)
 			EXPECT(events == 5 && fingers == 5);
 			EXPECT(report_decode(empty) && contacts_up == 5 && !fingers);
 			EXPECT(report_decode(NULL) && events == 10);
+			EXPECT(failed_reads == 5 && ff_headers == 11 && ff_headers + failed_reads == reports_bad);
 			EXPECT(report_decode(packet) && fingers == 5 && !missed && contacts_down == 10);
 			packet[1] = 0;
 			for (unsigned i = 0; i < 5; i++) packet[2 + 6 * i] = 0x40;
@@ -171,6 +198,7 @@ main(int argc, char **argv)
 			packet[2 + 6 * 4] = 0xc0;
 			EXPECT(report_decode(packet) && reports_bad == 5);
 			EXPECT(events == 1 && contact[9].down && peak_contacts == 1);
+			EXPECT(!ff_headers && !failed_reads && reports_bad == 5);
 			memset(packet + 1, 0xef, 3);
 			EXPECT(!report_decode(packet) && !fingers && contacts_up == 1);
 		} else if (TEST("terminator")) {

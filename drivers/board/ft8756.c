@@ -458,6 +458,10 @@ struct ft8756_contact {
 
 static struct ft8756_contact contact[MAX_POINTS];
 static uint64_t reports_read, reports_bad, contacts_down, contacts_up, contacts_move;
+/* Aggregate only, emitted once at quiesce. A repeat means the active set
+ * and all coordinates were unchanged. No packet contents or timing. */
+static uint64_t reads_irq, reads_active, reads_idle, failed_reads, ff_headers;
+static uint64_t repeated_scans, movement_scans, multiple_moves;
 static unsigned peak_contacts, missed;
 
 /* Drop departed contacts before adding their replacements. The input
@@ -479,7 +483,9 @@ static bool
 report_decode(const uint8_t *r)
 {
 	struct ft8756_contact next[MAX_POINTS] = { 0 };
-	unsigned slots = 0, seen = 0, active = 0;
+	struct hakios_touch changes[MAX_POINTS];
+	unsigned slots = 0, seen = 0, active = 0, count = 0;
+	uint64_t prior_up = contacts_up, prior_moves = contacts_move;
 
 	if (!r) goto invalid;
 	if (r[1] == 0xef && r[2] == 0xef && (r[0] == 0xef || r[3] == 0xef)) {
@@ -516,19 +522,23 @@ report_decode(const uint8_t *r)
 	for (unsigned id = 0; id < MAX_POINTS; id++) {
 		if (!next[id].down) continue;
 		uint32_t x = next[id].x, y = next[id].y;
-		if (!contact[id].down) {
-			contacts_down++;
-			hakios_touch_post(HAKIOS_TOUCH_DOWN, id, x, y);
-		} else if (contact[id].x != x || contact[id].y != y) {
-			contacts_move++;
-			hakios_touch_post(HAKIOS_TOUCH_MOVE, id, x, y);
-		}
+		if (contact[id].down && contact[id].x == x && contact[id].y == y) continue;
+		uint32_t type = contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN;
+		if (type == HAKIOS_TOUCH_MOVE) contacts_move++;
+		else contacts_down++;
+		changes[count++] = (struct hakios_touch){ .type = type, .finger = id, .x = x, .y = y };
 		contact[id] = next[id];
 	}
+	if (active && !count && contacts_up == prior_up) repeated_scans++;
+	if (contacts_move != prior_moves) movement_scans++;
+	if (contacts_move - prior_moves > 1) multiple_moves++;
+	if (count) hakios_touch_post_frame(changes, count);
 	if (active > peak_contacts) peak_contacts = active;
 	return true;
 
 invalid:
+	if (!r) failed_reads++;
+	else if (r[0] == 0xff && r[1] == 0xff) ff_headers++;
 	/* A CRC-valid but malformed response (often ff ff) must not
 	 * restart the grace period and keep stale fingers down forever. */
 	if (reports_bad++ < 5 && r) {
@@ -592,8 +602,13 @@ touch_thread(__unused void *arg, __unused wait_result_t result)
 		for (unsigned id = 0; id < MAX_POINTS; id++) active |= contact[id].down;
 		/* A periodic idle poll also checks that the controller is still
 		 * responding, independently of the interrupt routing. */
-		if (interrupt_pending() || active || !(tick % 100)) {
+		bool pending = interrupt_pending();
+		if (pending || active || !(tick % 100)) {
 			uint8_t packet[REPORT_LENGTH];
+
+			if (pending) reads_irq++;
+			else if (active) reads_active++;
+			else reads_idle++;
 
 			bool read_ok = fts_read(0x01, packet, sizeof(packet));
 			if (!report_decode(read_ok ? packet : NULL) && !chip_ready()) break;
@@ -639,6 +654,10 @@ hakios_ft8756_quiesce(void)
 		spin_ns(1000000);
 	}
 	restore_pins();
+	printf("ft8756: read source irq/active/idle %llu/%llu/%llu, failed %llu ff-header %llu\n",
+	    reads_irq, reads_active, reads_idle, failed_reads, ff_headers);
+	printf("ft8756: active repeats %llu, scans with movement %llu (multiple %llu)\n",
+	    repeated_scans, movement_scans, multiple_moves);
 	printf("ft8756: peak simultaneous contacts %u\n", peak_contacts);
 	printf("ft8756: %llu reports %llu bad, %llu down %llu move %llu up, pins released\n",
 	    reports_read, reports_bad, contacts_down, contacts_move, contacts_up);

@@ -183,18 +183,15 @@ count_fingers(uint32_t type, uint32_t finger)
 extern void hakios_cpufreq_hint(void);         /* board/cpufreq.c */
 
 static void
-touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_driver)
+touch_post_locked(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_driver, uint64_t when)
 {
 	struct hakios_touch *t;
 
-	hakios_cpufreq_hint();          /* (the interface is about to move: board/cpufreq.c GOV_HINT_MS) */
-
-	lck_mtx_lock(&touch_lock);
 	if (touch_tail - touch_head == TOUCH_QUEUE) {
 		touch_head++;                   /* nobody reads: drop the oldest */
 	}
 	t = &touch_queue[touch_tail++ % TOUCH_QUEUE];
-	t->time = mach_absolute_time();
+	t->time = when;
 	if (latency_lines()) {
 		uint64_t ns;
 
@@ -208,18 +205,41 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	if (from_driver) {
 		count_fingers(type, finger);
 	}
-	lck_mtx_unlock(&touch_lock);
-	wakeup(&touch_queue);
 }
 
 /* when a finger last touched the screen, in absolute time */
 uint64_t hakios_touch_last;
 
+/* No timer or delayed delivery. Publish the scan's changes under one lock.
+ * A short read can still split them. The next read gets the rest. */
+static void
+touch_post(const struct hakios_touch *changes, unsigned count, bool from_driver)
+{
+	if (!count || count > TOUCH_QUEUE) return;
+	hakios_cpufreq_hint();          /* the interface is about to move: board/cpufreq.c GOV_HINT_MS */
+	lck_mtx_lock(&touch_lock);
+	uint64_t when = mach_absolute_time();
+	if (from_driver) hakios_touch_last = when;
+	for (unsigned i = 0; i < count; i++) {
+		const struct hakios_touch *t = &changes[i];
+		touch_post_locked(t->type, t->finger, t->x, t->y, from_driver, when);
+	}
+	lck_mtx_unlock(&touch_lock);
+	wakeup(&touch_queue);
+}
+
+void
+hakios_touch_post_frame(const struct hakios_touch *changes, unsigned count)
+{
+	touch_post(changes, count, true);
+}
+
 void
 hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 {
-	hakios_touch_last = mach_absolute_time();
-	touch_post(type, finger, x, y, true);
+	const struct hakios_touch t = { .type = type, .finger = finger, .x = x, .y = y };
+
+	touch_post(&t, 1, true);
 }
 
 /* the program reading the queue (its process ID), 0: none yet; with touch_lock held */
@@ -325,7 +345,7 @@ touch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (t.type < HAKIOS_TOUCH_DOWN || t.type > HAKIOS_BUTTON_UP) {
 			return EINVAL;
 		}
-		touch_post(t.type, t.finger, t.x, t.y, false);
+		touch_post(&t, 1, false);
 	}
 	return error;
 }

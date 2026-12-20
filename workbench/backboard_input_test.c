@@ -877,6 +877,79 @@ scenario_busy(void)
 }
 
 #ifdef HAKIOS_HID_PANEL_H
+static void
+scenario_panel_scan(void)
+{
+	const struct hakios_touch batch[] = {
+		{ 50, HAKIOS_TOUCH_DOWN, 0, 200, 300 },
+		{ 50, HAKIOS_TOUCH_DOWN, 1, 400, 500 },
+		{ 50, HAKIOS_TOUCH_DOWN, 2, 600, 700 },
+		{ 60, HAKIOS_TOUCH_MOVE, 0, 201, 301 },
+		{ 60, HAKIOS_TOUCH_MOVE, 1, 401, 501 },
+		{ 61, HAKIOS_TOUCH_MOVE, 2, 601, 701 },
+		{ 62, HAKIOS_TOUCH_UP, 0, 201, 301 },
+		{ 62, HAKIOS_TOUCH_UP, 1, 401, 501 },
+		{ 62, HAKIOS_TOUCH_UP, 2, 601, 701 },
+	};
+	touch_mode = 1;
+	consume(&services[0], &services[1], batch, 9, 40);
+	CHECK(frames() == 8 && !live_events, "three landings, two scans, three lifts");
+	for (unsigned i = 0; i < 3; i++) {
+		const struct __IOHIDEvent *a = finger_in(frame(3), i), *b = finger_in(frame(4), i);
+		CHECK(a && !!(a->mask & DIGITIZER_POSITION) == (i < 2), "first scan changed %u", i);
+		CHECK(b && !!(b->mask & DIGITIZER_POSITION) == (i == 2), "second scan changed %u", i);
+		CHECK(a && fabs(a->y - (300 + 200*i + (i < 2)) / 65535.0) < 1e-6, "scan coordinates %u", i);
+	}
+	CHECK(frame(7) && !frame(7)->event.touch, "all fingers up");
+}
+
+static void
+scenario_panel_many(void)
+{
+	struct hakios_touch batch[9];
+	touch_mode = 1;
+	for (unsigned i = 0; i < 9; i++) batch[i] = (struct hakios_touch){ 70, HAKIOS_TOUCH_DOWN, i, 15000, 30000 };
+	consume(&services[0], &services[1], batch, 9, 40);
+	for (unsigned i = 0; i < 9; i++) batch[i] = (struct hakios_touch){ 71, HAKIOS_TOUCH_MOVE, i, 16000 + i, 31000 };
+	consume(&services[0], &services[1], batch, 9, 40);
+	CHECK(frames() == 10 && frame(9)->event.children == 9, "one hand for nine moves");
+	for (unsigned i = 0; i < 9; i++) {
+		const struct __IOHIDEvent *a = finger_in(frame(9), i);
+		CHECK(a && a->mask == DIGITIZER_POSITION && fabs(a->x - (16000 + i) / 65535.0) < 1e-6, "move %u", i);
+	}
+	for (unsigned i = 0; i < 9; i++) batch[i] = (struct hakios_touch){ 72, HAKIOS_TOUCH_MOVE, i, 17000 + i, 32000 };
+	consume(&services[0], &services[1], batch, 3, 40);
+	consume(&services[0], &services[1], batch + 3, 6, 40);
+	CHECK(frames() == 12, "short read never waits for the rest of the scan");
+	batch[0] = (struct hakios_touch){ 73, HAKIOS_TOUCH_MOVE, 0, 18000, 33000 };
+	batch[1] = (struct hakios_touch){ 73, HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_LOCK, 0, 0 };
+	batch[2] = (struct hakios_touch){ 73, HAKIOS_TOUCH_MOVE, 0, 18001, 33000 };
+	consume(&services[0], &services[1], batch, 3, 40);
+	CHECK(frames() == 14 && sent_count == 15 && sent[13].event.keyboard, "keep the key in order");
+	for (unsigned i = 0; i < 9; i++) batch[i] = (struct hakios_touch){ 74, HAKIOS_TOUCH_UP, i, 18000 + i, 33000 };
+	consume(&services[0], &services[1], batch, 9, 40);
+	CHECK(frames() == 23 && !frame(22)->event.touch && !live_events, "nine separate lifts and no objects leaked");
+}
+
+static void
+scenario_panel_coalesce(void)
+{
+	struct hakios_touch batch[PANEL_BATCH];
+	for (unsigned i = 0; i < PANEL_BATCH; i++)
+		batch[i] = (struct hakios_touch){ 70 + i, HAKIOS_TOUCH_MOVE, i % 2, 3000 + i, 4000 };
+	CHECK(panel_superseded(batch, PANEL_BATCH, 0) == (1ull << 62) - 1, "last two moves survive full read");
+	batch[10].type = HAKIOS_BUTTON_UP;
+	batch[20].type = HAKIOS_TOUCH_UP;
+	batch[30].type = HAKIOS_TOUCH_DOWN;
+	batch[31].finger = 999;
+	for (unsigned n = 0; n <= PANEL_BATCH; n++) {
+		uint64_t mask = panel_superseded(batch, n, 0);
+		for (unsigned i = 0; i < n; i++) {
+			CHECK(((mask >> i) & 1) == later_move(batch, i, n), "move %u of %u", i, n);
+		}
+	}
+}
+
 /* Gram's standalone reader uses the common encoder. In wake-only mode
  * touching the panel must never become a side-key press. */
 static void
@@ -1465,7 +1538,9 @@ static const struct {
 	{ "read_fails", scenario_read_fails },
 	{ "busy", scenario_busy },
 #ifdef HAKIOS_HID_PANEL_H
-	{ "panel_input", scenario_panel_input },
+	{ "panel_input", scenario_panel_input }, { "panel_scan", scenario_panel_scan },
+	{ "panel_many", scenario_panel_many },
+	{ "panel_coalesce", scenario_panel_coalesce },
 #endif
 	{ "orientation_followed", scenario_orientation_followed },
 	{ "orientation_said_again", scenario_orientation_said_again },

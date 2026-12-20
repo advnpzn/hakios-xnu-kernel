@@ -131,6 +131,14 @@ in_order(void)
 	    "the first two, in order");
 	CHECK(got[0].time >= before && got[1].time >= got[0].time && hakios_touch_last >= got[0].time, "with their times");
 	CHECK(take(got, 8) == 1 && got[0].type == HAKIOS_TOUCH_UP && got[0].y == 220, "then the third");
+	const struct hakios_touch changes[] = {
+		{ .type = HAKIOS_TOUCH_MOVE, .finger = 2, .x = 7 },
+		{ .type = HAKIOS_TOUCH_MOVE, .finger = 5, .x = 8 },
+	};
+	hakios_touch_post_frame(changes, 2);
+	CHECK(take(got, 1) == 1 && take(got + 1, 1) == 1, "short reads of one scan");
+	CHECK(got[0].time == got[1].time && got[1].time == hakios_touch_last &&
+	    got[0].finger == 2 && got[1].finger == 5 && got[0].x == 7 && got[1].x == 8, "scan time and order");
 	/* a key, as the keys' driver posts one */
 	hakios_touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_VOLUME_UP, 0, 0);
 	CHECK(take(got, 1) == 1 && got[0].type == HAKIOS_BUTTON_DOWN && got[0].finger == HAKIOS_BUTTON_VOLUME_UP, "a key");
