@@ -36,6 +36,67 @@ tftp_send_to(uint32_t node, uint32_t port, uint32_t source, const uint8_t *data,
 static char socinfo_line[400];
 #define hakios_say(...) snprintf(socinfo_line, sizeof(socinfo_line), __VA_ARGS__)
 #include "board/sm7125_socinfo.h"
+
+/* A synthetic AP/ADSP partition in a single non-page-aligned slice.
+ * Only reads of the six item headers and the partition header are allowed. */
+#define SMEM_MEMORY 0x400000ull
+#define SMEM_SIZE 0x200000u
+#define CHUNK 0x100000u
+#define WIMG_WCOMB 6u
+enum { LP_OFFSET = 32, LP_SIZE = 512, LP_STEP = 40 };
+static uint8_t lp_page[PAGE_SIZE];
+static uint64_t lp_pa = SMEM_MEMORY + PAGE_SIZE + LP_OFFSET;
+static uint32_t lp_size = LP_SIZE;
+static unsigned lp_lookups, lp_maps, lp_unmaps, lp_peeks, lp_change;
+static bool lp_bad, lp_fail_map;
+
+static bool
+atoll_smem_find_part(uint16_t a, uint16_t b, uint64_t *pa, uint32_t *size)
+{
+	lp_lookups++;
+	if (a || b != 2) lp_bad = true;
+	*pa = lp_pa;
+	*size = lp_size;
+	return lp_pa != 0;
+}
+
+static vm_offset_t
+ml_io_map_unmappable(vm_offset_t pa, vm_size_t size, unsigned flags)
+{
+	lp_maps++;
+	if (pa != SMEM_MEMORY + PAGE_SIZE || size != PAGE_SIZE || flags != WIMG_WCOMB) lp_bad = true;
+	return lp_fail_map ? 0 : (vm_offset_t)lp_page;
+}
+
+static void
+ml_io_unmap(vm_offset_t addr, vm_size_t size)
+{
+	if (addr != (vm_offset_t)lp_page || size != PAGE_SIZE) lp_bad = true;
+	lp_unmaps++;
+}
+
+static bool
+lp_peek(const struct hakios_smem *part, uint64_t off, void *dst, uint32_t size)
+{
+	const unsigned start = sizeof(struct smem_partition);
+	if (part->at != lp_page + LP_OFFSET || part->size != LP_SIZE ||
+	    (off == 0 ? size != start : off < start || (off - start) % LP_STEP ||
+	    (off - start) / LP_STEP >= 6 || size != sizeof(struct smem_entry))) {
+		lp_bad = true;
+		return false;
+	}
+	if (!hakios_smem_peek(part, off, dst, size)) return false;
+	if (++lp_peeks == lp_change) ((uint8_t *)dst)[0] ^= 1;
+	return true;
+}
+#define hakios_smem_peek lp_peek
+#include "board/sm7125_lpass.h"
+#undef hakios_smem_peek
+#undef WIMG_WCOMB
+#undef CHUNK
+#undef SMEM_SIZE
+#undef SMEM_MEMORY
+
 #undef hakios_say
 
 struct platform { uint64_t fb_base, io_base, io_size, qcom_restart_reason; };
@@ -54,6 +115,76 @@ static int str_eq(const char *a, const char *b) { return !strcmp(a, b); }
 #include "src/ram_only.h"
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
+
+static int
+lpass(void)
+{
+	const uint16_t ids[] = { 443, 423, 478, 429, 480, 479 };
+	uint8_t *part = lp_page + LP_OFFSET, saved[LP_SIZE];
+	struct smem_partition h = { .magic = { '$', 'P', 'R', 'T' }, .host0 = 2, .host1 = 0, .size = LP_SIZE,
+	    .free_uncached = sizeof(h) + 6 * LP_STEP, .free_cached = LP_SIZE - 16 };
+	struct smem_entry e = { .canary = SMEM_CANARY, .size = 24 };
+	memset(part, 0x5a, LP_SIZE);
+	memcpy(part, &h, sizeof(h));
+	for (unsigned i = 0; i < 6; i++) {
+		e.item = ids[i];
+		e.padding_data = i;
+		memcpy(part + sizeof(h) + i * LP_STEP, &e, sizeof(e));
+	}
+	memcpy(saved, part, LP_SIZE);
+	for (unsigned stage = 0; stage <= 9; stage++) if (stage != 1) sm7125_lpass_survey(stage);
+	CHECK(!lp_lookups && !lp_maps && !lp_peeks && !socinfo_line[0]);
+	sm7125_lpass_survey(1);
+	CHECK(!strcmp(socinfo_line, "sm7125-lpass: SMEM 0/2 uncached bytes 443=24 429=21 478=22 479=19 480=20 (0 absent)\n"));
+	CHECK(lp_lookups == 1 && lp_maps == 1 && lp_unmaps == 1 && !lp_bad && !memcmp(saved, part, LP_SIZE));
+	const unsigned reads = lp_peeks;
+	for (unsigned i = 0; i < 2; i++) {
+		lp_change = i ? reads : 3;
+		lp_peeks = 0;
+		sm7125_lpass_survey(1);
+		CHECK(strstr(socinfo_line, "unavailable"));
+	}
+	lp_change = 0;
+	h.host0 = 0; h.host1 = 2;
+	h.free_uncached = sizeof(h);
+	memcpy(part, &h, sizeof(h));
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "443=0 429=0 478=0 479=0 480=0"));
+	for (unsigned i = 0; i < 9; i++) {
+		memcpy(part, saved, LP_SIZE);
+		memcpy(&h, part, sizeof(h));
+		memcpy(&e, part + sizeof(h), sizeof(e));
+		switch (i) {
+		case 0: h.host0 = 1; break;
+		case 1: h.free_cached = h.free_uncached - 1; break;
+		case 2: h.free_uncached--; break;
+		case 3: h.size--; break;
+		case 4: e.canary = 0; break;
+		case 5: e.size = ~0u; break;
+		case 6: e.padding_data = e.size; break;
+		case 7: e.padding_header = 0xffff; break;
+		case 8: e.item = 479; break; /* duplicate */
+		}
+		memcpy(part, &h, sizeof(h));
+		memcpy(part + sizeof(h), &e, sizeof(e));
+		sm7125_lpass_survey(1);
+		CHECK(strstr(socinfo_line, "unavailable"));
+	}
+	CHECK(!lp_bad && lp_maps == lp_unmaps);
+	lp_fail_map = true;
+	sm7125_lpass_survey(1);
+	CHECK(strstr(socinfo_line, "unavailable") && lp_maps == lp_unmaps + 1);
+	unsigned maps = lp_maps;
+	lp_size = ~0u;
+	sm7125_lpass_survey(1);
+	lp_size = LP_SIZE;
+	lp_pa = ~7ull;
+	sm7125_lpass_survey(1);
+	lp_pa = 0;
+	sm7125_lpass_survey(1);
+	CHECK(lp_maps == maps && !lp_bad);
+	return 0;
+}
 
 static int
 socinfo(void)
@@ -346,9 +477,10 @@ int
 main(int argc, char **argv)
 {
 	if (argc == 1) {
-		puts("fragments loader location combined snapshot scan socinfo");
+		puts("fragments loader location combined snapshot scan socinfo lpass");
 		return 0;
 	}
+	if (str_eq(argv[1], "lpass")) return lpass();
 	if (str_eq(argv[1], "socinfo")) return socinfo();
 	if (str_eq(argv[1], "scan")) return scan();
 	if (str_eq(argv[1], "snapshot")) return snapshot();

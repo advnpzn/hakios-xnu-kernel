@@ -595,6 +595,15 @@ operation of the receiver and interface. A satellite fix is a separate
 result. Check the session stop result and station teardown before resetting
 to OEM fastboot. This test runs entirely in RAM with UFS and Metal off.
 
+## Check the ADSP transport
+
+Only `radio_preflight` checks the AP/ADSP shared memory partition (hosts
+0 and 2). The `sm7125-lpass` line lists uncached sizes in bytes for SMP2P
+items 443 and 429 and GLINK items 478–480. Zero means the entry was absent
+from the uncached list. An unavailable partition leaves the modem check
+unchanged. The probe only reads headers. It never starts the DSP. Entries
+can survive an earlier boot and do not establish a live sensor stream.
+
 ## Check sensor firmware offline
 
 Use the matching Gram board package, Python 3, mtools and debugfs on

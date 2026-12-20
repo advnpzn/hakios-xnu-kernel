@@ -2,6 +2,7 @@
  * Match the SMEM partition headers and each firmware file before startup.
  * The MSM sharedmem driver on SM7125 uses 4096-byte guards on both sides. */
 
+#include "sm7125_lpass.h"
 
 static bool
 sm7125_partition(uint16_t a, uint16_t b)
@@ -46,6 +47,7 @@ sm7125_check_radio(void)
 		return false;
 	}
 	if (!sm7125_partition(0, 1) || !sm7125_partition(0xfffe, 0xfffe)) return false;
+	if (hakios_board()->apcs.smem_lock && hakios_board()->adsp.memory_size) sm7125_lpass_survey(sm7125_radio);
 	int db = sm7125_power_table(sm7125_selectors, sm7125_radio >= 4);
 	if (db) {
 		hakios_say("sm7125-radio: power table failed %d\n", db);
