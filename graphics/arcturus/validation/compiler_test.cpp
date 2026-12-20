@@ -1087,6 +1087,46 @@ TEST(compiler_specialises_a_stage_by_the_pipelines_function_constants) {
     }
 }
 
+TEST(draw_sampler_compaction_preserves_constexpr_state_and_application_slots) {
+    if (!hasCompiler() || !a6xx::kA618) return;
+    auto bc = bitcodeOf("tri_sampler_slots_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto fs = compileStage(bc.data(), bc.size(), &why, {{0, 0}});
+    CHECK(fs != nullptr);
+    if (!fs) {
+        std::printf("       tri_sampler_slots_fs: %s\n", why.c_str());
+        return;
+    }
+    CHECK_EQ(fs->stage.k.samplerMask, 1u << 15);
+    CHECK_EQ(fs->stage.k.numSamp, 16u);
+    CHECK_EQ(fs->stage.numSamplerPrefetch, 1u);
+    CHECK_EQ(fs->stage.prefetch[0].sampId, 15u);
+    CHECK_EQ(fs->stage.prefetch[0].texId, 0u);
+    CHECK_EQ(fs->inlineSamplers.size(), size_t(1));
+    if (!fs->inlineSamplers.empty()) {
+        SamplerDesc d;
+        d.sAddress = d.tAddress = 2;
+        d.lodMaxClamp = 65504.0f;
+        Sampler repeat;
+        CHECK(makeSampler(d, &repeat, &why));
+        CHECK_EQ(fs->inlineSamplers[0].first, 15u);
+        CHECK(memcmp(fs->inlineSamplers[0].second.words, repeat.words, sizeof(repeat.words)) == 0);
+    }
+    unsigned samplers = 0;
+    for (const Resource& r : fs->resources) {
+        if (r.kind != Resource::kSampler) continue;
+        CHECK_EQ(r.index, r.inlineSampler ? 15u : 14u);
+        samplers++;
+    }
+    CHECK_EQ(samplers, 2u);
+    // Both constexpr slots are sampled. The application's slots stay reserved.
+    why.clear();
+    CHECK(compileStage(bc.data(), bc.size(), &why, {{0, 1}}) == nullptr);
+    CHECK(why.find("no free constexpr slot for draw sampler 16") != std::string::npos);
+}
+
 // The constructor supplies both attachment numbers and the input's predicate.
 // A disabled input has no binding, so even an out-of-range source must be harmless.
 TEST(compiler_specialises_conditional_framebuffer_fetch) {

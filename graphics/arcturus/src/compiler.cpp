@@ -702,6 +702,71 @@ float floatOfHalf(uint16_t h) {
     return f;
 }
 
+#ifdef ARCTURUS_ENGINE_A618
+// RenderBox can declare 15 constexpr samplers after two Metal bindings, but
+// sample through only 12 of them. Move an out-of-table constexpr sampler
+// only to a declared, unused constexpr slot. walkTextures has already
+// rejected dynamic sampler indices. Keep both API and argument-buffer
+// indices fixed, even where this particular specialization never uses them.
+bool fitDrawSamplers(Translation& t, Kernel& k, uint32_t* highest, std::string* why) {
+    constexpr uint32_t limit = kMaxDrawSamplerSlots;
+    if (*highest < limit) return true;
+
+    uint32_t owned = 0, fixed = 0;
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        const air_resource& r = t.info.resources[i];
+        if (r.kind != AIR_RESOURCE_SAMPLER || r.index >= kMaxTextureSlots) continue;
+        (r.inline_sampler ? owned : fixed) |= 1u << r.index;
+    }
+    owned &= ~fixed;
+    uint32_t freeSlots = owned & ~k.samplerMask & ((1u << limit) - 1);
+    uint32_t dest[kMaxTextureSlots] = {};
+    for (uint32_t src = limit; src <= *highest; src++) {
+        if (!(k.samplerMask & (1u << src))) continue;
+        if (!(owned & (1u << src)) || !freeSlots)
+            return refuse(why, std::string(t.name()) + ": no free constexpr slot for draw sampler " + std::to_string(src));
+        dest[src] = __builtin_ctz(freeSlots);
+        freeSlots &= freeSlots - 1;
+    }
+
+    // Known-buffer compilations share the original AIR metadata. Build a
+    // private list for this specialization, omitting unused inline states.
+    auto* resources = ralloc_array(t.mem, air_resource, t.info.num_resources);
+    if (!resources) return refuse(why, std::string(t.name()) + ": no space for the compacted sampler bindings");
+    unsigned count = 0;
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        air_resource r = t.info.resources[i];
+        if (r.kind == AIR_RESOURCE_SAMPLER && r.inline_sampler) {
+            if (r.index >= kMaxTextureSlots || !(k.samplerMask & (1u << r.index))) continue;
+            if (r.index >= limit) r.index = dest[r.index];
+        }
+        resources[count++] = r;
+    }
+    t.info.resources = resources;
+    t.info.num_resources = count;
+
+    // Rewrite the uses before ir3 allocates prefetches and instructions.
+    nir_foreach_function_impl(impl, t.nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_tex) continue;
+                auto* tex = nir_instr_as_tex(instr);
+                if (nir_tex_instr_need_sampler(tex) && tex->sampler_index >= limit)
+                    tex->sampler_index = dest[tex->sampler_index];
+            }
+        }
+    }
+    for (uint32_t src = limit; src <= *highest; src++) {
+        if (!(k.samplerMask & (1u << src))) continue;
+        k.samplerMask = (k.samplerMask & ~(1u << src)) | (1u << dest[src]);
+        BITSET_CLEAR(t.nir->info.samplers_used, src);
+        BITSET_SET(t.nir->info.samplers_used, dest[src]);
+    }
+    *highest = 31u - __builtin_clz(k.samplerMask);
+    return true;
+}
+#endif
+
 // Each constexpr sampler the function declares, as Metal's descriptor (air_sampler_state's fields onto MTLSampler.h's
 // numbering: AIR's clamp_to_zero 0 / clamp_to_edge 1 / repeat 2 / mirrored_repeat 3 / clamp_to_border 4 are Metal's
 // 4 / 0 / 2 / 3 / 5; the filters, the mip filter and the border colour share Metal's numbers; coord::pixel is the
@@ -2380,6 +2445,9 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     // read off the NIR before any lowering touches it: the textures the instructions address and the outputs' classes
     uint32_t highestSampler = 0;
     if (!walkTextures(t.nir, out->stage.k, &highestSampler, why)) return nullptr;
+#ifdef ARCTURUS_ENGINE_A618
+    if (!fitDrawSamplers(t, out->stage.k, &highestSampler, why)) return nullptr;
+#endif
     OutputClasses classes;
     if (!walkOutputClasses(t.nir, classes, why)) return nullptr;
     out->writesMemory = writesMemoryOf(t.nir);
