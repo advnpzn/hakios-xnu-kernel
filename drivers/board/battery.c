@@ -546,6 +546,9 @@ battery_qg_tell_ios(const struct qg_reading *data, bool valid)
 static void
 battery_qg_issues(const struct qg_bus *bus)
 {
+	if (bus->preflight_retries)
+		printf("qg: ADC5 %s preflight retries %u\n", bus->secondary ? "secondary" : "primary",
+		    bus->preflight_retries);
 	for (unsigned i = 0; i < bus->issue_count; i++) {
 		const struct qg_issue *issue = &bus->issues[i];
 		const char *name = issue->input == 0x4a ? "cell" : issue->input == 0x52 ? "nvm" :
@@ -562,6 +565,7 @@ battery_qg_poll(void)
 	struct qg_reading data;
 	int nvm = QG_NO_TEMP, quiet = QG_NO_TEMP, lcd = QG_NO_TEMP;
 	battery_qg.issue_count = battery_aux.issue_count = 0;
+	battery_qg.preflight_retries = battery_aux.preflight_retries = 0;
 	bool ok = qg_sample(&battery_qg, &data);
 	if (ok && battery_cooling) {
 		const uint16_t *inputs = battery_cooling->thermistors;

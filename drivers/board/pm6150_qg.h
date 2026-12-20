@@ -11,6 +11,7 @@
 #include "spmi.h"
 
 #define QG_NO_TEMP (-2730)
+#define QG_MAX_ATTEMPTS 3
 
 struct qg_issue {
 	const char *stage, *operation, *reason;
@@ -23,7 +24,7 @@ struct qg_bus {
 	bool adc_fault, board_adc, secondary;
 	/* One sweep: two inputs, three ADC restores and one GPIO restore.
 	 * Log only after the controls and pin have been restored. */
-	uint8_t input, issue_count;
+	uint8_t input, issue_count, preflight_retries;
 	struct qg_issue issues[6];
 };
 
@@ -215,6 +216,19 @@ qg_set(struct qg_bus *bus, uint8_t reg, uint8_t value, bool restore)
 	return qg_verify(bus, bus->adc, reg, value, stage, err);
 }
 
+/* The PMIC arbiter sometimes drops the peripheral ID read just after
+ * releasing GPIO1. Only repeat dropped, read-only preflight operations.
+ * No write, write verification, trigger or conversion is replayed. */
+static const char *
+qg_preflight(struct qg_bus *bus, uint8_t reg, uint8_t *bytes, unsigned count)
+{
+	for (unsigned attempt = 1; ; attempt++) {
+		const char *err = qg_read(bus->adc, reg, bytes, count);
+		if (!err || attempt == QG_MAX_ATTEMPTS || strcmp(err, SPMI_SAYS_DROPPED)) return err;
+		bus->preflight_retries++;
+	}
+}
+
 /* Only use an idle ADC5 user peripheral in the recorded handoff state for
  * that PMIC. Restore all changed controls even on failure.
  * A failed transfer or timeout during a conversion disables further writes. */
@@ -231,11 +245,11 @@ qg_temperature(struct qg_bus *bus, uint8_t input)
 	    (input != 0x4a && (!bus->board_adc || input != 0x52))) return QG_NO_TEMP;
 	if (!bus->writer || bus->adc_fault) return QG_NO_TEMP;
 	bus->input = input;
-	if ((err = qg_read(bus->adc, 4, type, 2)) || type[0] != 8 || type[1] != (bus->secondary ? 0x30 : 0x28))
+	if ((err = qg_preflight(bus, 4, type, 2)) || type[0] != 8 || type[1] != (bus->secondary ? 0x30 : 0x28))
 		return qg_unavailable(bus, 4, "adc-type", "read", err ? err : "mismatch");
-	if ((err = qg_read(bus->adc, 0x42, control, 6)) || memcmp(control, bus->secondary ? aux_idle : idle, 6))
+	if ((err = qg_preflight(bus, 0x42, control, 6)) || memcmp(control, bus->secondary ? aux_idle : idle, 6))
 		return qg_unavailable(bus, 0x42, "adc-handoff", "read", err ? err : "mismatch");
-	if ((err = qg_read(bus->adc, 8, &status, 1)) || (status & 2))
+	if ((err = qg_preflight(bus, 8, &status, 1)) || (status & 2))
 		return qg_unavailable(bus, 8, "adc-idle", "read", err ? err : "busy");
 	if (qg_set(bus, 0x44, input, false) && qg_set(bus, 0x45, 2, false) && qg_set(bus, 0x46, 0x80, false) &&
 	    qg_set(bus, 0x47, 0x80, false)) {
@@ -305,8 +319,6 @@ qg_nvm_temperature(struct qg_bus *bus, uint8_t input)
 
 /* Re-read the complete read-only sample if the arbiter dropped a transfer
  * or the gauge updated between reads. Never repeat an ADC conversion here. */
-#define QG_MAX_ATTEMPTS 3
-
 static const char *
 qg_pair(struct qg_bus *bus, struct qg_reading *out, bool *changed)
 {

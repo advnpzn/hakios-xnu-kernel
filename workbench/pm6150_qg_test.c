@@ -84,7 +84,7 @@ main(int argc, char **argv)
 	if (argc != 2) {
 		puts("read therm nvm owner wrong_channel missing wrong_mux busy idle subtype sensor unplugged"
 		    " invalid_v invalid_i small unstable changing dropped lost_reads silent timeout restore invalid_temp"
-		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault");
+		    " negative no_writer snapshot publish nvm-timeout pin-mismatch pin-drop dual-fault adc-drop adc-lost");
 		return 0;
 	}
 	board = "phone-video";
@@ -127,6 +127,21 @@ main(int argc, char **argv)
 	if (TEST("wrong_mux")) cfg.thermistor++;
 	bool opened = qg_open(&bus, &cfg, !TEST("read") && !TEST("negative") && !TEST("no_writer"));
 	EXPECT(!spmi.writes);
+	if (TEST("adc-drop") || TEST("adc-lost")) {
+		bool fail = TEST("adc-lost");
+		EXPECT(opened && bus.writer);
+		spmi.drop_reads = fail ? QG_MAX_ATTEMPTS + 1 : QG_MAX_ATTEMPTS - 1;
+		unsigned before = spmi.transfers;
+		int value = qg_temperature(&bus, 0x4a);
+		EXPECT(bus.preflight_retries == QG_MAX_ATTEMPTS - 1 && !bus.adc_fault);
+		EXPECT(value == (fail ? QG_NO_TEMP : qg_ntc(0x2d00)));
+		EXPECT(spmi.writes == (fail ? 0u : 7u) && spmi.drop_reads == (fail ? 1u : 0u));
+		EXPECT(bus.issue_count == (fail ? 1u : 0u));
+		if (fail) EXPECT(spmi.transfers - before == QG_MAX_ATTEMPTS &&
+		    !strcmp(bus.issues[0].stage, "adc-type") && !strcmp(bus.issues[0].reason, SPMI_SAYS_DROPPED));
+		EXPECT(!held && !bad && !spmi.denied && !spmi.elsewhere);
+		return 0;
+	}
 	bool inject = TEST("nvm-timeout") || TEST("pin-mismatch") || TEST("pin-drop") || TEST("dual-fault");
 	if (TEST("nvm") || TEST("snapshot") || inject) {
 		struct hakios_pmic_cooling cfg2 = { .thermistors = { 0x52, 0x431, 0x4d, 0x4f },
