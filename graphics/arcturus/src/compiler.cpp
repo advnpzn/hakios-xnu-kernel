@@ -643,6 +643,7 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
         for (const LinkedFunction& l : tLinked) linked.push_back(air_stitch_function{l.name.c_str(), l.bitcode.data(), l.bitcode.size()});
         options.linked = linked.empty() ? nullptr : linked.data();
         options.num_linked = unsigned(linked.size());
+        options.roll_min_size = a6xx::kA618 ? 256 : 0;
         const char* error = nullptr;
         t.nir = air_to_nir(mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &t.info, &error);
         if (t.nir == nullptr) {

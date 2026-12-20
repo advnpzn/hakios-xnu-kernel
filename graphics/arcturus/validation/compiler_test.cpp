@@ -42,6 +42,11 @@
 #include "fixtures/tri_flat_vs_air.hpp"
 #include "arcturus-engine/a6xx.hpp"
 #include "test.hpp"
+#ifdef ARCTURUS_ENGINE_MESA
+#include "nir.h"
+#include "nir_air.h"
+#include "util/ralloc.h"
+#endif
 
 using namespace arcturus::engine;
 
@@ -1644,6 +1649,79 @@ TEST(a_stage_that_writes_its_device_buffers_is_told_from_one_that_reads_them) {
 // filed in the writable directory and comes back word for word; filed instead in a read-only seed directory (the
 // system image's, from an earlier boot) it is found there, after a seed that does not exist, and nothing is compiled
 // or written into the writable directory -- the window server's first minute without its 66 to 103 compiles
+#ifdef ARCTURUS_ENGINE_MESA
+// Run the real AIR translator at a small test threshold. Unroll its loop
+// only in the test and fold each sample independently. Losing, reordering
+// or duplicating an evaluation changes at least one of the four channels.
+TEST(large_fragment_call_groups_preserve_independent_results) {
+    if (!hasCompiler() || !a6xx::kA618) return;
+    for (const char* name : {"tri_four_calls_fs", "tri_four_dependent_fs", "tri_four_alias_fs", "tri_four_store_fs"}) {
+        const auto bc = bitcodeOf(name);
+        CHECK(!bc.empty());
+        if (bc.empty()) continue;
+        for (unsigned threshold : {0u, 1u}) {
+            nir_shader_compiler_options options{};
+            options.max_unroll_iterations = 32;
+            options.max_unroll_iterations_aggressive = 32;
+            air_to_nir_options air{};
+            air.roll_min_size = threshold;
+            air_shader_info info{};
+            const char* error = nullptr;
+            void* mem = ralloc_context(nullptr);
+            nir_shader* n = air_to_nir(mem, bc.data(), bc.size(), nullptr, &air, &options, &info, &error);
+            CHECK(n != nullptr);
+            if (!n) {
+                std::printf("       %s: %s\n", name, error ? error : "translation failed");
+                ralloc_free(mem);
+                continue;
+            }
+            auto* impl = nir_shader_get_entrypoint(n);
+            unsigned loops = 0;
+            nir_foreach_block(b, impl) {
+                if (auto* loop = nir_block_get_following_loop(b)) {
+                    loops++;
+                    CHECK_EQ(loop->control, nir_loop_control_dont_unroll);
+                    loop->control = nir_loop_control_unroll;
+                }
+            }
+            CHECK_EQ(loops, !std::strcmp(name, "tri_four_calls_fs") ? threshold : 0u);
+            for (unsigned i = 0; i < 20; i++) {
+                nir_lower_vars_to_ssa(n);
+                nir_opt_remove_phis(n);
+                nir_copy_prop(n);
+                nir_opt_constant_folding(n);
+                nir_opt_dce(n);
+                nir_opt_if(n, nir_opt_if_optimize_phi_true_false);
+                nir_opt_dead_cf(n);
+                nir_opt_loop(n);
+                nir_opt_loop_unroll(n);
+            }
+            unsigned colors = 0, stores = 0;
+            nir_foreach_block(b, impl) {
+                nir_foreach_instr(instr, b) {
+                    if (instr->type != nir_instr_type_intrinsic) continue;
+                    auto* in = nir_instr_as_intrinsic(instr);
+                    if (in->intrinsic == nir_intrinsic_store_ssbo) stores++;
+                    if (in->intrinsic != nir_intrinsic_store_deref) continue;
+                    colors++;
+                    CHECK(nir_src_is_const(in->src[1]));
+                    CHECK_EQ(in->src[1].ssa->num_components, 4u);
+                    if (!nir_src_is_const(in->src[1]) || in->src[1].ssa->num_components != 4) continue;
+                    const auto* v = nir_src_as_const_value(in->src[1]);
+                    CHECK_EQ(v[0].f32, 5.0f);
+                    CHECK_EQ(v[1].f32, !std::strcmp(name, "tri_four_dependent_fs") ? 26.0f : 10.0f);
+                    CHECK_EQ(v[2].f32, 17.0f);
+                    CHECK_EQ(v[3].f32, 26.0f);
+                }
+            }
+            CHECK_EQ(colors, 1u);
+            CHECK_EQ(stores, !std::strcmp(name, "tri_four_store_fs") ? 4u : 0u);
+            ralloc_free(mem);
+        }
+    }
+}
+#endif
+
 TEST(only_ordinary_fragment_buffer_reads_are_shared) {
     if (!hasCompiler() || !a6xx::kA618) return;
     const auto bc = bitcodeOf("tri_device_reads_fs");

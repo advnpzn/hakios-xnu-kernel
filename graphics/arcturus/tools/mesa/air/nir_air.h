@@ -635,6 +635,10 @@ struct air_to_nir_options {
     * air.simd_ballot), and the layout of a set is in the metadata alone.
     */
    bool interface_only;
+
+   /* Minimum AIR instructions for rolling four repeated fragment calls
+    * before inlining. Zero preserves the normal inlining policy. */
+   unsigned roll_min_size;
 };
 
 /* Translates one AIR module (one function of a .metallib). entry_point may

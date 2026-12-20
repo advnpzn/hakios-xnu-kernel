@@ -332,6 +332,7 @@ struct air_ctx {
    struct hash_table *globals;
 
    char error[256];
+   struct repeated_call *repeated;
 };
 
 bool air_error(struct air_ctx *c, const char *fmt, ...) PRINTFLIKE(2, 3);

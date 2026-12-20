@@ -6308,6 +6308,58 @@ call_in_place(struct air_ctx *c, const struct air_inst *in, const struct air_fun
    return true;
 }
 
+/* A candidate is a direct call returning a single number or vector in the
+ * entry point. Keep the AIR identity too: NIR makes a fresh function for
+ * every call that binds a pointer, including four calls with identical
+ * bindings. The NIR parameters alone don't identify those bindings. */
+struct repeated_call {
+   const struct air_function *fn;
+   const struct air_inst *in;
+   struct air_val **args;
+   nir_call_instr *call;
+   nir_variable *out;
+   nir_def *load;
+   struct repeated_call *prev;
+};
+
+static void
+remember_call(struct air_ctx *c, const struct air_function *f, const struct air_inst *in,
+              struct air_val **args, nir_call_instr *call, nir_variable *out, nir_def *load)
+{
+   if (!c->options || !c->options->roll_min_size || c->options->num_linked ||
+       c->nir->info.stage != MESA_SHADER_FRAGMENT || !c->b.impl->function->is_entrypoint ||
+       f->is_declaration || !f->num_args || call->num_params < 2 ||
+       args[0]->kind != AIR_VAL_SSA || args[0]->def != call->params[1].ssa)
+      return;
+
+   unsigned size = 0;
+   for (unsigned i = 0; i < f->num_blocks; i++)
+      size += f->blocks[i].num_insts;
+   if (size < c->options->roll_min_size)
+      return;
+
+   for (unsigned i = 1; i < f->num_args; i++) {
+      if (args[i]->kind == AIR_VAL_SSA)
+         continue;
+      if (args[i]->kind != AIR_VAL_PTR)
+         return;
+      switch (args[i]->ptr.class) {
+      case AIR_PTR_SLOT:
+      case AIR_PTR_SCRATCH:
+      case AIR_PTR_UBO:
+      case AIR_PTR_SSBO:
+      case AIR_PTR_TEXTURE:
+      case AIR_PTR_SAMPLER:
+         break;
+      default:
+         return;
+      }
+   }
+   struct repeated_call *q = rzalloc(c->mem_ctx, struct repeated_call);
+   *q = (struct repeated_call){ f, in, args, call, out, load, c->repeated };
+   c->repeated = q;
+}
+
 /* A call of a function this module defines. The callee is translated as a
  * nir_function (above) and the call becomes a nir_call, which
  * nir_inline_functions folds in after the whole shader is translated.
@@ -6439,7 +6491,9 @@ air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *nam
             agg->elems[i] = air_val_ssa(c, nir_load_var(&c->b, fields[i]));
       air_set(c, &in->base, agg);
    } else if (has_ret) {
-      air_set(c, &in->base, air_val_ssa(c, nir_load_var(&c->b, tmp)));
+      nir_def *output = nir_load_var(&c->b, tmp);
+      air_set(c, &in->base, air_val_ssa(c, output));
+      remember_call(c, f, in, argv, call, tmp, output);
    }
    return true;
 }
@@ -8628,6 +8682,183 @@ keep_info(void *mem_ctx, struct air_shader_info *info)
    info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
 }
 
+/* Reuse an inlined helper's code, never its result. Four independent
+ * samples in one straight-line block become a four-trip loop, with an
+ * invariant trip count and a separate destination for every result. */
+static bool
+same_call_group(struct repeated_call **q)
+{
+   const struct air_block *block = q[0]->in->parent;
+   for (unsigned i = 1; i < 4; i++) {
+      if (q[i]->fn != q[0]->fn || q[i]->in->parent != block)
+         return false;
+      for (unsigned j = 1; j < q[0]->fn->num_args; j++)
+         if (q[i]->args[j] != q[0]->args[j])
+            return false;
+   }
+
+   /* A write to a local holding a pointer can change a binding without
+    * leaving a NIR store. Check the AIR too. */
+   unsigned count = 0;
+   for (unsigned i = 0; i < block->num_insts; i++) {
+      const struct air_inst *in = block->insts[i];
+      if (in == q[count]->in) {
+         if (++count == 4)
+            return true;
+      } else if (count && (in->op == AIR_OP_STORE || in->op == AIR_OP_CALL || in->is_volatile)) {
+         return false;
+      }
+   }
+   return false;
+}
+
+static bool
+group_in_block(nir_block *block, struct repeated_call **q)
+{
+   unsigned calls = 0, loads = 0;
+   nir_foreach_instr(instr, block) {
+      if (instr->type == nir_instr_type_call && calls < 4 && nir_instr_as_call(instr) == q[calls]->call) {
+         if (loads != calls)
+            return false;
+         calls++;
+      } else if (!calls) {
+         continue;
+      } else if (instr->type == nir_instr_type_intrinsic) {
+         nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+         if (in->intrinsic == nir_intrinsic_load_deref && loads < calls && &in->def == q[loads]->load) {
+            if (++loads == 4)
+               return true;
+         } else if (in->intrinsic != nir_intrinsic_load_ssbo && in->intrinsic != nir_intrinsic_load_ubo) {
+            return false;
+         }
+      } else if (instr->type != nir_instr_type_alu && instr->type != nir_instr_type_load_const &&
+                 instr->type != nir_instr_type_deref) {
+         return false;
+      }
+      /* Nothing, including another argument, may consume an earlier
+       * result until the whole group has completed. */
+      for (unsigned i = 0; i < loads; i++)
+         nir_foreach_use(src, q[i]->load)
+            if (nir_src_parent_instr(src) == instr)
+               return false;
+   }
+   return false;
+}
+
+static bool
+roll_group(nir_function_impl *impl, struct repeated_call **q)
+{
+   if (!same_call_group(q))
+      return false;
+   /* Check the calls and their result loads are still live, in order
+    * and in the same block after control-flow lowering. */
+   bool found = false;
+   nir_foreach_block(block, impl) {
+      if (group_in_block(block, q)) {
+         found = true;
+         break;
+      }
+   }
+   if (!found)
+      return false;
+   nir_call_instr *first = q[0]->call;
+   for (unsigned i = 1; i < 4; i++) {
+      if (q[i]->call->num_params != first->num_params)
+         return false;
+      for (unsigned j = 2; j < first->num_params; j++)
+         if (q[i]->call->params[j].ssa != first->params[j].ssa)
+            return false;
+   }
+
+   nir_builder b = nir_builder_at(nir_after_instr(q[3]->load->parent_instr));
+   nir_variable *index = nir_local_variable_create(impl, glsl_uint_type(), "sample");
+   nir_variable *temp = nir_local_variable_create(impl, q[0]->out->type, "sample_value");
+   nir_store_var(&b, index, nir_imm_int(&b, 0), 1);
+   nir_loop *loop = nir_push_loop(&b);
+   loop->control = nir_loop_control_dont_unroll;
+   nir_def *i = nir_load_var(&b, index);
+   nir_def *arg = first->params[1].ssa;
+   for (unsigned j = 1; j < 4; j++)
+      arg = nir_bcsel(&b, nir_ieq_imm(&b, i, j), q[j]->call->params[1].ssa, arg);
+
+   nir_call_instr *call = nir_call_instr_create(b.shader, first->callee);
+   call->params[0] = nir_src_for_ssa(&nir_build_deref_var(&b, temp)->def);
+   call->params[1] = nir_src_for_ssa(arg);
+   for (unsigned j = 2; j < first->num_params; j++)
+      call->params[j] = nir_src_for_ssa(first->params[j].ssa);
+   nir_builder_instr_insert(&b, &call->instr);
+   nir_def *value = nir_load_var(&b, temp);
+   for (unsigned j = 0; j < 4; j++) {
+      nir_if *save = nir_push_if(&b, nir_ieq_imm(&b, i, j));
+      nir_store_var(&b, q[j]->out, value, ~0u);
+      nir_pop_if(&b, save);
+   }
+   nir_store_var(&b, index, nir_iadd_imm(&b, i, 1), 1);
+   nir_if *done = nir_push_if(&b, nir_ieq_imm(&b, i, 3));
+   nir_jump(&b, nir_jump_break);
+   nir_pop_if(&b, done);
+   nir_pop_loop(&b, loop);
+   for (unsigned j = 0; j < 4; j++) {
+      nir_def_rewrite_uses(q[j]->load, nir_load_var(&b, q[j]->out));
+      nir_instr_remove(q[j]->load->parent_instr);
+      nir_instr_remove(&q[j]->call->instr);
+   }
+   nir_metadata_preserve(impl, nir_metadata_none);
+   return true;
+}
+
+static void
+roll_groups(struct air_ctx *c)
+{
+   if (!c->repeated || !c->info || c->info->has_volatile_access ||
+       c->info->raster_order_groups || c->info->fbfetch_targets)
+      return;
+   for (unsigned i = 0; i < c->info->num_resources; i++)
+      if (c->info->resources[i].write || c->info->resources[i].ir_write)
+         return;
+
+   /* Do not depend on AIR read/write annotations for aliasing. Decline
+    * stores, atomics, barriers and unknown operations in any callee. */
+   nir_foreach_function_impl(impl, c->nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+            switch (in->intrinsic) {
+            case nir_intrinsic_store_scratch:
+               if (!impl->function->is_entrypoint)
+                  return;
+               break;
+            case nir_intrinsic_store_deref:
+               if (!nir_deref_mode_is(nir_src_as_deref(in->src[0]), nir_var_function_temp) &&
+                   !impl->function->is_entrypoint)
+                  return;
+               break;
+            case nir_intrinsic_nop:
+            case nir_intrinsic_load_param:
+            case nir_intrinsic_load_deref:
+            case nir_intrinsic_load_ssbo:
+            case nir_intrinsic_load_ubo:
+            case nir_intrinsic_load_scratch:
+            case nir_intrinsic_ddx:
+            case nir_intrinsic_ddy:
+               break;
+            default:
+               return;
+            }
+         }
+      }
+   }
+
+   for (struct repeated_call *p = c->repeated; p && p->prev && p->prev->prev && p->prev->prev->prev; p = p->prev) {
+      struct repeated_call *q[4] = { p->prev->prev->prev, p->prev->prev, p->prev, p };
+      if (roll_group(nir_shader_get_entrypoint(c->nir), q))
+         return;
+   }
+}
+
+
 nir_shader *
 air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_point,
            const struct air_to_nir_options *options,
@@ -8991,6 +9222,7 @@ interface_read:
        * and not as a refusal, so the measurement was lost as well.
        */
       NIR_PASS(_, c.nir, nir_lower_returns);
+      roll_groups(&c);
       NIR_PASS(_, c.nir, nir_inline_functions);
       NIR_PASS(_, c.nir, nir_opt_deref);
       nir_remove_non_entrypoints(c.nir);
