@@ -243,7 +243,8 @@ extern void bsd_getthreadname(void *uth, char *buffer);
 extern void loader_log_line(const char *line);
 
 /* Boot-arg sb_ipc=1 traces slow SpringBoard Mach waits, sb_ipc=2 also samples Setup.
- * Nothing runs on the message path. */
+ * Mode 3 adds backboardd and a bounded second pass over its workers when
+ * it owns the sampled destination. Nothing runs on the message path. */
 static TUNABLE(uint32_t, sb_ipc_enabled, "sb_ipc", 0);
 struct sb_ipc_sample {
 	uint32_t destination;
@@ -294,25 +295,25 @@ sb_ipc_read(thread_t thread, const arm_saved_state_t *state, unsigned switches, 
 /* Called with a task reference and nothing locked. The reference also
  * keeps its space alive. Translate a send right without taking it or
  * retaining the port. Ownership is current at lookup, not a send history. */
-static void
+static int
 sb_ipc_report(task_t task, int pid, uint64_t tid, uint64_t at, uint64_t off_cpu,
-    unsigned hint, struct sb_ipc_sample sample, bool setup)
+    unsigned hint, struct sb_ipc_sample sample, unsigned source)
 {
 	extern void hakios_tl(const char *format, ...) __printflike(1, 2);
-	static uint64_t previous[2];
-	static unsigned reports[2];
+	static uint64_t previous[3];
+	static unsigned reports[3];
 	uint64_t off_cpu_ns;
 	absolutetime_to_nanoseconds(off_cpu, &off_cpu_ns);
-	if (off_cpu_ns < 250 * NSEC_PER_MSEC) return;
+	if (off_cpu_ns < 250 * NSEC_PER_MSEC) return -1;
 	lck_spin_lock(&user_trace_lock);
-	bool allowed = reports[setup] < 96 && (!reports[setup] ||
-	    (at > previous[setup] && at - previous[setup] >= NSEC_PER_SEC));
+	bool allowed = reports[source] < 96 && (!reports[source] ||
+	    (at > previous[source] && at - previous[source] >= NSEC_PER_SEC));
 	if (allowed) {
-		previous[setup] = at;
-		reports[setup]++;
+		previous[source] = at;
+		reports[source]++;
 	}
 	lck_spin_unlock(&user_trace_lock);
-	if (!allowed) return;
+	if (!allowed) return -1;
 
 	ipc_port_t port;
 	int receiver = -1;
@@ -326,10 +327,11 @@ sb_ipc_report(task_t task, int pid, uint64_t tid, uint64_t at, uint64_t off_cpu,
 	}
 	hakios_tl("sb-ipc: %s[%d] tid 0x%llx at %llu %s dest_name 0x%x resolved %u "
 	    "receiver_pid %d id_valid %u msg_id %d off_cpu_us %llu queue %u/%u\n",
-	    setup ? "Setup" : "SpringBoard", pid, (unsigned long long)tid,
+	    source == 2 ? "backboardd" : source == 1 ? "Setup" : "SpringBoard", pid, (unsigned long long)tid,
 	    (unsigned long long)(at / 1000), hint == kThreadWaitPortSend ? "port_send" : "port_receive",
 	    sample.destination, (unsigned)resolved, receiver, (unsigned)sample.id_valid, sample.message_id,
 	    (unsigned long long)(off_cpu_ns / 1000), depth, limit);
+	return off_cpu_ns > 250 * NSEC_PER_MSEC ? receiver : -1;
 }
 
 static void
@@ -341,8 +343,8 @@ ustacks_say(const char *line)
 	}
 }
 
-static void
-ustacks_task(task_t task, struct proc *proc)
+static int
+ustacks_sample(task_t task, struct proc *proc, bool workers)
 {
 	static struct {
 		uint64_t tid, pc, lr, fp;
@@ -364,9 +366,16 @@ ustacks_task(task_t task, struct proc *proc)
 	uint32_t first_hint = 0;
 	uint64_t first_off_cpu = 0;
 	struct sb_ipc_sample rpc = { 0 };
-	bool setup = sb_ipc_enabled == 2 && !strcmp(proc_name_address(proc), "Setup") && ustacks_selected("Setup");
-	bool sample_ipc = ustacks_threads == 1 && (setup || ((sb_ipc_enabled == 1 || sb_ipc_enabled == 2) &&
-	    !strcmp(proc_name_address(proc), "SpringBoard") && ustacks_selected("SpringBoard")));
+	unsigned limit = workers ? USTACKS_MAX_THREADS : ustacks_threads;
+	int receiver = -1;
+	const char *name = proc_name_address(proc);
+	unsigned source = 0;
+	bool sample_ipc = false, skip_main = workers;
+	if (limit == 1 && sb_ipc_enabled >= 1 && sb_ipc_enabled <= 3 && ustacks_selected(name)) {
+		if (sb_ipc_enabled == 3 && !strcmp(name, "backboardd")) source = 2;
+		else if (sb_ipc_enabled >= 2 && !strcmp(name, "Setup")) source = 1;
+		sample_ipc = source != 0 || !strcmp(name, "SpringBoard");
+	}
 
 	task_lock(task);
 	queue_iterate(&task->threads, thread, thread_t, task_threads) {
@@ -374,7 +383,11 @@ ustacks_task(task_t task, struct proc *proc)
 		bool main_ipc = sample_ipc;
 		sample_ipc = false; /* A filtered-out first thread never selects a worker. */
 
-		if (count == USTACKS_MAX_THREADS || count >= ustacks_threads || state == NULL || !is_saved_state64(state)) {
+		if (skip_main) {
+			skip_main = false;
+			continue;
+		}
+		if (count == USTACKS_MAX_THREADS || count >= limit || state == NULL || !is_saved_state64(state)) {
 			continue;
 		}
 		snap[count].name[0] = 0;
@@ -390,7 +403,7 @@ ustacks_task(task_t task, struct proc *proc)
 		snap[count].state = thread->state;
 		/* With a single-thread sample, distinguish CPU time from waiting.
 		 * The processor is only the last placement, not residency. */
-		if (ustacks_threads == 1) {
+		if (limit == 1) {
 			processor_t last = thread->last_processor;
 			first_cpu = last ? (int)last->cpu_id : -1;
 			first_base = thread->base_pri;
@@ -427,7 +440,7 @@ ustacks_task(task_t task, struct proc *proc)
 	}
 	task_unlock(task);
 	if (map == VM_MAP_NULL) {
-		return;
+		return -1;
 	}
 	region = vm_shared_region_get(task);
 	if (region != NULL) {
@@ -442,7 +455,7 @@ ustacks_task(task_t task, struct proc *proc)
 	clock_get_system_microtime(&secs, &usecs);
 	absolutetime_to_nanoseconds(mach_absolute_time(), &nanos);
 	if (rpc.destination) {
-		sb_ipc_report(task, proc_pid(proc), snap[0].tid, nanos, first_off_cpu, first_hint, rpc, setup);
+		receiver = sb_ipc_report(task, proc_pid(proc), snap[0].tid, nanos, first_off_cpu, first_hint, rpc, source);
 	}
 	snprintf(line, sizeof(line), "ustacks: %s[%d] %u threads, shared cache slide 0x%x, uptime %lu.%03u, at %llu\n",
 	    proc_name_address(proc), proc_pid(proc), count, slide, (unsigned long)secs, (unsigned)usecs / 1000, nanos / 1000);
@@ -473,7 +486,7 @@ ustacks_task(task_t task, struct proc *proc)
 	}
 	vm_map_switch_back(old_map);
 	vm_map_deallocate(map);
-	if (ustacks_threads == 1 && count == 1) {
+	if (limit == 1 && count == 1) {
 		uint64_t runnable, user, sys;
 		absolutetime_to_nanoseconds(first_runnable, &runnable);
 		absolutetime_to_nanoseconds(first_times.rtm_user, &user);
@@ -494,6 +507,32 @@ ustacks_task(task_t task, struct proc *proc)
 			ustacks_say(line);
 		}
 	}
+	return receiver;
+}
+
+static int
+ustacks_task(task_t task, struct proc *proc)
+{
+	return ustacks_sample(task, proc, false);
+}
+
+static bool
+ustacks_worker_budget(bool setup)
+{
+	static unsigned dumps;
+	static uint64_t previous;
+	uint64_t now;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	lck_spin_lock(&user_trace_lock);
+	/* Keep the last three for Setup waiting on backboardd. */
+	bool allowed = dumps < (setup ? 6U : 3U) &&
+	    (!dumps || (now > previous && now - previous >= 2 * NSEC_PER_SEC));
+	if (allowed) {
+		previous = now;
+		dumps++;
+	}
+	lck_spin_unlock(&user_trace_lock);
+	return allowed;
 }
 
 /*
@@ -599,6 +638,7 @@ static void
 ustacks_fire(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	static task_t found[8];
+	int receivers[8], setup_receiver = -1;
 	unsigned count = 0;
 	task_t task;
 
@@ -622,9 +662,27 @@ ustacks_fire(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	for (unsigned i = 0; i < count; i++) {
 		struct proc *proc = get_bsdtask_info(found[i]);
 
-		if (proc != NULL) {
-			ustacks_task(found[i], proc);
+		receivers[i] = proc != NULL ? ustacks_task(found[i], proc) : -1;
+		if (sb_ipc_enabled == 3 && receivers[i] > 0 && !strcmp(proc_name_address(proc), "Setup")) {
+			setup_receiver = receivers[i];
 		}
+	}
+	/* All sender locks and map switches are gone. Reuse only a selected
+	 * task reference, matched by both name and PID, once per sample. */
+	if (sb_ipc_enabled == 3) {
+		for (unsigned i = 0; i < count; i++) {
+			struct proc *proc = get_bsdtask_info(found[i]);
+			if (!proc || strcmp(proc_name_address(proc), "backboardd")) continue;
+			int pid = proc_pid(proc);
+			for (unsigned j = 0; j < count; j++) {
+				if (pid > 0 && pid == receivers[j] && ustacks_worker_budget(pid == setup_receiver)) {
+					ustacks_sample(found[i], proc, true);
+					break;
+				}
+			}
+		}
+	}
+	for (unsigned i = 0; i < count; i++) {
 		task_deallocate(found[i]);
 	}
 again:

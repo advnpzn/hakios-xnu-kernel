@@ -263,10 +263,12 @@ class Gram(unittest.TestCase):
                     self.assertTrue({'sb_ipc=1', 'ustacks_threads=1', 'ustacks=SpringBoard,backboardd,Setup',
                                      'ustacks_ms=2000', 'ustacks_count=0'} <= set(line.split()))
                     self.assertLess(len(line), 1024)
-                    with patch.dict(os.environ, GRAM_SB_IPC='2'):
-                        self.assertIn('sb_ipc=2', build.boot_line(self.board, 'darwin_metal').split())
+                    for mode in ('2', '3'):
+                        with patch.dict(os.environ, GRAM_SB_IPC=mode):
+                            self.assertIn('sb_ipc=' + mode, build.boot_line(self.board, 'darwin_metal').split())
                 for overrides in (dict(GRAM_USTACKS='SpringBoard,backboardd'), dict(GRAM_WATCHDOG_TRACE='0'),
-                                  dict(GRAM_MANUAL_BOOT='0'), dict(GRAM_SB_IPC='2')):
+                                  dict(GRAM_MANUAL_BOOT='0'), dict(GRAM_SB_IPC='2'), dict(GRAM_SB_IPC='3'),
+                                  dict(GRAM_USTACKS='SpringBoard,backboardd,Setup', GRAM_SB_IPC='4')):
                     with patch.dict(os.environ, overrides), self.assertRaises(ValueError):
                         build.boot_line(self.board, 'darwin_metal')
 

@@ -30,8 +30,8 @@ typedef struct fake_map { int unused; } *vm_map_t;
 #define VM_MAP_NULL             ((vm_map_t)NULL)
 typedef void *vm_map_switch_context_t;
 struct fake_task {
-	queue_head_t threads;
 	queue_chain_t tasks;
+	queue_head_t threads;
 	vm_map_t map;
 	void *itk_space;
 };
@@ -58,17 +58,23 @@ struct fake_thread {
 #define kThreadWaitPortReceive  0x02
 #define kThreadWaitPortSend     0x04
 static uint64_t thread_last_run_time(thread_t thread) { return thread->last_run_time; }
-static struct fake_task the_task, kernel_task_itself;
-static struct fake_thread the_thread;
+static struct fake_task the_task, kernel_task_itself, bb_task;
+static struct fake_thread the_thread, bb_main, bb_worker;
 static arm_saved_state_t the_state;
-static char the_proc;
+static char the_proc, bb_proc;
 static task_t kernel_task = &kernel_task_itself;
 #define current_thread()        (&the_thread)
 static task_t get_threadtask(thread_t thread) { return thread == &the_thread ? &the_task : NULL; }
-static const arm_saved_state_t *get_user_regs(thread_t thread) { return thread == &the_thread ? &the_state : NULL; }
-static struct proc *get_bsdtask_info(task_t task) { return task == &the_task ? (struct proc *)(void *)&the_proc : NULL; }
+static const arm_saved_state_t *get_user_regs(thread_t thread) { return thread == &the_thread || thread == &bb_main || thread == &bb_worker ? &the_state : NULL; }
+static struct proc *get_bsdtask_info(task_t task)
+{
+	if (task == &bb_task) return (struct proc *)(void *)&bb_proc;
+	return task == &the_task ? (struct proc *)(void *)&the_proc : NULL;
+}
 static char *fake_name = "crashy";
-char *proc_name_address(struct proc *p) { (void)p; return fake_name; }
+char *proc_name_address(struct proc *p) { return (void *)p == &bb_proc ? "backboardd" : fake_name; }
+static int test_pid(struct proc *p) { return (void *)p == &bb_proc ? 65 : fake_pid; }
+#define proc_pid test_pid
 /* Host model of the task's send-right lookup and scheduler locking.
  * Nested scheduler and port locks or logging while locked fail the test. */
 typedef int spl_t;
@@ -133,9 +139,14 @@ void hakios_tl(const char *format, ...)
 
 static void task_lock(task_t task) { (void)task; task_locked = true; }
 static void task_unlock(task_t task) { (void)task; task_locked = false; }
-static void task_reference(task_t task) { (void)task; }
-static void task_deallocate(task_t task) { (void)task; }
-static uint64_t thread_tid(thread_t thread) { (void)thread; return 1; }
+static unsigned refs;
+static void task_reference(task_t task) { (void)task; refs++; }
+static void task_deallocate(task_t task) { (void)task; if (!refs--) abort(); }
+static uint64_t thread_tid(thread_t thread)
+{
+	if (thread == &bb_worker && refs != 2) abort();
+	return thread == &bb_worker ? 2 : 1;
+}
 static void *get_bsdthread_info(thread_t thread) { (void)thread; return NULL; }
 void bsd_getthreadname(void *uth, char *buffer) { (void)uth; buffer[0] = 0; }
 static void vm_map_reference(vm_map_t map) { (void)map; }
@@ -552,6 +563,42 @@ ipc_setup_send(void)
 }
 
 static void
+ipc_workers(void)
+{
+	ipc_setup();
+	strlcpy(ustacks_name, "SpringBoard,backboardd,Setup", sizeof(ustacks_name));
+	sb_ipc_enabled = 3;
+	the_thread.block_hint = kThreadWaitPortSend;
+	the_state.x[1] = MACH_SEND_MSG;
+	fake_name = "backboardd";
+	ipc_take();
+	CHECK(ipc_logs == 1 && strstr(ipc_line, "backboardd[321]") && strstr(ipc_line, "queue 4/5"), "%s", ipc_line);
+	fake_name = "SpringBoard";
+	tasks.next = &bb_task.tasks;
+	bb_task.tasks.next = &the_task.tasks;
+	the_task.tasks.next = &tasks;
+	bb_task.map = the_task.map;
+	bb_task.threads.next = &bb_main.task_threads;
+	bb_main.task_threads.next = &bb_worker.task_threads;
+	bb_worker.task_threads.next = &bb_task.threads;
+	the_thread.last_run_time = clock_now - 250 * NSEC_PER_MSEC;
+	ustacks_fire(NULL, NULL);
+	CHECK(ipc_logs == 2 && !lines("ustacks:  thread 0x2"), "independent counters and >250ms required");
+	for (unsigned i = 0; i < 8; i++) {
+		clock_now += NSEC_PER_SEC;
+		ustacks_fire(NULL, NULL);
+		CHECK(!refs && lines("ustacks:  thread 0x2") == (i < 6 ? 1 + i / 2 : 3), "worker cadence %u", i);
+	}
+	fake_name = "Setup";
+	for (unsigned i = 0; i < 4; i++) {
+		clock_now += 2 * NSEC_PER_SEC;
+		ustacks_fire(NULL, NULL);
+	}
+	CHECK(!refs && lines("ustacks:  thread 0x2") == 6 && lines("ustacks-cpu: backboardd[65]") == 13,
+	    "Setup reserve, worker quota, one main sample per tick");
+}
+
+static void
 ipc_filters(void)
 {
 	ipc_setup();
@@ -612,7 +659,7 @@ main(int argc, char **argv)
 		{ "described", described }, { "text_cut_at_control", text_cut_at_control },
 		{ "process_selection", process_selection }, { "thread_accounting", thread_accounting },
 		{ "thread_wait", thread_wait }, { "ipc_wait", ipc_wait }, { "ipc_filters", ipc_filters },
-		{ "ipc_setup_send", ipc_setup_send },
+		{ "ipc_setup_send", ipc_setup_send }, { "ipc_workers", ipc_workers },
 		{ "exceptions_limited", exceptions_limited }, { "aborts_limited", aborts_limited },
 	};
 

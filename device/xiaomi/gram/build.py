@@ -187,9 +187,9 @@ def boot_line(board, stage='first'):
     ipc = os.environ.get('GRAM_SB_IPC', '0')
     if ipc != '0':
         targets = os.environ.get('GRAM_USTACKS')
-        require(ipc in ('1', '2') and trace == '1' and manual_boot(stage) and
+        require(ipc in ('1', '2', '3') and trace == '1' and manual_boot(stage) and
                 (targets == SETUP_TRACE or (ipc == '1' and targets == 'SpringBoard')),
-                'GRAM_SB_IPC requires supervised SpringBoard tracing, mode 2 also requires the Setup group')
+                'GRAM_SB_IPC requires supervised SpringBoard tracing, modes 2 and 3 require the Setup group')
         args['sb_ipc'] = 'sb_ipc=' + ipc
     profile_ui = os.environ.get('GRAM_UI_PROFILE', '0')
     require(profile_ui in ('0', '1', 'backboardd') and (profile_ui == '0' or trace == '1'),

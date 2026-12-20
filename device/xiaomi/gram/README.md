@@ -351,6 +351,10 @@ Use `GRAM_SB_IPC=2` with the same three targets to include Setup sends
 and replies. The rate and boot limits apply independently to each client.
 `queue` shows depth and limit at lookup. Check `resolved` before using
 these fields. There is no queue history or message body in these samples.
+Mode 3 adds backboardd main-thread waits. When a sampled wait resolves
+to backboardd, the same pass can also capture its worker stacks.
+These dumps are at least two seconds apart and limited to six per boot.
+Keep the whole log private.
 If runningboardd ends Setup with code `0x8badf00d`, the same private
 trace captures its termination description. The SpringBoard observation
 setting leaves all runningboardd decisions in force.
