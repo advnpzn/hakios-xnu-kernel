@@ -176,7 +176,7 @@ struct hakios_host {
 	uint64_t address;
 	uint64_t bytes;
 	uint32_t handle;
-	uint32_t flags;                         /* MSM_BO_GPU_READONLY, or 0 */
+	uint32_t flags;                         /* MSM_BO_GPU_READONLY, or 0; returned with the effective access */
 };
 #define GPU_BUFFER_HOST         0x40000000u     /* in gpu_buffer.flags: a kHakiosHost buffer (never kept for another) */
 
@@ -1765,6 +1765,26 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	return kIOReturnSuccess;
 }
 
+/* Preserve the VM status on supervised boots. The transport reduces most
+ * errors to EIO and the caller's stderr may never reach the loader. */
+static IOReturn
+gpuHostResult(int pid, uint64_t bytes, const char *stage, IOReturn first, IOReturn result)
+{
+	static unsigned reports;
+	if (a618ProgressEnabled(&gA618Progress) && __atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 24) {
+		hakios_tl("a618-import: pid %d bytes %llu stage %s first %#x result %#x\n",
+		    pid, bytes, stage, (unsigned)first, (unsigned)result);
+	}
+	return result;
+}
+
+static bool
+readOnlyHost(const struct gpu_buffer *b)
+{
+	const uint32_t mask = GPU_BUFFER_HOST | MSM_BO_GPU_READONLY;
+	return (b->flags & mask) == mask;
+}
+
 IOReturn
 HakiosGPUUserClient::hostBuffer(struct hakios_host * request)
 {
@@ -1772,7 +1792,8 @@ HakiosGPUUserClient::hostBuffer(struct hakios_host * request)
 	const uint64_t from = request->address - start, size = (request->bytes + 4095) & ~4095ull;
 	struct gpu_buffer * b;
 	IOMemoryDescriptor * memory;
-	IOReturn ret;
+	IOReturn ret, first;
+	bool sourceOnly = false;
 
 	/*
 	 * (the size before it is rounded: bytes within 4095 of 2^64 round to a size of 0, which passed, and the GPU address
@@ -1784,34 +1805,53 @@ HakiosGPUUserClient::hostBuffer(struct hakios_host * request)
 	}
 	memory = IOMemoryDescriptor::withAddressRange(start, end - start, kIODirectionInOut, fTask);
 	if (memory == NULL) {
-		return kIOReturnNoMemory;
+		return gpuHostResult(fPid, request->bytes, "descriptor", 0, kIOReturnNoMemory);
 	}
-	if ((ret = memory->prepare()) != kIOReturnSuccess) {
+	first = ret = memory->prepare();
+	/* A window server can hold another process's backing store for reading
+	 * only. As in userBuffer(), ask VM for read access to the caller's own
+	 * mapping. Only whole native pages qualify. Keep them read-only through
+	 * the SMMU and use the client's physical cache flush path, with no
+	 * additional kernel or user mapping. */
+	if ((first == KERN_PROTECTION_FAILURE || first == kIOReturnNotWritable) &&
+	    ((request->address | request->bytes) & PAGE_MASK) == 0) {
 		memory->release();
-		return ret;
+		memory = IOMemoryDescriptor::withAddressRange(start, end - start, kIODirectionOut, fTask);
+		if (memory == NULL) {
+			return gpuHostResult(fPid, request->bytes, "read_descriptor", first, kIOReturnNoMemory);
+		}
+		sourceOnly = true;
+		ret = memory->prepare();
 	}
-	IOMemoryMap * map = memory->map(kIOMapAnywhere);       /* the kernel's view, to push the program's writes out of the cache */
-	if (map == NULL) {
+	if (ret != kIOReturnSuccess) {
+		memory->release();
+		return gpuHostResult(fPid, request->bytes, sourceOnly ? "read_wire" : "wire", first, ret);
+	}
+	IOMemoryMap * map = sourceOnly ? NULL : memory->map(kIOMapAnywhere);
+	if (!sourceOnly && map == NULL) {
 		memory->complete();
 		memory->release();
-		return kIOReturnVMError;
+		return gpuHostResult(fPid, request->bytes, "map", first, kIOReturnVMError);
 	}
+	if (sourceOnly) request->flags |= MSM_BO_GPU_READONLY;
 	IOLockLock(gGPULock);
 	b = newBuffer(memory, from, size, GPU_BUFFER_HOST | (request->flags & MSM_BO_GPU_READONLY), &request->handle);
 	if (b != NULL) {
 		b->memory = memory;
 		b->map = map;
-		b->kernel = (uint8_t *) map->getVirtualAddress() + from;
+		b->client = sourceOnly;
+		b->kernel = map ? (uint8_t *) map->getVirtualAddress() + from : NULL;
 		b->flushSize = request->bytes;
 		b->seen = true;                 /* the program writes it whenever it likes: pushed out for every submission */
 	}
 	IOLockUnlock(gGPULock);
 	if (b == NULL) {
-		map->release();
+		if (map) map->release();
 		memory->complete();
 		memory->release();
-		return kIOReturnNoMemory;
+		return gpuHostResult(fPid, request->bytes, "gpu_map", first, kIOReturnNoMemory);
 	}
+	if (sourceOnly) return gpuHostResult(fPid, request->bytes, "read_only", first, kIOReturnSuccess);
 	return kIOReturnSuccess;
 }
 
@@ -2208,6 +2248,14 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	for (uint32_t i = 0; i < request->nr_bos; i++) {
 		struct gpu_buffer * b = buffer(bos[i].handle);
 
+		/* Check every use, including duplicate handles, before submission.
+		 * Never send a write targeting a read-only host mapping to the ring. */
+		if (b && readOnlyHost(b) && (bos[i].flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)) != MSM_SUBMIT_BO_READ) {
+			const uint64_t bytes = b->size;
+			IOLockUnlock(gGPULock);
+			ret = gpuHostResult(fPid, bytes, "write_denied", 0, kIOReturnNotWritable);
+			goto out;
+		}
 		/*
 		 * (a buffer named again in the same submission is not pushed out again: one 256 MB buffer of the program's own named
 		 * 8192 times would be 2 TB pushed out of the cache, with the lock every program's GPU work waits for held all along)
@@ -2495,7 +2543,7 @@ HakiosGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, IO
 
 	IOLockLock(gGPULock);
 	b = fClosed ? NULL : buffer(type);
-	if (b != NULL) {
+	if (b != NULL && !readOnlyHost(b)) {
 		b->memory->retain();
 		b->seen = true;
 		*memory = b->memory;

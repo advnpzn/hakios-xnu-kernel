@@ -473,6 +473,37 @@ static int run(void)
         [copy release];
         LOG("shared import, blit and release passed\n");
     }
+    @autoreleasepool {
+        // A compositor can receive read-only pages. Keep the CPU protection
+        // in place through the GPU read and release of the final reference.
+        const NSUInteger n = 32768;
+        uint8_t *p = (uint8_t *)mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        CHECK(p != MAP_FAILED);
+        for (NSUInteger i = 0; i < n; ++i) p[i] = (uint8_t)(i ^ (i >> 8) ^ 0x65);
+        CHECK(!mprotect(p, n, PROT_READ));
+        __block int freed = 0;
+        id<MTLBuffer> source = [device newBufferWithBytesNoCopy:p length:n options:MTLResourceStorageModeShared
+            deallocator:^(void *addr, NSUInteger length) { freed += addr == p && length == n ? 1 : -100; }];
+        CHECK(source && source.contents == p && source.gpuAddress);
+        id<MTLBuffer> copy = [device newBufferWithLength:n options:MTLResourceStorageModeShared];
+        CHECK(copy && copy.contents);
+        @autoreleasepool {
+            id<MTLCommandBuffer> cmd = queue.commandBuffer;
+            id<MTLBlitCommandEncoder> blit = cmd.blitCommandEncoder;
+            CHECK(blit);
+            [blit copyFromBuffer:source sourceOffset:0 toBuffer:copy destinationOffset:0 size:n];
+            [blit endEncoding];
+            [source release];
+            CHECK(!freed);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            CHECK(cmd.status == MTLCommandBufferStatusCompleted && !cmd.error);
+            CHECK(!memcmp(p, copy.contents, n));
+        }
+        CHECK(freed == 1 && !munmap(p, n));
+        [copy release];
+        LOG("read-only shared import, blit and release passed\n");
+    }
 
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
         width:32 height:16 mipmapped:NO];

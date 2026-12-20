@@ -201,7 +201,9 @@ a client's active allocations. Hardware tile memory is separate.
 For a one-shot check, add `GRAM_METAL_CHECK=1` to the `darwin_metal`
 build. A separate arm64e client asks iOS for the default device before
 launchd, measures a 4 MiB allocation and release, imports shared pages,
-copies and fills buffers, and reads back a 32 × 16 render target.
+copies and fills buffers, then checks a separate 32 KiB read-only import
+by copying every byte through Metal and verifying its release. It also
+reads back a 32 × 16 render target.
 Its alarm is 25 seconds. The normal boot omits this executable.
 `GRAM_USTACKS=backboardd` requests five stack samples starting at
 124 seconds. With multiple process names, for example
@@ -271,6 +273,12 @@ timestamp and `elapsed_us` is relative to that startup. The submitted and
 retired fence sequence numbers include the initial driver probe. A busy
 queue lock can delay a sample by up to a second of retries or leave it
 unavailable (`queue_busy`). Swaps count framebuffer presentations.
+
+During the same trace, `a618-import` reports up to 24 host buffer errors
+or read-only imports. `first` is the original VM wire result and `result`
+is the final status. `stage read_only` means VM allowed reading whole
+pages after denying a writable import. The GPU mapping remains read-only
+and a submission declaring writes to that buffer is rejected.
 
 `a618-vsync` records every 60th timer callback for each subscribed client.
 `vsync_callbacks` totals the callbacks across all clients. If no client
