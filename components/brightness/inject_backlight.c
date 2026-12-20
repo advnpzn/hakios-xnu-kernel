@@ -34,6 +34,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
@@ -60,7 +62,11 @@ static SEL complete_sel;
 static void
 say(const char *text)
 {
-	write(2, text, strlen(text));
+	/* launchd can leave this job's stderr on /dev/null. With bl_trace=1
+	 * use the same console path as the Darwin input client. */
+	int fd = trace ? open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC) : -1;
+	write(fd >= 0 ? fd : STDERR_FILENO, text, strlen(text));
+	if (fd >= 0) close(fd);
 }
 
 /*
@@ -96,7 +102,11 @@ is_integer(char c)
 static void
 set_power(int power)
 {
-	sysctlbyname("hw.backlight.power", NULL, NULL, &power, sizeof(power));
+	if (sysctlbyname("hw.backlight.power", NULL, NULL, &power, sizeof(power)) && trace) {
+		char line[100];
+		snprintf(line, sizeof(line), "hakios: SpringBoard: hw.backlight.power %d failed, errno %d\n", power, errno);
+		say(line);
+	}
 }
 
 /* what a display mode means for the panel, by Darwin's name for it: -1 when it cannot be told */

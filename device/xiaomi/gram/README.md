@@ -192,6 +192,21 @@ goes to SpringBoard, backboardd and Preferences. This panel supports
 dimming, so the Gram build keeps the system idle timer. The hardware
 check requests brightness traces with `bl_trace=1`.
 
+The input-only library runs in backboardd and opens `/dev/hakios-touch`
+read-only. It shares the Darwin HID service properties and touch encoder
+with `userland/userland/src/inject.c`. The physical side and volume keys
+use the consumer-control service. When the display sleeps, use the physical
+side key. A touch never becomes a key press. The kernel checks its optional
+five-finger return gesture before the reader receives the sample.
+
+Without touching the phone, look for `dtouch: queue open` and then
+`dtouch: event server opened digitizer 1 buttons 1`. These show that the
+reader opened the device and the HID event server acknowledged both
+services. They cannot confirm actual touch response. A first dispatched
+digitizer event and a first button event are logged separately, without
+coordinates. An idle FT8756 may return `ff ff` on periodic polls. Check
+the controller's final report and contact counts after physical input.
+
 The GPU shares system RAM. The IOVA window describes addresses available
 for mappings. It does not reserve that much RAM on startup. Live allocations,
 cached buffers, command rings and surfaces contribute to actual memory use.

@@ -275,6 +275,10 @@ fi
 mkdir -p "$WORK/inject"
 sed -n '/^\/\* ---- backboardd: the touch screen and the buttons/,/^\/\* ---- containermanagerd/p' \
 	"$HERE/../userland/userland/src/inject.c" > "$WORK/inject/inject_input.c"
+# Exercise the standalone reader's routing against the same HID doubles.
+# inject.c supplies its shared event encoder, fake services and mode state.
+echo 'static void' >> "$WORK/inject/inject_input.c"
+sed -n '/^consume(/,/^}/p' "$HERE/../userland/userland/src/inject_input.c" >> "$WORK/inject/inject_input.c"
 echo "== backboard_input16_test (host${SANITIZE[0]:+, sanitizers})"
 if ! grep -q '^input_thread(' "$WORK/inject/inject_input.c"; then
 	echo "FAIL: no input part between the two lines in userland/userland/src/inject.c"

@@ -309,6 +309,7 @@ command_panel(void)
 	CHECK(last_sent() == 2047, "full: %u", last_sent());
 	WAIT_FOR(get("raw") == 2047, 1000);     /* (the driver notes it once the controller says it was sent) */
 	CHECK(get("shown") == 1000, "shown %u", get("shown"));
+	CHECK(!logged("bl-power:"), "display tracing is opt-in");
 	CHECK(get("raw") == 2047, "raw %u", get("raw"));
 	set("level", 0);
 	WAIT_FOR(last_sent() == 1, 2000);
@@ -586,7 +587,7 @@ dark_once_told(void)
 	uint32_t lit = bl_level_to_raw(500, 1, 2047);
 
 	phone("phone-cmd", false);
-	boot_args = "backlight=2 bl_level=500";
+	boot_args = "backlight=2 bl_level=500 bl_trace=1";
 	hakios_backlight_init();
 	EVENTUALLY(last_sent() == lit && get("raw") == lit, 1000, "lit: %u", last_sent());
 	settle();
@@ -594,9 +595,12 @@ dark_once_told(void)
 	set("power", 0);
 	usleep(200000);
 	CHECK(last_sent() == lit && get("raw") == lit, "nothing could be sent meanwhile: %u, raw %u", last_sent(), get("raw"));
+	CHECK(logged("bl-power: request mode 0") && logged("bl-power: backend mode 0 ok 0") &&
+	    !logged("bl-power: backend mode 0 ok 1"), "a failed dark command is not a dark panel: %s", log_text);
 	c.gdsc = 0x80000000;
 	EVENTUALLY(last_sent() == 0 && get("raw") == 0, 2000, "dark once it can be: %u, raw %u", last_sent(), get("raw"));
 	settle();
+	CHECK(logged("bl-power: backend mode 0 ok 1 raw 0"), "dark after retry: %s", log_text);
 	CHECK(m.errors == 0, "%s", m.error);
 }
 

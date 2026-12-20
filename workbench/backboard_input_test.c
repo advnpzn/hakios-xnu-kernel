@@ -876,6 +876,35 @@ scenario_busy(void)
 	CHECK(frames() == 2, "%u frames, not 2", frames());
 }
 
+#ifdef HAKIOS_HID_PANEL_H
+/* Gram's standalone reader uses the common encoder. In wake-only mode
+ * touching the panel must never become a side-key press. */
+static void
+scenario_panel_input(void)
+{
+	const struct hakios_touch batch[] = {
+		{ 50, HAKIOS_TOUCH_DOWN, 0, 200, 200 },  /* before registration */
+		{ 70, HAKIOS_TOUCH_DOWN, 1, 200, 300 },
+		{ 71, HAKIOS_TOUCH_MOVE, 1, 220, 310 },
+		{ 72, HAKIOS_TOUCH_MOVE, 1, 230, 320 },
+		{ 73, HAKIOS_TOUCH_UP, 1, 230, 320 },
+		{ 74, HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_LOCK, 0, 0 },
+		{ 75, HAKIOS_BUTTON_UP, HAKIOS_BUTTON_LOCK, 0, 0 },
+		{ 76, HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_HOME, 0, 0 },
+	};
+	touch_mode = 0x1fe;
+	consume(&services[0], &services[1], batch, 8, 60);
+	CHECK(!frames() && sent_count == 2 && sent[0].event.keyboard && sent[0].event.usage == HID_USAGE_POWER &&
+	    sent[0].event.down && !sent[1].event.down, "only the actual side-key pair should pass");
+	touch_mode = 1;
+	consume(&services[0], &services[1], batch, 5, 60);
+	CHECK(frames() == 3 && sent_count == 5, "only landing, newest move and lift should pass");
+	CHECK(finger_in(frame(1), 1) && fabs(finger_in(frame(1), 1)->y - 320 / 65535.0) < 1e-6, "wrong move");
+	check_frames_agree();
+	CHECK(!live_events, "leaked %d events", live_events);
+}
+#endif
+
 /* ---- the phone's orientation (hid_orientation.h) ----------------------------------------------- */
 
 /* what the kernel says of a number, in turn, the last for good (-99: a read that fails) */
@@ -1435,6 +1464,9 @@ static const struct {
 	{ "interrupted", scenario_interrupted },
 	{ "read_fails", scenario_read_fails },
 	{ "busy", scenario_busy },
+#ifdef HAKIOS_HID_PANEL_H
+	{ "panel_input", scenario_panel_input },
+#endif
 	{ "orientation_followed", scenario_orientation_followed },
 	{ "orientation_said_again", scenario_orientation_said_again },
 	{ "orientation_waits_for_the_kernel", scenario_orientation_waits_for_the_kernel },

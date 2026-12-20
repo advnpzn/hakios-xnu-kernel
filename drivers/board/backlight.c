@@ -204,6 +204,21 @@ static int poke;                                /* the thread's wait channel */
 static void (*soft_redraw)(void);
 
 static volatile uint32_t pokes;                 /* how many times it was poked: what a turn of the thread read may be older */
+static bool trace_power;
+
+/* A display request and the driver's result can differ during a ramp
+ * or a failed bus write. Keep these lines in the loader's own log even
+ * if SpringBoard has no stderr. No extra register reads or wakeups. */
+static void
+bl_trace_power(const char *stage, uint32_t on, bool ok)
+{
+	static unsigned reports;
+	uint64_t now;
+	if (!trace_power || __atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) >= 64) return;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	say("bl-power: %s mode %u ok %u raw %u slider %u cap %u at_us %llu\n",
+	    stage, on, ok ? 1u : 0u, shown_raw, user_level, thermal_cap, (unsigned long long)(now / 1000));
+}
 
 static void
 bl_poke(void)
@@ -559,6 +574,8 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 	uint32_t now = user_level << 10;        /* in 1024ths of a level */
 	uint32_t reference_mlx = ambient_mlx, target = automatic ? bl_auto_target(ambient_mlx, auto_offset) : user_level;
 	bool dark = false;
+	uint32_t last_mode = ~0u;
+	bool last_ok = false;
 	bool behind = !apply(user_level);       /* the panel not told what `now' is: to be tried again */
 	if (profile.backend == BL_WLED5 && !behind && shown_raw != wled.original) {
 		say("wled: verified boot change from %u to %u\n", wled.original, shown_raw);
@@ -578,6 +595,11 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 			/* dark once the panel was told; until then tried again every tick (no use once broken) */
 			if (!dark) {
 				dark = apply_dark();
+				if (last_mode != on || last_ok != dark) {
+					bl_trace_power("backend", on, dark);
+					last_mode = on;
+					last_ok = dark;
+				}
 			}
 			behind = true;                  /* lit again at once, where it was, when it is switched on */
 			if (dark || broken) {
@@ -611,6 +633,11 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		}
 		if (behind) {
 			behind = !apply((now + 512) >> 10);
+		}
+		if (last_mode != on || last_ok != !behind) {
+			bl_trace_power("backend", on, !behind);
+			last_mode = on;
+			last_ok = !behind;
 		}
 		/* asleep until poked only with nothing more to do: a send that failed is tried again at the next tick */
 		if (now == goal << 10 && by_hand && (!behind || broken)) {
@@ -705,7 +732,9 @@ sysctl_level SYSCTL_HANDLER_ARGS
 		}
 		automatic = value;
 	} else if (arg1 == &power) {
-		power = value > 2 ? 1 : value;
+		value = value > 2 ? 1 : value;
+		bl_trace_power("request", value, true);
+		power = value;
 	} else if (arg1 == &ambient_mlx) {
 		ambient_mlx = value;
 		ambient_source = "virtual";
@@ -754,6 +783,7 @@ hakios_backlight_init(void)
 	uint32_t value;
 
 	bl_choose();
+	trace_power = PE_parse_boot_argn("bl_trace", &value, sizeof(value)) && value == 1;
 	if (PE_parse_boot_argn("bl_level", &value, sizeof(value))) {
 		user_level = value > BL_LEVEL_MAX ? BL_LEVEL_MAX : value;
 	}
