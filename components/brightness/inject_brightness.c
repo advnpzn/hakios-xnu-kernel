@@ -33,6 +33,10 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#if defined(HAKIOS_BRIGHTNESS_EDR)
+#include "edr_server.h"
+#include <fcntl.h>
+#endif
 
 typedef signed char (*set_fn)(id, SEL, id, id);
 typedef id (*copy_fn)(id, SEL, id);
@@ -287,6 +291,24 @@ brightness_init(void)
 			strlcpy(process, name, sizeof(process));
 		}
 	}
+#if defined(HAKIOS_BRIGHTNESS_EDR)
+	/* The Gram storage boot loads just this brightness client, without
+	 * libhakios. The display server alone owns the launchd service. */
+	if (strcmp(process, "backboardd") == 0) {
+		const char *error = edr_start_main_display();
+		if (error != NULL || trace) {
+			const char *line = error != NULL ? "hakios-brightness: no libEDR server\n" :
+			    "hakios-brightness: started libEDR for display 1\n";
+			int fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+			if (fd >= 0) {
+				write(fd, line, strlen(line));
+				close(fd);
+			} else {
+				say(line);
+			}
+		}
+	}
+#endif
 	backend_ok = sysctlbyname("hw.backlight.backend", backend, &backend_size, NULL, 0) == 0;
 	if (!backend_ok || strcmp(backend, "none") == 0) {
 		char line[160];

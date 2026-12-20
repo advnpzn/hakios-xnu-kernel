@@ -97,6 +97,8 @@ def build_display(directory, env):
         output = directory / name
         install = '/private/preboot/lib/' + name
         options = ['-DHAKIOS_NATIVE_IDLE=1'] if module == 'backlight' else []
+        if module == 'brightness':
+            options = ['-DHAKIOS_BRIGHTNESS_EDR=1', '-I', root / 'userland/userland/src']
         client = Path(__file__).with_name('thermal_client.c') if module == 'thermal' else source / f'inject_{module}.c'
         if module == 'input':
             client = root / 'userland/userland/src/inject_input.c'
@@ -106,6 +108,9 @@ def build_display(directory, env):
         subprocess.run([ldid, '-S', output], env=env, check=True)
         binary = output.read_bytes()
         check_native(binary, 6)  # MH_DYLIB
+        if module == 'brightness':
+            require(all(marker in binary for marker in (b'EDRServerStartService\0',
+                    b'EDRServerAddMainDisplay\0', b'backboardd\0')), 'missing main display EDR service')
         if module == 'input':
             require(all(marker in binary for marker in (b'/dev/hakios-touch\0',
                     b'_IOHIDVirtualServiceClientDispatchEvent\0', b'_IOHIDEventCreateDigitizerFingerEvent\0',
